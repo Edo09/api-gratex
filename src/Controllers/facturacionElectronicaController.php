@@ -49,7 +49,7 @@ switch ($_SERVER['REQUEST_METHOD']) {
             $options = facturacionElectronicaRequestOptions();
 
             if ($isTokenRequest) {
-                $token = $dgiiAuthService->autenticar($options);
+                $token = $dgiiAuthService->autenticar($options + ['sin_cache' => true]); // diagnostico: un login real, no el token guardado
                 sendFacturacionElectronicaJson(['status' => true, 'data' => $token]);
                 break;
             }

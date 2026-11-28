@@ -20,9 +20,10 @@ class DgiiAuthService
     private const DEFAULT_ENVIRONMENT = 'testecf';
     private const DEFAULT_CERT_PATH = 'certificados/20260501-2020077-KQBYARLQB.p12';
     private const DEFAULT_TIMEOUT = 30;
-    // Login saliente (autenticar): 3 intentos, 10 s por llamada y ~30 s en total. Ver tiemposAuth().
+    // Login saliente (autenticar): hasta 3 intentos POR LLAMADA, 2 rondas, 10 s por llamada y ~30 s en total.
     private const AUTH_INTENTOS = 3;
     private const AUTH_INTENTOS_MAX = 5;
+    private const AUTH_RONDAS = 2;
     private const AUTH_TIMEOUT = 10;
     private const AUTH_PRESUPUESTO = 30;
 
@@ -94,82 +95,117 @@ class DgiiAuthService
     }
 
     /**
-     * Login saliente: semilla -> firma -> token.
+     * Token de la DGII para llamar a sus servicios: el que ya se tiene y sirve, o uno nuevo.
      *
-     * Si la DGII no responde por la red (DgiiTransportException: conexion reseteada, timeout,
-     * respuesta que no es HTTP) se repite el login completo, con una semilla NUEVA, hasta
-     * DGII_AUTH_INTENTOS veces (3), con una pausa de 1 s y luego de 2 s. Una respuesta HTTP de la
-     * DGII (un 401, un 5xx, un cuerpo sin token) o un fallo propio (el .p12, la firma) NO se
-     * repite: es un veredicto, no un tropiezo, y falla a la primera como siempre.
+     * 1) REUSO. Cada login son dos llamadas a ecf.dgii.gov.do/<ambiente>/autenticacion y el 2026-11-28 ese
+     *    servicio dejo caer ~2 de cada 3 conexiones durante horas (testecf y certecf, bien): con un login por
+     *    factura una mala racha las tumba todas. El token dura una hora (su campo `expira`) y se guarda en la
+     *    master (DgiiTokenCache, tabla dgii_token_cache, cifrado) hasta 30 min o hasta 5 min antes de su
+     *    `expira`, lo que llegue primero. La clave es ambiente + base_url + huella del .p12: quien firma con otro
+     *    certificado no comparte token. Sin la tabla (master 024 sin correr), sin MASTER_ENCRYPTION_KEY, en
+     *    consola o con DGII_TOKEN_CACHE=false todo sigue como antes: un login por llamada. Un 401/403 de la
+     *    DGII con un token guardado lo descarta (consultarEndpointAutenticado): un token rechazado cuesta UN
+     *    intento fallido, no media hora. 'sin_cache' => true no usa el token guardado: hace un login real y deja
+     *    el nuevo como el guardado (el endpoint de diagnostico; sirve tambien para forzar un token fresco).
      *
-     * Repetirlo es seguro porque hasta que entrega el token no hay nada en la DGII ni en la
-     * secuencia. El envio del e-CF y las consultas (consultarEndpointAutenticado) siguen con UN
-     * solo intento: repetirlos puede duplicar un comprobante, y de eso se ocupa el write-ahead.
+     * 2) LOGIN, cuando toca (iniciarSesion): semilla -> firma -> token, con reintento POR LLAMADA. La semilla se
+     *    pide hasta DGII_AUTH_INTENTOS veces (3) y el validar, con la misma semilla firmada, otras tantas, con
+     *    pausas de 1 s y de 2 s. Solo se repite un fallo de RED (DgiiTransportException: conexion reseteada,
+     *    timeout, respuesta que no es HTTP). Una respuesta HTTP de la DGII (401, 5xx, un cuerpo sin token) o un
+     *    fallo propio (el .p12, la firma) NO se repite: es un veredicto, no un tropiezo. Si el validar agota sus
+     *    intentos por red, o contesta con un error DESPUES de un fallo de red (la semilla pudo quedar canjeada por
+     *    el intento que la red tiro), se hace UNA ronda mas con una semilla nueva.
      *
-     * Tiempos (tiemposAuth): sin 'timeout' en $options cada llamada espera DGII_AUTH_TIMEOUT (10 s)
-     * y el login entero no pasa de ~30 s. Con 'timeout' (el POS manda POS_DGII_TIMEOUT) cada llamada
-     * espera eso y el login entero tambien: los reintentos solo caben si el fallo fue rapido (un
-     * reset tarda ~0,2 s); un cuelgue gasta el presupuesto y falla como antes.
+     *    Repetirlo es seguro porque hasta que entrega el token no hay nada en la DGII ni en la secuencia. El
+     *    envio del e-CF y las consultas (consultarEndpointAutenticado) siguen con UN solo intento: repetirlos
+     *    puede duplicar un comprobante, y de eso se ocupa el write-ahead.
+     *
+     *    Tiempos (tiemposAuth): sin 'timeout' en $options cada llamada espera DGII_AUTH_TIMEOUT (10 s) y el
+     *    login entero no pasa de ~30 s. Con 'timeout' (el POS manda POS_DGII_TIMEOUT) cada llamada espera eso y
+     *    el login entero tambien: los reintentos solo caben si el fallo fue rapido (un reset tarda ~0,2 s); un
+     *    cuelgue gasta el presupuesto y falla como antes.
      */
     public function autenticar(array $options = []): array
     {
-        $maxIntentos = $this->intentosAuth();
-        [$porLlamada, $presupuesto] = $this->tiemposAuth($options);
-        $inicio = $this->reloj();
-        $intento = 0;
-        $primerFallo = null;
+        $cache = $this->cacheDeTokens();
+        $clave = $cache !== null ? $this->claveDeToken($options) : null;
 
-        while (true) {
-            $intento++;
-            $paso = 'pedir la semilla';
-            try {
-                // El primer intento espera lo de siempre; un reintento nunca pasa de lo que queda
-                // del presupuesto.
-                $opcionesIntento = $options;
-                $opcionesIntento['timeout'] = $intento === 1
-                    ? $porLlamada
-                    : max(1, min($porLlamada, (int) floor($presupuesto - ($this->reloj() - $inicio))));
-                $semilla = $this->obtenerSemilla($opcionesIntento);
-                $paso = 'firmar la semilla';
-                $signedXml = $this->firmarSemilla($semilla['xml'], $opcionesIntento);
-                $paso = 'validar la semilla firmada';
-                $token = $this->validarSemillaFirmada($signedXml, $opcionesIntento);
-                break;
-            } catch (Throwable $e) {
-                $pausaMs = $this->pausaAuthMs($intento);
-                $quedan = $presupuesto - ($this->reloj() - $inicio) - $pausaMs / 1000;
-                if (!($e instanceof DgiiTransportException) || $intento >= $maxIntentos || $quedan < 1) {
-                    // Bitacora: solo los FALLOS. Se pide un token nuevo en cada emision, asi que
-                    // registrar los exitos seria una fila extra por factura; un fallo, en cambio,
-                    // es lo que explica un lote de emisiones caidas. La excepcion sigue su curso:
-                    // el emisor la registra ademas como EMIT fallido.
-                    $this->auditar([
-                        'module'        => 'dgii-auth',
-                        'action'        => 'DGII_AUTH_OUT_FAILED',
-                        'entity_type'   => 'dgii_token',
-                        'new_values'    => ['paso' => $paso, 'intentos' => $intento],
-                        'success'       => false,
-                        'error_message' => $e->getMessage(),
-                        'description'   => 'La DGII no entrego el token de autenticacion (fallo al ' . $paso
-                            . ($intento > 1 ? ', tras ' . $intento . ' intentos' : '') . ').',
-                    ]);
-                    throw $e;
-                }
-                $primerFallo ??= $e->getMessage();
-                $this->pausar($pausaMs);
+        if ($cache !== null && $clave !== null && empty($options['sin_cache'])) {
+            $guardado = $cache->obtener($clave, (int) floor($this->reloj()));
+            if ($guardado !== null) {
+                $guardado['desde_cache'] = true;
+
+                return $guardado;
             }
         }
 
-        if ($intento > 1) {
-            // El login que solo salio al reintentar no deja otro rastro: sin esta fila no se podria
-            // medir cuantas veces la DGII tropieza ni cuanto ayudo el reintento.
+        $token = $this->iniciarSesion($options);
+
+        if ($cache !== null && $clave !== null) {
+            $emitido = (int) floor($this->reloj());
+            $cache->guardar($clave, $token, $emitido, DgiiTokenCache::calcularVence($token['expira'] ?? null, $emitido, $this->ttlToken()), $this->tenantActual());
+        }
+
+        return $token;
+    }
+
+    /** El login completo contra la DGII: semilla -> firma -> token, con los reintentos de autenticar(). */
+    private function iniciarSesion(array $options): array
+    {
+        $maxIntentos = $this->intentosAuth();
+        $maxRondas = $maxIntentos > 1 ? self::AUTH_RONDAS : 1;
+        [$porLlamada, $presupuesto] = $this->tiemposAuth($options);
+        $estado = [
+            'max' => $maxIntentos, 'porLlamada' => $porLlamada, 'presupuesto' => $presupuesto,
+            'inicio' => $this->reloj(), 'llamadas' => 0, 'fallos' => 0, 'primerFallo' => null, 'huboRed' => false,
+        ];
+
+        for ($ronda = 1; ; $ronda++) {
+            $paso = 'pedir la semilla';
+            try {
+                $semilla = $this->conReintento(fn (int $t): array => $this->obtenerSemilla(['timeout' => $t] + $options), $estado);
+                $paso = 'firmar la semilla';
+                $firmada = $this->firmarSemilla($semilla['xml'], $options);
+                $paso = 'validar la semilla firmada';
+                $estado['huboRed'] = false;
+                $token = $this->conReintento(fn (int $t): array => $this->validarSemillaFirmada($firmada, ['timeout' => $t] + $options), $estado);
+                break;
+            } catch (Throwable $e) {
+                $porRed = $e instanceof DgiiTransportException;
+                // Un error HTTP al REPETIR el validar no es un veredicto: la semilla pudo quedar canjeada por el
+                // intento que la red tiro despues de que la DGII lo procesara. Se pide otra.
+                $ambiguo = $paso === 'validar la semilla firmada' && !$porRed && $estado['huboRed'];
+                if (($porRed || $ambiguo) && $ronda < $maxRondas && $this->quedaPresupuesto($estado, $this->pausaAuthMs(1))) {
+                    $this->pausar($this->pausaAuthMs(1));
+                    continue;
+                }
+                // Bitacora: solo los FALLOS. Antes se pedia un token por emision, asi que registrar los exitos
+                // seria una fila extra por factura; un fallo, en cambio, es lo que explica un lote de emisiones
+                // caidas. La excepcion sigue su curso: el emisor la registra ademas como EMIT fallido.
+                $this->auditar([
+                    'module'        => 'dgii-auth',
+                    'action'        => 'DGII_AUTH_OUT_FAILED',
+                    'entity_type'   => 'dgii_token',
+                    'new_values'    => ['paso' => $paso, 'llamadas' => $estado['llamadas'], 'rondas' => $ronda],
+                    'success'       => false,
+                    'error_message' => $e->getMessage(),
+                    'description'   => 'La DGII no entrego el token de autenticacion (fallo al ' . $paso
+                        . ($estado['fallos'] > 0 && $estado['llamadas'] > 1 ? ', tras ' . $estado['llamadas'] . ' llamadas' : '') . ').',
+                ]);
+                throw $e;
+            }
+        }
+
+        if ($estado['llamadas'] > 2) {
+            // El login que solo salio al reintentar no deja otro rastro: sin esta fila no se podria medir
+            // cuantas veces la DGII tropieza ni cuanto ayudo el reintento. Un login limpio son 2 llamadas.
             $this->auditar([
                 'module'      => 'dgii-auth',
                 'action'      => 'DGII_AUTH_OUT_RETRY_OK',
                 'entity_type' => 'dgii_token',
-                'new_values'  => ['intentos' => $intento, 'primer_error' => substr((string) $primerFallo, 0, 200)],
+                'new_values'  => ['llamadas' => $estado['llamadas'], 'rondas' => $ronda, 'primer_error' => substr((string) $estado['primerFallo'], 0, 200)],
                 'success'     => true,
-                'description' => 'La DGII entrego el token en el intento ' . $intento . ' (los anteriores fallaron por red).',
+                'description' => 'La DGII entrego el token tras ' . $estado['llamadas'] . ' llamadas (las que fallaron lo hicieron por red).',
             ]);
         }
 
@@ -178,7 +214,46 @@ class DgiiAuthService
         return $token;
     }
 
-    /** Intentos del login: DGII_AUTH_INTENTOS, de 1 (sin reintentos) a 5; 3 si no esta puesto. */
+    /**
+     * Corre $llamada(int $timeout) y la repite, con pausas de 1 s y de 2 s, mientras falle por RED, queden intentos
+     * y quede presupuesto. Mientras nada haya fallado en este login, cada llamada espera lo de siempre; despues
+     * de un fallo, nunca mas de lo que queda del presupuesto. Cualquier otro fallo sale tal cual.
+     *
+     * @param array<string, mixed> $estado lo que comparten las llamadas de un login (ver iniciarSesion)
+     */
+    private function conReintento(callable $llamada, array &$estado): array
+    {
+        for ($intento = 1; ; $intento++) {
+            $timeout = $estado['fallos'] === 0 ? $estado['porLlamada'] : $this->timeoutRestante($estado);
+            $estado['llamadas']++;
+            try {
+                return $llamada($timeout);
+            } catch (DgiiTransportException $e) {
+                $estado['fallos']++;
+                $estado['huboRed'] = true;
+                $estado['primerFallo'] ??= $e->getMessage();
+                $pausaMs = $this->pausaAuthMs($intento);
+                if ($intento >= $estado['max'] || !$this->quedaPresupuesto($estado, $pausaMs)) {
+                    throw $e;
+                }
+                $this->pausar($pausaMs);
+            }
+        }
+    }
+
+    /** Cabe otro intento: despues de esperar $pausaMs todavia queda al menos 1 s del presupuesto. */
+    private function quedaPresupuesto(array $estado, int $pausaMs): bool
+    {
+        return $estado['presupuesto'] - ($this->reloj() - $estado['inicio']) - $pausaMs / 1000 >= 1;
+    }
+
+    /** Lo que queda del presupuesto, de 1 s a lo que espera una llamada. */
+    private function timeoutRestante(array $estado): int
+    {
+        return max(1, min($estado['porLlamada'], (int) floor($estado['presupuesto'] - ($this->reloj() - $estado['inicio']))));
+    }
+
+    /** Intentos POR LLAMADA del login: DGII_AUTH_INTENTOS, de 1 (sin reintentos ni segunda ronda) a 5; 3 si no esta puesto. */
     private function intentosAuth(): int
     {
         $crudo = trim((string) $this->env('DGII_AUTH_INTENTOS', ''));
@@ -211,6 +286,95 @@ class DgiiAuthService
     private function pausaAuthMs(int $intento): int
     {
         return min(2000, 1000 * $intento);
+    }
+
+    /**
+     * sha256(ambiente | base_url | sha256 del .p12): de quien es un token. null si no se puede calcular (sin
+     * certificado legible no hay cache: el login dara su error de siempre).
+     */
+    private function claveDeToken(array $options): ?string
+    {
+        try {
+            $config = $this->buildConfig($options);
+
+            return hash('sha256', $config['environment'] . '|' . $config['base_url'] . '|' . hash('sha256', $this->getCertificateContent($options)));
+        } catch (Throwable $e) {
+            return null;
+        }
+    }
+
+    /** Tope propio de reuso, en segundos (DGII_TOKEN_TTL; DgiiTokenCache::calcularVence lo acota a 60..3000). */
+    private function ttlToken(): int
+    {
+        $n = (int) trim((string) $this->env('DGII_TOKEN_TTL', ''));
+
+        return $n > 0 ? $n : DgiiTokenCache::TTL_DEFECTO;
+    }
+
+    private function tenantActual(): ?int
+    {
+        try {
+            $id = class_exists('RequestContext') ? RequestContext::tenantId() : null;
+
+            return $id !== null ? (int) $id : null;
+        } catch (Throwable $e) {
+            return null;
+        }
+    }
+
+    /**
+     * El cache de tokens, o null si esta apagado: DGII_TOKEN_CACHE=false, o sin definir en consola (los
+     * runners y herramientas de linea de comandos hacen su login de siempre). protected: las pruebas ponen uno
+     * sobre SQLite.
+     */
+    protected function cacheDeTokens(): ?DgiiTokenCache
+    {
+        $crudo = strtolower(trim((string) $this->env('DGII_TOKEN_CACHE', '')));
+        $activo = $crudo === '' ? PHP_SAPI !== 'cli' : !in_array($crudo, ['0', 'false', 'off', 'no'], true);
+        if (!$activo) {
+            return null;
+        }
+        // Una subida a medias (falta DgiiTokenCache.php, o quedo danado) no puede tumbar las emisiones: sin el
+        // archivo, sin cache, y cada login va a la DGII como siempre.
+        $ruta = $this->rutaCacheTokens();
+        if (!is_file($ruta)) {
+            return null;
+        }
+        try {
+            require_once $ruta;
+
+            return new DgiiTokenCache();
+        } catch (Throwable $e) {
+            return null;
+        }
+    }
+
+    /** Donde esta DgiiTokenCache.php. protected: las pruebas lo apuntan a un archivo que falta o que no compila. */
+    protected function rutaCacheTokens(): string
+    {
+        return __DIR__ . '/DgiiTokenCache.php';
+    }
+
+    /**
+     * La DGII rechazo (401/403) un token: si era uno guardado, se descarta para que el siguiente intento haga
+     * login en vez de repetir el mismo error hasta que venza el guardado, y queda en la bitacora (es la senal de
+     * que la DGII no acepta un token reusado).
+     */
+    private function descartarToken(string $token, int $status): void
+    {
+        $cache = $this->cacheDeTokens();
+        if ($cache === null || !$cache->olvidar($token)) {
+            return;
+        }
+        $this->auditar([
+            'module'        => 'dgii-auth',
+            'action'        => 'DGII_TOKEN_CACHE_RECHAZADO',
+            'entity_type'   => 'dgii_token',
+            'new_values'    => ['status' => $status],
+            'success'       => false,
+            'error_message' => 'HTTP ' . $status . ' con un token guardado',
+            'description'   => 'La DGII rechazo (HTTP ' . $status . ') un token guardado: se descarto y el siguiente intento hace login.',
+        ]);
     }
 
     /** Hora en segundos con decimales. protected: las pruebas la sustituyen para no esperar de verdad. */
@@ -251,6 +415,9 @@ class DgiiAuthService
         }
 
         $response = $this->request(strtoupper($method), $endpoint, $requestHeaders, $requestBody, $config['timeout']);
+        if (in_array((int) $response['status_code'], [401, 403], true)) {
+            $this->descartarToken($token, (int) $response['status_code']);
+        }
         $decoded = json_decode($response['body'], true);
         $isError = $response['status_code'] < 200 || $response['status_code'] >= 300;
 

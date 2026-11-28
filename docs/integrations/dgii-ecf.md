@@ -86,35 +86,55 @@ Bearer: semilla → firmar con el `.p12` → enviar a `ValidarSemilla` → recib
 Lo implementa `src/Utils/FacturacionElectronica/DgiiAuthService.php`
 (`consultarEndpointAutenticado()` agrega `Authorization: Bearer` y descarta headers internos).
 
-### Reintento del login
+### Token reutilizado y reintento del login
 
-Cada emisión, consulta de estado y envío de ACECF pide un token **nuevo** (no se guarda), así que un solo
-tropiezo de la DGII al autenticar tumbaba la factura. El 2026-11-28 la DGII reseteó la mayor parte de las
-conexiones de `ecf.dgii.gov.do/ecf/autenticacion` durante hora y media (`Connection reset by peer`,
-`Received HTTP/0.9 when not allowed`, timeouts de 30 s): 2 de 13 intentos de los tenants 17 y 18 pasaron,
-mientras `testecf` y `certecf` respondían bien en el mismo momento.
+Antes cada emisión, consulta de estado y envío de ACECF pedía un token **nuevo**: dos llamadas a
+`ecf.dgii.gov.do/<ambiente>/autenticacion` por factura. El 2026-11-28 ese servicio dejó caer ~2 de cada 3
+conexiones durante horas (`Connection reset by peer`, `Received HTTP/0.9 when not allowed`, timeouts de 30 s): de 22
+intentos de emisión de varios tenants pasaron 5, mientras `testecf` y `certecf` respondían bien en el mismo
+momento. `DgiiAuthService::autenticar()` tiene ahora dos defensas.
 
-`DgiiAuthService::autenticar()` **repite el login completo, con una semilla nueva**, cuando la DGII no
-responde por la red (`DgiiTransportException`: una `RuntimeException` con el mismo mensaje de siempre,
-`HTTP request failed: ...`):
+**1. El token se reutiliza** (`DgiiTokenCache`, tabla `dgii_token_cache` de la master, migración master 024).
 
-- Hasta 3 intentos, con 1 s de pausa tras el primero y 2 s tras el segundo. Un login que reintenta tarda
-  esos segundos más; si todos fallan, el error es el del último intento, igual que antes.
-- **No** repite una respuesta HTTP de la DGII (401, 5xx, un cuerpo sin token) ni un fallo propio (el `.p12`,
-  la firma): son veredictos y fallan a la primera.
+- El token dura una hora (su campo `expira`). Se guarda **cifrado** (AES-256-GCM con `MASTER_ENCRYPTION_KEY`, el
+  mismo cifrado de las credenciales de los tenants) hasta 30 minutos o hasta 5 minutos antes de su `expira`, lo que
+  llegue primero, y nunca se entrega uno que venza en menos de 2 minutos. Una llamada buena cubre así las
+  emisiones y consultas de media hora de toda la plataforma.
+- La clave es ambiente + `base_url` + huella del `.p12`: dos empresas con certificados distintos no comparten
+  token; las del mismo certificado sí.
+- Si la DGII rechaza con 401/403 un token guardado, se **descarta** (`DGII_TOKEN_CACHE_RECHAZADO` en la bitácora) y
+  el siguiente intento hace login: un token malo cuesta un intento fallido, no media hora. Ese intento ya salió
+  hacia la DGII, así que en una empresa `app` la factura queda en envío sin confirmar (ver «Resolver una factura sin
+  confirmar»). Es la señal a vigilar: si aparece seguido, la DGII no acepta tokens reutilizados y se apaga el
+  cache con `DGII_TOKEN_CACHE=false`.
+- Sin la tabla (la 024 sin correr), sin `MASTER_ENCRYPTION_KEY` o con la master caída, el cache se apaga solo (una
+  línea `[DgiiTokenCache]` en el `error_log`) y cada login va a la DGII como antes. Por defecto solo funciona en
+  la web: en consola (runners, herramientas) cada login es real, salvo `DGII_TOKEN_CACHE=true`.
+- `POST /api/facturacion-electronica/autenticacion/token` (diagnóstico) siempre hace un login real (`sin_cache`): no usa el token guardado y deja el nuevo como el guardado, así que también sirve para forzar un token fresco.
+- `DGII_TOKEN_TTL` (opcional, en segundos, de 60 a 3000, 1800 por defecto) cambia el tope propio de reuso.
+
+**2. El login reintenta por llamada** cuando la DGII no responde por la red (`DgiiTransportException`: una
+`RuntimeException` con el mismo mensaje de siempre, `HTTP request failed: ...`).
+
+- La semilla se pide hasta 3 veces y el validar, con la misma semilla firmada, otras 3, con 1 s de pausa tras el
+  primer fallo y 2 s tras el segundo (`DGII_AUTH_INTENTOS`, de 1 a 5; `=1` apaga todo reintento).
+- Si el validar agota sus intentos por red, o contesta con un error **después** de un fallo de red (la semilla pudo
+  quedar canjeada), se hace una ronda más con una semilla nueva. Máximo 2 rondas.
+- **No** repite una respuesta HTTP de la DGII (401, 5xx, un cuerpo sin token) ni un fallo propio (el `.p12`, la
+  firma): son veredictos y fallan a la primera.
 - **Solo el login.** El envío del e-CF y las consultas (`consultarEndpointAutenticado`) siguen con un único
-  intento: repetirlos puede duplicar un comprobante, y de eso se ocupa el write-ahead. Hasta que el login
-  entrega el token no hay nada en la DGII ni en la secuencia, así que repetirlo no cuesta nada.
+  intento: repetirlos puede duplicar un comprobante, y de eso se ocupa el write-ahead. Hasta que el login entrega el
+  token no hay nada en la DGII ni en la secuencia, así que repetirlo no cuesta nada.
 - Tiempos: sin `timeout` en las opciones, cada llamada espera `DGII_AUTH_TIMEOUT` (10 s, nunca más que
-  `DGII_ECF_TIMEOUT`) y el login entero no pasa de ~30 s. Con un `timeout` pedido (el POS manda
-  `POS_DGII_TIMEOUT`), ese número es también el presupuesto de todo el login: un reset rápido (~0,2 s) se
-  reintenta dentro de él; una DGII que no contesta gasta el presupuesto y falla como antes.
-- `DGII_AUTH_INTENTOS` (opcional, de 1 a 5, 3 por defecto) lo acorta o lo alarga; `=1` apaga los reintentos.
+  `DGII_ECF_TIMEOUT`) y el login entero no pasa de ~30 s. Con un `timeout` pedido (el POS manda `POS_DGII_TIMEOUT`),
+  ese número es también el presupuesto de todo el login: un reset rápido (~0,2 s) se reintenta dentro de él; una
+  DGII que no contesta gasta el presupuesto y falla como antes.
 
-Bitácora ([../modules/auditoria.md](../modules/auditoria.md)): el fallo final (`DGII_AUTH_OUT_FAILED`) lleva
-`intentos`, y el login que solo salió al reintentar deja `DGII_AUTH_OUT_RETRY_OK` (una fila por login
-recuperado, no por factura): con ella se mide cuánto tropieza la DGII y cuánto ayudó el reintento. Pruebas:
-`tools/test_dgii_auth_reintento.php`.
+Bitácora ([../modules/auditoria.md](../modules/auditoria.md)): `DGII_AUTH_OUT_FAILED` lleva `llamadas` y `rondas`; el
+login que solo salió al reintentar deja `DGII_AUTH_OUT_RETRY_OK` (una fila por login recuperado, no por factura); y
+`DGII_TOKEN_CACHE_RECHAZADO` cuando la DGII rechaza un token guardado. Cuántos logins ahorró el cache:
+`SELECT SUM(usos) FROM dgii_token_cache` en la master. Pruebas: `tools/test_dgii_auth_reintento.php` y
+`tools/test_dgii_token_cache.php`.
 
 Endpoints internos (token de API propio vía `X-API-KEY`), útiles para diagnóstico:
 

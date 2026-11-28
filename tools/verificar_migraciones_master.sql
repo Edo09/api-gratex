@@ -24,6 +24,7 @@
 -- tenants) crea cuatro tablas: su fila dice APLICADA con las cuatro y la UNIQUE uk_cobros_cliente_periodo.
 -- La 022 (tenants que no son clientes) crea la tabla cobro_excluidos: su fila dice APLICADA con la tabla.
 -- La 023 (empresas de un grupo que no pagan la mensualidad) crea la tabla cobro_sin_pago: su fila dice APLICADA con la tabla.
+-- La 024 (el token de la DGII reutilizado entre emisiones) crea la tabla dgii_token_cache: su fila dice APLICADA con la tabla.
 --
 -- Solo mira information_schema: funciona aunque falte una tabla entera.
 -- =============================================================================
@@ -154,6 +155,10 @@ FROM (
   SELECT '023', '023_cobro_sin_pago.sql', 'tabla cobro_sin_pago (las empresas de un grupo que no pagan la mensualidad)',
          (SELECT COUNT(*) FROM information_schema.TABLES
           WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'cobro_sin_pago') = 1
+  UNION ALL
+  SELECT '024', '024_dgii_token_cache.sql', 'tabla dgii_token_cache (el token de la DGII reutilizado entre emisiones)',
+         (SELECT COUNT(*) FROM information_schema.TABLES
+          WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'dgii_token_cache') = 1
 ) m
 ORDER BY m.migracion;
 

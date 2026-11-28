@@ -48,6 +48,13 @@ unidades-medida, branding/plantillas PDF, integración, roles/permisos (RBAC, ga
   `MasterDatabase` set each MySQL session to `-04:00`. Change both or neither:
   `auth_tokens_emitidos.expira_at` is written by PHP and checked against MySQL `NOW()`. Rows written
   before the change are in host time (1 h behind DR during US daylight saving, 2 h outside it).
+- **Outgoing DGII token is reused** (Nov 2026): `DgiiAuthService::autenticar()` keeps the DGII login token
+  in master `dgii_token_cache` (migration 024, encrypted with `MASTER_ENCRYPTION_KEY`) for up to 30 min instead of
+  one login per emission, and retries each login call up to 3 times. A 401/403 on a stored token drops it
+  (`DGII_TOKEN_CACHE_RECHAZADO` in `audit_logs`). When a tenant "can't emit", look at `audit_logs`
+  (`module = 'dgii-auth'`) and probe `ecf.dgii.gov.do/<ecf|testecf|certecf>/autenticacion/api/autenticacion/semilla`
+  before touching code: the DGII's production login flaps (2026-11-28). `DGII_TOKEN_CACHE=false` turns the reuse
+  off. See `docs/integrations/dgii-ecf.md`.
 
 ## Key architecture
 

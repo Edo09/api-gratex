@@ -544,6 +544,26 @@ CREATE TABLE IF NOT EXISTS cobro_sin_pago (
   CONSTRAINT cobro_sin_pago_client_fk FOREIGN KEY (client_id) REFERENCES tenants (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- dgii_token_cache (master_migrations/024): el token de la DGII, CIFRADO, para reusarlo hasta 30 min en vez de un login por
+-- emision (src/Utils/FacturacionElectronica/DgiiTokenCache.php). Una fila por (ambiente, base_url, huella del .p12).
+-- Sin FK a tenants a proposito: un cache nunca debe fallar por integridad. Fechas en segundos Unix.
+CREATE TABLE IF NOT EXISTS dgii_token_cache (
+  cache_key      CHAR(64)     NOT NULL COMMENT 'sha256(ambiente|base_url|sha256 del .p12): de quien es el token',
+  token_cifrado  TEXT         NOT NULL COMMENT 'Token de la DGII cifrado (AES-256-GCM, MASTER_ENCRYPTION_KEY), en base64',
+  token_hash     CHAR(64)     NOT NULL COMMENT 'sha256 del token: para descartarlo si la DGII lo rechaza',
+  ambiente       VARCHAR(20)  NOT NULL COMMENT 'testecf | certecf | ecf',
+  tenant_id      INT          NULL COMMENT 'La empresa que hizo el login (informativo, sin FK)',
+  emitido_en     INT UNSIGNED NOT NULL COMMENT 'Segundos Unix: cuando lo entrego la DGII',
+  vence_en       INT UNSIGNED NOT NULL COMMENT 'Segundos Unix: hasta cuando se reusa (antes que su expira real)',
+  meta           TEXT         NULL COMMENT 'JSON sin secretos: ambiente, endpoint, expira, expedido, semilla_fecha',
+  usos           INT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Veces que se reuso: logins que no se hicieron',
+  ultimo_uso     INT UNSIGNED NULL COMMENT 'Segundos Unix del ultimo reuso',
+  actualizado    TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (cache_key),
+  KEY idx_dtc_token_hash (token_hash),
+  KEY idx_dtc_vence (vence_en)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- ============================================================================
 -- MIGRACION GRATEX = TENANT #1  (ejecutar tras crear el schema)
 -- ----------------------------------------------------------------------------
