@@ -1,8 +1,8 @@
 {
     "version": 1,
-    "git_sha": "29a65342cd0e1b4d9ee195366046e93ffbea9314",
+    "git_sha": "83d2f20b67b14433abe8cd29466019ddf514e3dd",
     "php": "8.5",
-    "capturado": "2026-11-28T10:48:55-04:00",
+    "capturado": "2026-11-28T11:57:50-04:00",
     "suites": {
         "test_write_ahead_puro.php": {
             "total": 459,
@@ -138,7 +138,14 @@
             "estado": "OK"
         },
         "test_dgii_auth_reintento.php": {
-            "total": 46,
+            "total": 62,
+            "fallos": 0,
+            "saltadas": 0,
+            "pinned": false,
+            "estado": "OK"
+        },
+        "test_dgii_token_cache.php": {
+            "total": 79,
             "fallos": 0,
             "saltadas": 0,
             "pinned": false,
