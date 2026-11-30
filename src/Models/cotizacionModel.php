@@ -620,6 +620,7 @@ class cotizacionModel
                 ':itbis_amount' => $tot['lineas'][$i]['itbis'],
             ]);
         }
+        $this->guardarNotas($cotizacionId, $cot);
         $ajustes = self::ajustesAGuardar($cot, $tot);
         if (!$ajustes) {
             return;
@@ -680,6 +681,69 @@ class cotizacionModel
             return ['error', 'Otra cotización se guardó al mismo tiempo. Vuelve a guardar.'];
         }
         return ['error', $generico];
+    }
+
+    /**
+     * Escribe las notas de la cotizacion (columna notas, migracion 042) con una
+     * sentencia aparte, dentro de la transaccion de quien llama, y SOLO cuando el
+     * formato pasa la clave `notas` en $cot (texto o null: un PUT sin notas las
+     * borra). Gratex y Ferreteria no pasan la clave: ninguna sentencia que
+     * ejecutan nombra la columna, y sus bases no necesitan la 042 para desplegar.
+     */
+    private function guardarNotas(int $cotizacionId, array $cot): void
+    {
+        if (!array_key_exists('notas', $cot)) {
+            return;
+        }
+        $this->conexion->prepare('UPDATE cotizaciones SET notas = :notas WHERE id = :id')
+            ->execute([':notas' => $cot['notas'], ':id' => $cotizacionId]);
+    }
+
+    /**
+     * Datos del cliente que imprime el papel del formato estandar: los de
+     * getCliente() mas telefono y direccion. Aparte de getCliente() para que
+     * Ferreteria y su prueba no noten nada. Sin try/catch a proposito, por lo mismo
+     * que getCliente: una DB caida no puede leerse como "el cliente no existe".
+     *
+     * @return array{client_name:?string, company_name:?string, razon_social:?string, rnc:?string, email:?string, telefono:?string, direccion:?string}|null
+     */
+    public function getClienteParaPapel(int $id): ?array
+    {
+        $stmt = $this->conexion->prepare('SELECT * FROM clients WHERE id = :id');
+        $stmt->execute([':id' => $id]);
+        $fila = $stmt->fetch();
+        if (!$fila) {
+            return null;
+        }
+        return [
+            'client_name' => $fila['client_name'] ?? null,
+            'company_name' => $fila['company_name'] ?? null,
+            'razon_social' => $fila['razon_social'] ?? null,
+            'rnc' => $fila['rnc'] ?? null,
+            'email' => $fila['email'] ?? null,
+            'telefono' => $fila['phone_number'] ?? null,
+            'direccion' => $fila['direccion'] ?? null,
+        ];
+    }
+
+    /**
+     * Guarda el PDF de la cotizacion en cotizaciones/<tenant_id>/ y la envia al
+     * cliente con la identidad del tenant (TenantMail), como el flujo de Gratex
+     * (que no cambia). Lo usa el formato estandar despues de guardar.
+     *
+     * @return string|null null si se envio; si no, el aviso para el usuario (la
+     *                     cotizacion ya quedo guardada).
+     */
+    public function enviarCotizacionPorCorreo(int $clientId, string $code, string $pdfBytes): ?string
+    {
+        $pdfPath = TenantMail::carpetaPdf(TenantMail::tenantActual(), 'cotizaciones');
+        $pdfFile = $pdfPath . 'Cotizacion_' . preg_replace('/[^A-Za-z0-9_-]/', '_', $code) . '.pdf';
+        file_put_contents($pdfFile, $pdfBytes);
+        $stmt = $this->conexion->prepare('SELECT email FROM clients WHERE id = :id');
+        $stmt->execute([':id' => $clientId]);
+        $fila = $stmt->fetch();
+        $clientEmail = $fila && !empty($fila['email']) ? (string) $fila['email'] : '';
+        return $this->sendCotizacionPdfEmail($clientEmail, $code, $pdfFile);
     }
 
     /** Nombre del candado, por base de datos: un tenant no serializa a otro. */

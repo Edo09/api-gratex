@@ -1,0 +1,327 @@
+### ============================================================================
+### Cotizaciones del formato "estandar" -> /api/cotizaciones
+### Y la regresion de los formatos "gratex" (Gratex) y "ferreteria" (Ferreteria).
+### Ver docs/api/cotizaciones.md (seccion "Formato estandar"), docs/modules/cotizaciones-formatos.md
+### y docs/specs/cotizacion-formato-estandar.md.
+###
+### Correr contra un servidor con la tenant 042 aplicada en la DB del tenant estandar (local o
+### staging; en produccion solo los pasos de la prueba de humo del despliegue, spec 4.10). Antes:
+###   - el tenant estandar con cotizacion_formato = 'estandar' en el master (master 025);
+###   - llenar las variables de abajo (tokens del login de cada tenant, ids reales).
+### Los ids de las cotizaciones salen de las respuestas de "Crear".
+### Contrato: data = { id, code, numero, total, correo? }. correo solo viene con sent_email = true:
+### { enviado: bool, aviso: string|null }. Estos pasos no los corre Claude: es la prueba a mano de
+### lo que el CLI (php tools/test_cotizacion_estandar.php) no toca: la DB, el correo y el servidor.
+### ============================================================================
+
+@base = http://localhost:8000
+@tokenEstandar = <token de sesion de un usuario de un tenant estandar con el modulo cotizaciones>
+@tokenGratex = <token de sesion de un usuario de Gratex con el modulo cotizaciones>
+@tokenFerreteria = <token de sesion de un usuario de Ferreteria con el modulo cotizaciones>
+@clienteEstandar = <id de un cliente con correo valido de la DB del tenant estandar>
+@clienteSinCorreo = <id de un cliente SIN correo de la DB del tenant estandar>
+@productoEstandar = <id de un producto de la DB del tenant estandar>
+@clienteGratex = <id de un cliente de la DB de Gratex>
+@clienteFerreteria = <id de un cliente de la DB de Ferreteria>
+@cotEstandar = <id que devolvio "E1 Crear">
+@cotGratex = <id que devolvio "R1 Crear">
+@cotFerreteria = <id que devolvio "R3 Crear">
+
+### Step 1: Login (una vez por tenant; el token va en X-API-KEY)
+POST {{base}}/api/auth/login
+Content-Type: application/json
+
+{
+  "emailOrUsername": "<usuario>",
+  "password": "<password>"
+}
+
+###
+
+### E0 Branding del tenant -> data.cotizacion_formato = "estandar"
+GET {{base}}/api/branding
+X-API-KEY: {{tokenEstandar}}
+
+###
+
+### E1 Crear con notas y descuento -> 200, data.code = "COT-0000NN" (consecutivo), data.numero, data.total.
+### Total esperado: 2 x 28,000.00 = 56,000.00; descuento 1,000.00; ITBIS 18% de 55,000.00 = 9,900.00; TOTAL 64,900.00.
+POST {{base}}/api/cotizaciones
+X-API-KEY: {{tokenEstandar}}
+Content-Type: application/json
+
+{
+  "formato": "estandar",
+  "client_id": {{clienteEstandar}},
+  "items": [
+    { "product_id": null, "description": "Pantalla Led p3.91 (Huidu)", "quantity": 2, "amount": 28000,
+      "unidad_medida": "43", "indicador_facturacion": 1, "indicador_bien_servicio": 1 }
+  ],
+  "ajustes": { "descuento": 1000 },
+  "notas": "50% al ordenar y 50% contra entrega.\nCuenta corriente 000-000000-0 a nombre de la empresa.\nValida por 15 dias.",
+  "sent_email": false
+}
+
+###
+
+### E1b Crear con una linea del catalogo y otra libre exenta (precio sin ITBIS; el bien/servicio sale del producto)
+POST {{base}}/api/cotizaciones
+X-API-KEY: {{tokenEstandar}}
+Content-Type: application/json
+
+{
+  "formato": "estandar",
+  "client_id": {{clienteEstandar}},
+  "items": [
+    { "product_id": {{productoEstandar}}, "description": "Articulo del catalogo", "quantity": 1, "amount": 1500, "indicador_facturacion": 1 },
+    { "product_id": null, "description": "Servicio exento", "quantity": 1, "amount": 500, "indicador_facturacion": 4, "indicador_bien_servicio": 2 }
+  ],
+  "notas": null
+}
+
+###
+
+### E2 Crear con sent_email = true -> 200; data.correo = { enviado: true, aviso: null } (o enviado false con su aviso:
+### la cotizacion igual queda guardada). El correo llega al cliente con el PDF adjunto, sin copias a Gratex.
+POST {{base}}/api/cotizaciones
+X-API-KEY: {{tokenEstandar}}
+Content-Type: application/json
+
+{
+  "formato": "estandar",
+  "client_id": {{clienteEstandar}},
+  "items": [ { "description": "Servicio de prueba", "quantity": 1, "amount": 1000 } ],
+  "sent_email": true
+}
+
+###
+
+### E2b Cliente SIN correo + sent_email = true -> 200; data.correo = { enviado: false, aviso: "…el cliente no tiene un correo válido registrado." }
+POST {{base}}/api/cotizaciones
+X-API-KEY: {{tokenEstandar}}
+Content-Type: application/json
+
+{
+  "formato": "estandar",
+  "client_id": {{clienteSinCorreo}},
+  "items": [ { "description": "Servicio de prueba", "quantity": 1, "amount": 1000 } ],
+  "sent_email": true
+}
+
+###
+
+### E3 sent_email = "true" (texto) NO envia nada: 200 y data SIN la clave correo
+POST {{base}}/api/cotizaciones
+X-API-KEY: {{tokenEstandar}}
+Content-Type: application/json
+
+{
+  "formato": "estandar",
+  "client_id": {{clienteEstandar}},
+  "items": [ { "description": "Servicio de prueba", "quantity": 1, "amount": 1000 } ],
+  "sent_email": "true"
+}
+
+###
+
+### E4 Vista previa sin id -> PDF base64 con "VISTA PREVIA"; con id de una guardada -> imprime su codigo
+POST {{base}}/api/cotizaciones/preview
+X-API-KEY: {{tokenEstandar}}
+Content-Type: application/json
+
+{
+  "formato": "estandar",
+  "client_id": {{clienteEstandar}},
+  "items": [ { "description": "Pantalla", "quantity": 2, "amount": 28000 } ],
+  "notas": "Pago 50%"
+}
+
+###
+
+### E4b Vista previa de una guardada (id) -> el PDF dice su COT-…
+POST {{base}}/api/cotizaciones/preview
+X-API-KEY: {{tokenEstandar}}
+Content-Type: application/json
+
+{
+  "formato": "estandar",
+  "id": {{cotEstandar}},
+  "client_id": {{clienteEstandar}},
+  "items": [ { "description": "Pantalla", "quantity": 2, "amount": 28000 } ]
+}
+
+###
+
+### E5 PDF guardado (base64) y descarga: sin ninguna mencion de Gratex; notas, descuento y total como la pantalla
+GET {{base}}/api/cotizaciones/{{cotEstandar}}/pdf?format=base64
+X-API-KEY: {{tokenEstandar}}
+
+###
+
+GET {{base}}/api/cotizaciones/{{cotEstandar}}/pdf
+X-API-KEY: {{tokenEstandar}}
+
+###
+
+### E5b La fila trae notas, subtotal, itbis y ajustes {descuento}
+GET {{base}}/api/cotizaciones?id={{cotEstandar}}
+X-API-KEY: {{tokenEstandar}}
+
+###
+
+### E6 Editar (PUT): reemplaza lineas, descuento y notas; numero y code no cambian
+PUT {{base}}/api/cotizaciones
+X-API-KEY: {{tokenEstandar}}
+Content-Type: application/json
+
+{
+  "formato": "estandar",
+  "id": {{cotEstandar}},
+  "client_id": {{clienteEstandar}},
+  "items": [ { "description": "Pantalla Led p3.91 (Huidu)", "quantity": 3, "amount": 28000 } ],
+  "ajustes": { "descuento": 0 },
+  "notas": "Notas nuevas."
+}
+
+###
+
+### E6b PUT sin notas -> las borra (despues GET ?id=: notas null)
+PUT {{base}}/api/cotizaciones
+X-API-KEY: {{tokenEstandar}}
+Content-Type: application/json
+
+{
+  "formato": "estandar",
+  "id": {{cotEstandar}},
+  "client_id": {{clienteEstandar}},
+  "items": [ { "description": "Pantalla Led p3.91 (Huidu)", "quantity": 3, "amount": 28000 } ]
+}
+
+###
+
+### E7 Guardia 409: cuerpo de Gratex (sin "formato") contra un tenant estandar -> 409 "La pantalla de cotizaciones esta desactualizada…"
+POST {{base}}/api/cotizaciones
+X-API-KEY: {{tokenEstandar}}
+Content-Type: application/json
+
+{ "client_id": {{clienteEstandar}}, "items": [ { "description": "X", "amount": 100, "quantity": 1 } ], "total": 100 }
+
+###
+
+### E7b Guardia 409: cuerpo de Ferreteria contra un tenant estandar -> 409
+POST {{base}}/api/cotizaciones
+X-API-KEY: {{tokenEstandar}}
+Content-Type: application/json
+
+{ "formato": "ferreteria", "client_id": {{clienteEstandar}}, "items": [ { "description": "X", "amount": 100, "quantity": 1 } ], "ajustes": { "retencion_isr": false } }
+
+###
+
+### E8a 422 «…concepto que este formato no conoce («cargos_bancarios»).»
+POST {{base}}/api/cotizaciones
+X-API-KEY: {{tokenEstandar}}
+Content-Type: application/json
+
+{ "formato": "estandar", "client_id": {{clienteEstandar}}, "items": [ { "description": "X", "amount": 100, "quantity": 1 } ], "ajustes": { "cargos_bancarios": 50 } }
+
+###
+
+### E8b 422 "Las notas admiten hasta 2000 caracteres." (pegar 2001 caracteres en notas)
+POST {{base}}/api/cotizaciones
+X-API-KEY: {{tokenEstandar}}
+Content-Type: application/json
+
+{ "formato": "estandar", "client_id": {{clienteEstandar}}, "items": [ { "description": "X", "amount": 100, "quantity": 1 } ], "notas": "<2001 caracteres>" }
+
+###
+
+### E8c 422 "El descuento (RD$ 150.00) no puede ser mayor que el sub-total (RD$ 100.00)."
+POST {{base}}/api/cotizaciones
+X-API-KEY: {{tokenEstandar}}
+Content-Type: application/json
+
+{ "formato": "estandar", "client_id": {{clienteEstandar}}, "items": [ { "description": "X", "amount": 100, "quantity": 1 } ], "ajustes": { "descuento": 150 } }
+
+###
+
+### E8d 422 "Agrega al menos una línea a la cotización."
+POST {{base}}/api/cotizaciones
+X-API-KEY: {{tokenEstandar}}
+Content-Type: application/json
+
+{ "formato": "estandar", "client_id": {{clienteEstandar}}, "items": [] }
+
+###
+
+### E8e 422 "Línea 1: el precio debe ser mayor que 0."
+POST {{base}}/api/cotizaciones
+X-API-KEY: {{tokenEstandar}}
+Content-Type: application/json
+
+{ "formato": "estandar", "client_id": {{clienteEstandar}}, "items": [ { "description": "X", "amount": 0, "quantity": 1 } ] }
+
+###
+
+### E9 PUT de una cotizacion que ya no existe -> 404 "Esta cotización ya no existe…"
+PUT {{base}}/api/cotizaciones
+X-API-KEY: {{tokenEstandar}}
+Content-Type: application/json
+
+{ "formato": "estandar", "id": 999999, "client_id": {{clienteEstandar}}, "items": [ { "description": "X", "amount": 100, "quantity": 1 } ] }
+
+###
+
+### E10 Eliminar (comun a todos los formatos)
+DELETE {{base}}/api/cotizaciones
+X-API-KEY: {{tokenEstandar}}
+Content-Type: application/json
+
+{ "id": {{cotEstandar}} }
+
+###
+
+### ---------------------------------------------------------------------------
+### Regresion: Gratex y Ferreteria no cambian (salvo el ancho de los totales del papel de Gratex)
+### ---------------------------------------------------------------------------
+
+### R1 Gratex: crear (cuerpo de siempre, sin "formato") -> 200 con su codigo aleatorio
+POST {{base}}/api/cotizaciones
+X-API-KEY: {{tokenGratex}}
+Content-Type: application/json
+
+{ "client_id": {{clienteGratex}}, "items": [ { "description": "Pantalla", "quantity": 24, "amount": 28000, "subtotal": 672000 } ], "total": 672000 }
+
+###
+
+### R2 Gratex: PDF -> sus textos y su cuenta de siempre; un total de 100,000.00 o mas cabe en su caja (antes se salia)
+GET {{base}}/api/cotizaciones/{{cotGratex}}/pdf?format=base64
+X-API-KEY: {{tokenGratex}}
+
+###
+
+### R3 Ferreteria: crear -> 200 COT-… (su formato y su numeracion)
+POST {{base}}/api/cotizaciones
+X-API-KEY: {{tokenFerreteria}}
+Content-Type: application/json
+
+{ "formato": "ferreteria", "client_id": {{clienteFerreteria}}, "items": [ { "description": "Articulo", "quantity": 1, "amount": 100 } ], "ajustes": { "retencion_isr": false } }
+
+###
+
+### R4 Ferreteria: PDF -> su hoja de siempre
+GET {{base}}/api/cotizaciones/{{cotFerreteria}}/pdf?format=base64
+X-API-KEY: {{tokenFerreteria}}
+
+###
+
+### ---------------------------------------------------------------------------
+### M: comprobaciones de servidor (SQL a mano, solo lectura salvo donde se dice)
+### ---------------------------------------------------------------------------
+### M1 (DB del tenant) la 042 dos veces: la segunda no cambia nada y la fila final dice base, notas, text, YES.
+### M2 (DB del tenant) SHOW COLUMNS FROM cotizaciones LIKE 'notas';  -> text, YES, NULL
+### M3 (DB del tenant) tools/verificar_migraciones_tenant.sql -> la fila 042 dice APLICADA
+### M4 (master) tools/verificar_migraciones_master.sql -> la fila 025 dice APLICADA despues de correrla
+### M5 (master) SELECT id, nombre, cotizacion_formato FROM tenants WHERE tipo = 'app' ORDER BY id;
+###      -> Gratex = gratex, Ferreteria = ferreteria, el resto = estandar
+### M6 (DB del tenant estandar) tras E1: SELECT code, numero, subtotal, itbis, total, notas FROM cotizaciones ORDER BY id DESC LIMIT 1;
+###      -> COT-…, el total de E1 y las notas tal cual (con sus saltos de linea)

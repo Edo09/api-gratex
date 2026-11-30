@@ -51,8 +51,8 @@ CREATE TABLE IF NOT EXISTS tenants (
                         COMMENT 'Plantilla Representacion Impresa: clasico | moderno | compacto | custom:<nombre>',
   pdf_accent_color    CHAR(7)        NULL
                         COMMENT 'Color de acento hex #RRGGBB (NULL = colores por defecto de la plantilla)',
-  cotizacion_formato  VARCHAR(40)    NOT NULL DEFAULT 'gratex'
-                        COMMENT 'Formato de cotizacion: gratex | ferreteria (src/Utils/Cotizacion/). Se cambia solo por SQL. Ver master_migrations/011',
+  cotizacion_formato  VARCHAR(40)    NOT NULL DEFAULT 'estandar'
+                        COMMENT 'Formato de cotizacion: gratex | ferreteria | estandar (src/Utils/Cotizacion/). Se cambia solo por SQL. Ver master_migrations/011 y 025',
   pos_enabled         TINYINT(1)     NOT NULL DEFAULT 0
                         COMMENT '1 = el tenant tiene el POS (pos.fiscalpoint.com.do). Se activa solo por SQL. Ver master_migrations/012',
   inventario_estricto TINYINT(1)     NOT NULL DEFAULT 0

@@ -142,8 +142,10 @@ server incluido en su registro SPF. Detalle en [architecture.md](../architecture
 **Logo:** súbelo por `public/upload_logo.php` (su token es const dentro del archivo,
 hay que editarlo en el server). Sin logo propio, el PDF usa el de Gratex.
 
-**Formato de cotización:** todo tenant nuevo cotiza con el formato `gratex`: el
-formulario y el PDF de Gratex, con su cuenta bancaria impresa. Si el cliente tiene un
+**Formato de cotización:** todo tenant nuevo cotiza con el formato `estandar` (el default de
+`tenants.cotizacion_formato` desde la master 025): precios sin ITBIS con el ITBIS encima, notas y
+condiciones por cotización, número `COT-000001` y un papel sin datos de Gratex. Su DB necesita la
+migración 042 (`cotizaciones.notas`), que los tenants nuevos traen en el snapshot. Si el cliente tiene un
 formato propio ya programado (`src/Utils/Cotizacion/`; hoy `ferreteria`), actívalo en
 el master después de desplegar el código y de correr la migración 026 en su DB:
 
@@ -153,8 +155,9 @@ UPDATE tenants SET cotizacion_formato = 'ferreteria' WHERE id = <tenant_id>;
 
 El PDF de Ferretería imprime en el pie la `razon_social`, el `correo` y el `telefono`
 de `emisor_config`, y la `direccion` en dos líneas como máximo: el `UPDATE` de
-`emisor_config` de esta fase tiene que estar hecho. Si el cliente no tiene formato
-propio y no debe cotizar con el de Gratex, quita el módulo `cotizaciones` de sus roles.
+`emisor_config` de esta fase tiene que estar hecho. El papel `estandar` también sale de
+`emisor_config` (logo, razón social, RNC, dirección y los datos de contacto que existan) y del acento
+del tenant.
 Cómo se agrega un formato: [../modules/cotizaciones-formatos.md](../modules/cotizaciones-formatos.md).
 
 **Conduces:** con `ferreteria` el tenant también tiene los conduces de mercancía (menú
@@ -331,7 +334,8 @@ se devuelve. Mientras tanto, no abras caja en su POS.
 | `set_tenant_cert`: «La clave no abre este .p12» o «usa cifrado legacy (RC2-40)» | Clave mal escrita, archivo dañado sin llave privada, o `.p12` de la CA sin convertir | Revisar la clave; si es legacy, `convertir_cert.ps1` (misma clave) y volver a cargar. No escribió nada |
 | El PDF muestra datos de Gratex | `emisor_config` incompleto y/o tenant sin logo (Fase 4 saltada) | El `UPDATE` de la Fase 4 + subir el logo |
 | Clientes de prueba DGII duplicados | El schema se aplicó dos veces sobre la misma DB | `DELETE FROM clients WHERE rnc IN ('131880681','533445861');` y dejar una corrida limpia |
-| La cotización sale con la cuenta bancaria y los textos de Gratex | El tenant sigue en `cotizacion_formato = 'gratex'` (el default) | Activar su formato (Fase 4) o quitar el módulo `cotizaciones` de sus roles |
+| La cotización sale con la cuenta bancaria y los textos de Gratex | El tenant está en `cotizacion_formato = 'gratex'` (un tenant anterior a la master 025) | `UPDATE tenants SET cotizacion_formato = 'estandar' WHERE id = <tenant_id>;` (con la 042 en su DB) |
+| Al guardar una cotización `estandar`: «No se pudo guardar la cotización…» y en el log `Unknown column 'notas'` | Falta la migración 042 en la DB del tenant | Correr `db/migrations/042_cotizacion_notas.sql` en esa DB (`tools/verificar_migraciones_tenant.sql` dice `FALTA` en la 042) |
 | Al guardar una cotización: "La pantalla de cotizaciones está desactualizada…" (`409`) | Se cambió `cotizacion_formato` con la pantalla abierta, o el navegador tiene el front de antes | Recargar la página |
 | Toda emisión responde "No se pudo asignar el número de comprobante. Inténtalo de nuevo." | Falta la migración 027 en la base del tenant: la clave vieja `uk_e_ncf` choca con el mismo número de otro ambiente y cada intento se salta un número | Correr `tools/verificar_migraciones_tenant.sql` en esa base y aplicar `db/migrations/027_e_ncf_unico_por_ambiente.sql` (se puede repetir) |
 | Fase 2 de `cert.html` (set de pruebas): solo **algunos** e-NCF responden "No se pudo asignar el número de comprobante…" y las notas no salen | Con la 027 aplicada: ese e-NCF lo tiene una fila que el set no archiva. Antes del 2026-11-12 era un envío sin respuesta de la DGII (`ENVIO_INCIERTO`); ahora solo una `PENDIENTE_ENVIO` de menos de 5 minutos (otra corrida del set sigue enviando: `cert_run.php` no se detiene al cerrar la pestaña) o una venta del POS con ese número | Esperar a que termine la otra corrida y mandar solo lo que falta (campo «Solo estos e-NCF»). Ver «Set de pruebas — un envío sin confirmar en una empresa `app`» en [dgii-ecf.md](dgii-ecf.md) |
@@ -351,6 +355,6 @@ se devuelve. Mientras tanto, no abras caja en su POS.
 | Datos del emisor | `emisor_config` (DB del tenant) |
 | Certificado | `<CERT_DIR>/<rnc>/cert.p12` + `tenants.cert_path` + `tenants.cert_pass_encrypted` (se cargan o reemplazan con `tools/set_tenant_cert.php`) |
 | Logo | `logos/<tenant_id>.<ext>` + `tenants.logo_path` |
-| Formato de cotización | `tenants.cotizacion_formato` (master; `gratex` por defecto) |
+| Formato de cotización | `tenants.cotizacion_formato` (master; `estandar` por defecto desde la master 025) |
 | Conduces (solo `ferreteria`) | `conduces` / `conduce_items` / `conduce_secuencia` (DB del tenant, migración 031) |
 | Secuencias e-NCF | `ncf_sequences` (DB del tenant), por ambiente |

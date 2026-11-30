@@ -4,7 +4,9 @@ El módulo de cotizaciones nació con las reglas y el PDF de Gratex metidos en e
 controller: cualquier tenant que cotizaba lo hacía con el formulario, los totales,
 la numeración aleatoria y el PDF de Gratex (incluida su cuenta bancaria). Ferretería
 (FERREHERRAMIENTAS VENTURA, SRL) cotiza con otra hoja: productos del catálogo,
-precios sin ITBIS, cargos, retención, abono y un consecutivo.
+precios sin ITBIS, cargos, retención, abono y un consecutivo. Todo tenant sin hoja propia
+cotiza con el formato **`estandar`** (el default desde la master 025): un papel neutro, sin
+ningún dato de Gratex.
 
 La solución es un **formato de cotización por tenant**: un ajuste en
 `master.tenants` y, en cada lado, un módulo de código por formato. Un tenant nuevo
@@ -14,7 +16,8 @@ Formatos de hoy:
 
 | Clave | Tenant | Qué es |
 |-------|--------|--------|
-| `gratex` | Gratex y todo tenant sin otro ajuste (default) | El comportamiento de siempre, sin cambios |
+| `gratex` | Gratex y las cotizaciones guardadas con formato `NULL` | El comportamiento de siempre, sin cambios |
+| `estandar` | Todo tenant sin formato propio (el default desde la master 025) | Papel neutro: precios sin ITBIS con el ITBIS encima por línea, descuento, notas y condiciones por cotización, `COT-000001`, correo; sin datos de Gratex |
 | `ferreteria` | Ferretería | Hoja "COTIZACION MERCANCIAS": líneas del catálogo, ITBIS por línea, cargos, retención 5%, abono, `COT-000001` |
 
 Referencia de la API (cuerpos, respuestas, errores): [../api/cotizaciones.md](../api/cotizaciones.md).
@@ -36,6 +39,10 @@ su propia referencia: [../api/conduces.md](../api/conduces.md).
 | `src/Utils/Cotizacion/FerreteriaFormato.php` | Reglas puras (totales, validación, número, RNC, fecha) + crear/editar/vista previa/PDF. Sus reglas de línea (`normalizarLinea`, `aplicarCatalogoLineas`) también revisan las del conduce |
 | `src/Utils/Cotizacion/FerreteriaCotizacionPdf.php` | Renderizador FPDF puro de la hoja de Ferretería: la cotización y, con `documento => 'conduce'`, el conduce |
 | `src/Utils/Cotizacion/Redondeo.php` | Redondeo igual en PHP 8.3 y 8.5 (copia de `montosLinea.redondear` del front) |
+| `src/Utils/Cotizacion/EstandarFormato.php` | Formato `estandar`: reglas puras (notas, cuerpo, catálogo, datos del papel) que toman prestadas las de `FerreteriaFormato`, y crear / editar / vista previa / PDF / correo |
+| `src/Utils/Cotizacion/EstandarCotizacionPdf.php`, `EstandarCotizacionHoja.php` | Renderizador FPDF puro del papel `estandar` y su hoja (pie, ajuste de letra, corte de renglones) |
+| `tools/test_cotizacion_estandar.php` | Pruebas del formato `estandar` por CLI, sin DB (`--pdf` escribe PDFs de muestra en `tools/out/`) |
+| `tests/test_cotizaciones_estandar.http` | Pruebas a mano contra un servidor con la 042 |
 | `src/Models/cotizacionModel.php` | Lecturas comunes + `crearConFormato` / `actualizarConFormato` (numeración, cabecera, líneas y ajustes en una transacción) |
 | `tools/test_cotizacion_ferreteria.php` | Pruebas por CLI, sin DB (`--pdf [--grid]` escribe los PDF de muestra) |
 | `tools/fixtures/cotizacion_ferreteria.json` | Las 3 hojas del Excel línea por línea, casos de borde y totales esperados |
@@ -62,12 +69,13 @@ petición de Gratex no carga el código ni el PDF de Ferretería).
 | `src/features/cotizaciones/permisosCotizacion.ts` | `usePermisosCotizacion()`: qué acciones puede usar el rol (`puedeEcf`, `puedeSimple`, `puedeConduce`), calculado una vez por pantalla |
 | `src/features/cotizaciones/formatos/ferreteria/` | `FerreteriaCotizacionForm.tsx`, `totales.ts` (misma cuenta que el PHP), `descuento.ts` (el reparto del descuento y los %, misma cuenta que `FerreteriaFormato::repartirDescuento`) y `CampoDescuento.tsx` (el renglón "Descuento"), `schema.ts` (Zod), `conversion.ts` (Facturar), y lo que comparte con el conduce: `lineas.ts`, `DescripcionLinea.tsx`, `BloqueCliente.tsx` |
 | `scripts/parity-cotizacion-ferreteria.ts` | Corre `totalesFerreteria()` sobre la copia del fixture del backend |
+| `src/features/cotizaciones/formatos/estandar/` | `EstandarCotizacionForm.tsx` (el editor de Ferretería sin cargos y abonos, con notas y correo) y `schema.ts` (validación, cuerpo y resultado del correo). Los totales son los de `totalesFerreteria()` con los cargos en 0 |
 | `src/features/conduces/` | Los conduces: `ConducesView.tsx` (la lista), `ConduceEditor.tsx` + `ConduceForm.tsx` (el formulario), `schema.ts` (Zod) y `conversion.ts` (Facturar). El menú los muestra solo con el formato `ferreteria` (`NavItem.formato`, `useFormatoTenant()`) |
 
 ### Datos
 
 - **`master.tenants.cotizacion_formato`** (master_migration 011): `VARCHAR(40) NOT NULL
-  DEFAULT 'gratex'`. Se cambia solo por SQL; `GET /api/branding` lo devuelve (solo
+  DEFAULT 'estandar'` desde la master 025 (antes `'gratex'`). Se cambia solo por SQL; `GET /api/branding` lo devuelve (solo
   lectura). Sin la columna (011 sin correr) todo tenant es `gratex`, porque
   `TenantResolver` lee los tenants con `SELECT *`.
 - **Tenant migration 026** (`db/migrations/026_cotizaciones_formatos.sql`):
@@ -83,6 +91,12 @@ petición de Gratex no carga el código ni el PDF de Ferretería).
 - **Tenant migration 031** (`db/migrations/031_conduces.sql`): `conduces`, `conduce_items` y
   `conduce_secuencia`, solo para los conduces de Ferretería. No toca las tablas de
   cotizaciones.
+
+- **Master migration 025** (`db/master_migrations/025_cotizacion_formato_estandar.sql`): el default de
+  `cotizacion_formato` pasa a `'estandar'` y los tenants `app` que están en `gratex`, salvo Gratex (id 1),
+  pasan a `estandar`. Es **el interruptor** del formato `estandar`: va al final del despliegue.
+- **Tenant migration 042** (`db/migrations/042_cotizacion_notas.sql`): `cotizaciones.notas TEXT NULL`.
+  Solo el formato `estandar` la escribe.
 
 Esquema completo: [../database/schema.md](../database/schema.md).
 
@@ -398,6 +412,36 @@ cotización puede dar varios conduces (uno por entrega). Referencia de la API:
 
    Como Gratex: nada cambió y no hay menú Conduces. La comprobación de solo la vista previa
    (bloque C9) sigue existiendo y no gasta número, pero no ejercita el bloqueo del precio 0.
+
+### Estándar
+
+`EstandarFormato` es el formato de todo tenant sin hoja propia. **No imprime nada de Gratex** (ni su
+cuenta de banco ni sus condiciones) y no tiene aritmética propia. Diseño completo:
+[../specs/cotizacion-formato-estandar.md](../specs/cotizacion-formato-estandar.md).
+
+- **Reglas prestadas de Ferretería** (funciones públicas de `FerreteriaFormato`): la línea
+  (`normalizarLinea`), el catálogo, `totales()` (precio sin ITBIS, ITBIS por línea y descuento repartido),
+  el número `COT-000001` (`crearConFormato`), `nombreCliente` y `formatearRnc`. Un cambio de regla allí
+  cambia este formato, y `php tools/test_cotizacion_estandar.php` lo vigila con el fixture de Ferretería.
+- **Cuerpo:** `formato: "estandar"`, `client_id`, `date?`, `items`, `ajustes: {descuento?}`, `notas` y
+  `sent_email`. Solo se acepta el ajuste `descuento` (RD$, ≥ 0, no mayor que el Sub-total). Sin cargos,
+  retención, abono ni conduces.
+- **Notas y condiciones:** texto libre de hasta 2000 caracteres por cotización (`cotizaciones.notas`,
+  migración 042). Se normaliza (CRLF → LF, controles → espacio, extremos recortados, vacío → `NULL`) y se
+  imprime en el papel; un PUT sin `notas` las borra. Solo este formato nombra la columna: el modelo la
+  escribe en una sentencia aparte y únicamente cuando el formato pasa la clave, así que Gratex y
+  Ferretería no necesitan la 042 para desplegar.
+- **El papel** (`EstandarCotizacionPdf`, puro como el de Ferretería): logo y datos del emisor (solo los que
+  existen), «COTIZADO A», la tabla Cant. | Descripción | Precio | ITBIS | Importe con la banda en el acento
+  del tenant, los totales a la derecha (`Descuento` solo si hay), las notas a la izquierda de los totales si
+  caben (si no, debajo) y «Aceptada por (firma y sello)». Ningún monto se sale de su celda: se mide y baja
+  la letra hasta 7 pt.
+- **Correo:** con `sent_email: true` (el booleano; `"true"` o `1` no envían) guarda el PDF y lo envía con
+  la rutina de Gratex. La respuesta trae `data.correo = {enviado, aviso}` y un fallo del correo nunca
+  deshace el guardado.
+- **Facturar:** el de Ferretería (e-CF o factura simple, precios sin ITBIS), sin Conduce.
+- **Despliegue:** la 042 en las bases de los tenants que cambian, subir `api-gratex` y después `fiscalo`, y
+  al final la master 025 (el interruptor). Orden y pruebas de humo: la spec, §4.10.
 
 ### Redondeo
 

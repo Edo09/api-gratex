@@ -2,12 +2,12 @@
 
 Cotizaciones (presupuestos) del tenant: crear, editar, listar, vista previa en PDF,
 PDF guardado y eliminar. Las rutas son las mismas para todos los tenants; lo que
-cambia es el **formato** de cotización de cada uno (`gratex` o `ferreteria`), que
+cambia es el **formato** de cotización de cada uno (`gratex`, `ferreteria` o `estandar`), que
 decide qué cuerpo se acepta, cómo se calculan los totales, cómo se numera y cómo se
 ve el PDF.
 
 > **De dónde sale el formato.** Una cotización nueva toma el de la empresa
-> (`master.tenants.cotizacion_formato`, master_migration 011, default `gratex`). Una
+> (`master.tenants.cotizacion_formato`, master_migration 011; default `estandar` desde la 025). Una
 > que ya existe usa siempre el suyo (`cotizaciones.formato`, tenant migration 026;
 > `NULL` = gratex), aunque la empresa cambie de formato después. Arquitectura y cómo
 > agregar un formato: [../modules/cotizaciones-formatos.md](../modules/cotizaciones-formatos.md).
@@ -414,6 +414,59 @@ Todos con `status: false`. `N` es el número de la línea como la ve el usuario 
 | 500 | `No se pudo generar el PDF de la cotización. Inténtalo de nuevo y, si sigue pasando, avisa a soporte.` |
 
 ---
+
+### Formato `estandar`
+
+El formato de todo tenant sin hoja propia (master 025): precios **sin ITBIS** con el ITBIS encima por línea,
+descuento opcional, notas y condiciones por cotización, numeración `COT-000001` y un papel sin datos de
+Gratex. Las reglas de línea y los totales son los de Ferretería (`FerreteriaFormato`). Diseño:
+[../specs/cotizacion-formato-estandar.md](../specs/cotizacion-formato-estandar.md). Requiere la tenant
+migration 042 en la DB del tenant (`cotizaciones.notas`).
+
+#### POST `/api/cotizaciones` — Crear · PUT — Editar · POST `/api/cotizaciones/preview`
+
+```json
+{
+  "formato": "estandar",
+  "id": 12,
+  "client_id": 41,
+  "date": "2026-11-30 11:12:32",
+  "items": [
+    { "product_id": null, "description": "Pantalla Led p3.91 (Huidu)", "quantity": 24, "amount": 28000,
+      "unidad_medida": "43", "indicador_facturacion": 1, "indicador_bien_servicio": 1 }
+  ],
+  "ajustes": { "descuento": 0 },
+  "notas": "50% al ordenar y 50% contra entrega.",
+  "sent_email": false
+}
+```
+
+| Campo | Req. | Notas |
+|-------|------|-------|
+| `formato` | ✅ | `"estandar"`. Si no es el de la empresa → `409`, sin guardar nada |
+| `id` | solo PUT y vista previa de una guardada | La vista previa de una guardada imprime su código; sin `id`, `VISTA PREVIA` |
+| `client_id` | ✅ | Id del cliente |
+| `date` | ❌ | `''` o ausente = ahora (POST) o la fecha guardada (PUT) |
+| `items` | ✅ | ≥ 1 línea. Las reglas de línea de Ferretería: `description` (1 a 1000 caracteres), `quantity` > 0 (hasta 2 decimales, según la unidad), `amount` precio **sin ITBIS** > 0 (hasta 4 decimales), `indicador_facturacion` 1-4 (1 = 18%, 2 = 16%, 3 = 0%, 4 = exento; default 1), `unidad_medida` (default `43`), `indicador_bien_servicio` (con `product_id`, el del catálogo) |
+| `ajustes` | ❌ | Solo `descuento` (RD$ ≥ 0, hasta 2 decimales, no mayor que el Sub-total; se resta ANTES del ITBIS). Otro concepto → `422`. Un PUT reemplaza todo |
+| `notas` | ❌ | Texto o `null`, hasta 2000 caracteres ya normalizados (CRLF → LF, controles → espacio, extremos recortados; vacío = sin notas). Un PUT sin `notas` las borra |
+| `sent_email` | ❌ | Solo el booleano `true` envía el PDF al correo del cliente; `"true"`, `1` o ausente no |
+
+`total`, `subtotal`, `itbis`, `code` y `numero` del cuerpo se ignoran: el servidor calcula.
+
+**Respuesta `200`** (POST y PUT): `{ "status": true, "data": { "id": 12, "code": "COT-000001", "numero": 1, "total": 892080 } }`.
+Con `sent_email: true`, `data.correo` es `{ "enviado": true, "aviso": null }` o
+`{ "enviado": false, "aviso": "La cotización se guardó, pero no se envió por correo: …" }` (la cotización ya
+quedó guardada; los avisos son los de Gratex: la empresa sin correo, el cliente sin correo válido o el
+`mail()` que falló). La vista previa y `GET /{id}/pdf` devuelven el PDF como los demás formatos.
+
+**Errores:** `422` con el texto en español de cada regla (`Elige un cliente para la cotización.`,
+`La fecha no es válida.`, `Agrega al menos una línea a la cotización.`, `Línea N: …` con los mismos textos de
+Ferretería, `«Descuento» …`, `El descuento (RD$ X) no puede ser mayor que el sub-total (RD$ Y).`,
+`Los ajustes de la cotización traen un concepto que este formato no conoce («x»).`,
+`Las notas admiten hasta 2000 caracteres.`, `Las notas tienen que ser texto.`); `404` si el PUT llega a una
+cotización que ya no existe; `409` la guardia de formato; `500` si falla la base o el PDF. Sin la migración
+042 en la DB del tenant, guardar da el `500` genérico y el log trae `Unknown column 'notas'`.
 
 ### DELETE `/api/cotizaciones` — Eliminar (todos los formatos)
 

@@ -6,6 +6,10 @@ require_once __DIR__ . '/../../TenantResolver.php';
 /**
  * Registro de formatos de cotización: qué clase atiende cada nombre.
  *
+ * Formatos: gratex (el de siempre, y el de las filas con formato NULL), ferreteria
+ * (su hoja de Excel) y estandar (el neutro de todo tenant sin formato propio; la
+ * master 025 lo pone en cada tenant y como default de los nuevos).
+ *
  * Quién decide el formato (cotizacionController.php):
  *   - una cotización nueva, el de la empresa: tenants.cotizacion_formato
  *     (delTenant);
@@ -31,6 +35,7 @@ final class CotizacionFormatos
     private const FORMATOS = [
         'gratex' => GratexFormato::class,
         'ferreteria' => FerreteriaFormato::class,
+        'estandar' => EstandarFormato::class,
     ];
 
     public static function existe(?string $nombre): bool

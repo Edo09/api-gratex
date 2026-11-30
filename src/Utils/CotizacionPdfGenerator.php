@@ -67,6 +67,17 @@ class CotizacionPdfGenerator extends FPDF
     private const CIERRE_RESERVADO = 95;
 
     /**
+     * Bloque de totales (Sub Total, Descuento, ITBIS, Total RD$), en mm. Las celdas
+     * de valor median 20 mm: un monto desde 100,000.00 (19.4 mm en Arial 11) se
+     * salia de su caja y pisaba la etiqueta. El borde derecho (215.9 - 8) no se
+     * mueve; el bloque crece hacia la izquierda y queda a mas de 2 mm de los
+     * recuadros de condiciones, que terminan en x = 152.
+     */
+    private const TOTALES_BORDE_DERECHO = 207.9;
+    private const TOTALES_ANCHO_ETIQUETA = 23.0;
+    private const TOTALES_ANCHO_VALOR = 28.0;
+
+    /**
      * Datos ya resueltos de la banda de cliente (cliente, telefono, correo,
      * contacto, condiciones). Se guardan para poder repetir la banda en las
      * paginas de continuacion desde Header().
@@ -541,39 +552,39 @@ class CotizacionPdfGenerator extends FPDF
 
         // Subtotal
         $this->SetY(-92);
-        $this->SetX(-53);
+        $this->SetX(self::TOTALES_BORDE_DERECHO - self::TOTALES_ANCHO_VALOR - self::TOTALES_ANCHO_ETIQUETA);
         $this->SetFont('Arial', 'B', 11);
-        $this->Cell(25, 5, 'Sub Total', 0, 0, 'R', 0);
+        $this->Cell(self::TOTALES_ANCHO_ETIQUETA, 5,'Sub Total', 0, 0, 'R', 0);
         $this->SetFillColor(240, 240, 240);
         $this->SetFont('Arial', '', 11);
-        $this->Cell(20, 7, number_format($subtotal, 2), 1, 1, 'R', 1);
+        $this->Cell(self::TOTALES_ANCHO_VALOR, 7,number_format($subtotal, 2), 1, 1, 'R', 1);
 
         // Descuento
         $this->SetY(-83);
-        $this->SetX(-53);
+        $this->SetX(self::TOTALES_BORDE_DERECHO - self::TOTALES_ANCHO_VALOR - self::TOTALES_ANCHO_ETIQUETA);
         $this->SetFont('Arial', 'B', 11);
-        $this->Cell(25, 5, 'Descuento', 0, 0, 'R', 0);
+        $this->Cell(self::TOTALES_ANCHO_ETIQUETA, 5,'Descuento', 0, 0, 'R', 0);
         $this->SetFillColor(240, 240, 240);
         $this->SetFont('Arial', '', 11);
-        $this->Cell(20, 7, '0.00', 1, 1, 'R', 1);
+        $this->Cell(self::TOTALES_ANCHO_VALOR, 7,'0.00', 1, 1, 'R', 1);
 
         // ITBIS
         $this->SetY(-74);
-        $this->SetX(-53);
+        $this->SetX(self::TOTALES_BORDE_DERECHO - self::TOTALES_ANCHO_VALOR - self::TOTALES_ANCHO_ETIQUETA);
         $this->SetFont('Arial', 'B', 11);
-        $this->Cell(25, 5, 'ITBIS', 0, 0, 'R', 0);
+        $this->Cell(self::TOTALES_ANCHO_ETIQUETA, 5,'ITBIS', 0, 0, 'R', 0);
         $this->SetFillColor(240, 240, 240);
         $this->SetFont('Arial', '', 11);
-        $this->Cell(20, 7, number_format($itbistotal, 2), 1, 1, 'R', 1);
+        $this->Cell(self::TOTALES_ANCHO_VALOR, 7,number_format($itbistotal, 2), 1, 1, 'R', 1);
 
         // Total
         $this->SetY(-65);
-        $this->SetX(-53);
+        $this->SetX(self::TOTALES_BORDE_DERECHO - self::TOTALES_ANCHO_VALOR - self::TOTALES_ANCHO_ETIQUETA);
         $this->SetFont('Arial', 'B', 11);
-        $this->Cell(25, 5, 'Total RD$', 0, 0, 'R', 0);
+        $this->Cell(self::TOTALES_ANCHO_ETIQUETA, 5,'Total RD$', 0, 0, 'R', 0);
         $this->SetFillColor(240, 240, 240);
         $this->SetFont('Arial', '', 11);
-        $this->Cell(20, 7, number_format(($subtotal + $itbistotal), 2), 1, 1, 'R', 1);
+        $this->Cell(self::TOTALES_ANCHO_VALOR, 7,number_format(($subtotal + $itbistotal), 2), 1, 1, 'R', 1);
 
         return $this->Output('S');
     }

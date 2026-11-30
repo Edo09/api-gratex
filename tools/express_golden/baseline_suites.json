@@ -95,6 +95,13 @@
             "pinned": false,
             "estado": "OK"
         },
+        "test_cotizacion_estandar.php": {
+            "total": 153,
+            "fallos": 0,
+            "saltadas": 0,
+            "pinned": false,
+            "estado": "OK"
+        },
         "test_inventario_stock.php": {
             "total": 424,
             "fallos": 0,

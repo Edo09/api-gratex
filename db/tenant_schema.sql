@@ -5,7 +5,7 @@
 -- migraciones ya aplicadas:
 --   - 001..011  hoy en db/migrations/deprecated/ (solo historial de los DBs que
 --               se actualizaron incrementalmente, ej. Gratex).
---   - 012..041  en db/migrations/ (activas solo para DBs de tenant ya desplegados;
+--   - 012..042  en db/migrations/ (activas solo para DBs de tenant ya desplegados;
 --               la 036 y la 037 estan reservadas y no tienen archivo: ver el README).
 --
 -- Un tenant nuevo corre SOLO este archivo (tools/create_tenant.php lo aplica);
@@ -164,6 +164,8 @@ CREATE TABLE IF NOT EXISTS cotizaciones (
   user_id      INT(11)        NULL DEFAULT NULL
                  COMMENT 'Referencia a gratex_master.users.id (sin FK cross-DB)',
   updated_at   DATETIME       NULL DEFAULT NULL,
+  notas        TEXT           NULL DEFAULT NULL
+                 COMMENT 'Notas y condiciones de la cotizacion (formato estandar), NULL = sin notas',
   PRIMARY KEY (id),
   UNIQUE KEY uk_cotizaciones_numero (numero)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

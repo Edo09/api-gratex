@@ -25,6 +25,8 @@
 -- La 022 (tenants que no son clientes) crea la tabla cobro_excluidos: su fila dice APLICADA con la tabla.
 -- La 023 (empresas de un grupo que no pagan la mensualidad) crea la tabla cobro_sin_pago: su fila dice APLICADA con la tabla.
 -- La 024 (el token de la DGII reutilizado entre emisiones) crea la tabla dgii_token_cache: su fila dice APLICADA con la tabla.
+-- La 025 (el formato de cotizacion estandar como default) cambia el DEFAULT de tenants.cotizacion_formato: su fila dice APLICADA
+-- cuando el default ya es estandar. Que los tenants app pasaran a estandar lo muestra el SELECT final de la propia 025.
 --
 -- Solo mira information_schema: funciona aunque falte una tabla entera.
 -- =============================================================================
@@ -159,6 +161,11 @@ FROM (
   SELECT '024', '024_dgii_token_cache.sql', 'tabla dgii_token_cache (el token de la DGII reutilizado entre emisiones)',
          (SELECT COUNT(*) FROM information_schema.TABLES
           WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'dgii_token_cache') = 1
+  UNION ALL
+  SELECT '025', '025_cotizacion_formato_estandar.sql', 'default estandar en tenants.cotizacion_formato (los tenants nuevos cotizan con estandar)',
+         (SELECT COUNT(*) FROM information_schema.COLUMNS
+          WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'tenants' AND COLUMN_NAME = 'cotizacion_formato'
+            AND TRIM(BOTH '''' FROM COLUMN_DEFAULT) = 'estandar') = 1
 ) m
 ORDER BY m.migracion;
 

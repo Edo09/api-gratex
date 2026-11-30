@@ -147,7 +147,8 @@ master_migration 011; código en `src/Utils/Cotizacion/`). Las filas del formato
 UNIQUE `uk_cotizaciones_numero`: consecutivo `COT-000001`, `NULL` en Gratex), `date`,
 `client_id` (nullable), `client_name` (nullable desde la 026), `subtotal` / `itbis`
 (decimal(18,2): antes de ITBIS y suma del ITBIS de las líneas), `total` decimal(18,2) (025),
-`user_id` (referencia a `master.users.id`, sin FK cross-DB), `updated_at`.
+`user_id` (referencia a `master.users.id`, sin FK cross-DB), `updated_at`, `notas` (text, `NULL`: notas y
+condiciones de la cotización, solo del formato `estandar`; migración 042).
 
 `cotizacion_items`: `id`, `cotizacion_id` (FK CASCADE), `product_id` (FK `products` `ON DELETE SET
 NULL`, índice `idx_cotizacion_items_product`; `NULL` = línea libre), `description`, `amount`

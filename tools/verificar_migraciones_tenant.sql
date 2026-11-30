@@ -216,5 +216,10 @@ FROM (
          AND (SELECT COUNT(*) FROM information_schema.COLUMNS
           WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'pos_empleados'
             AND COLUMN_NAME IN ('pin_hmac', 'pin_generado_at') AND IS_NULLABLE = 'YES') = 2
+  UNION ALL
+  SELECT '042', '042_cotizacion_notas.sql',
+         'columna cotizaciones.notas',
+         (SELECT COUNT(*) FROM information_schema.COLUMNS
+          WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'cotizaciones' AND COLUMN_NAME = 'notas') = 1
 ) m
 ORDER BY m.migracion;

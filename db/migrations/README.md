@@ -4,8 +4,8 @@ Migraciones incrementales para DBs de **tenant** (tipo app) **ya desplegados**.
 
 - Los tenants **nuevos** NO corren migraciones: `tools/create_tenant.php` aplica
   `db/tenant_schema.sql`, que es el snapshot completo consolidado (base + todas las
-  migraciones ya incluidas, hasta la 041: la 036 y la 037 están reservadas, ver más abajo).
-  Las migraciones sueltas activas (012–035, 038, 039, 040 y 041) son solo para DBs de tenant **ya desplegados**.
+  migraciones ya incluidas, hasta la 042: la 036 y la 037 están reservadas, ver más abajo).
+  Las migraciones sueltas activas (012–035, 038, 039, 040, 041 y 042) son solo para DBs de tenant **ya desplegados**.
 - Un cambio de esquema nuevo se hace en DOS lugares:
   1. `db/migrations/NNN_descripcion.sql` — para aplicar a mano en los DBs de
      tenant existentes (Gratex, etc.).
@@ -17,7 +17,7 @@ Migraciones incrementales para DBs de **tenant** (tipo app) **ya desplegados**.
      MySQL.
 - Si la DDL de producción puede no ser la del repo, la migración se escribe
   idempotente: cada cambio se condiciona a `information_schema` y se ejecuta con
-  `PREPARE/EXECUTE` (ver 018, 026, 027, 028, 029, 030, 031, 032, 033, 034, 035, 038, 039 y 040; en el master, 007, 008, 010, 011, 012, 013, 014, 015, 017, 018, 019, 020, 021, 022, 023 y 024).
+  `PREPARE/EXECUTE` (ver 018, 026, 027, 028, 029, 030, 031, 032, 033, 034, 035, 038, 039, 040 y 042; en el master, 007, 008, 010, 011, 012, 013, 014, 015, 017, 018, 019, 020, 021, 022, 023 y 024).
 - En phpMyAdmin, un `SELECT` sobre `information_schema` cambia la base actual a
   `information_schema` para las sentencias que siguen (la 028 falló así el
   2026-10-05: "#1109 - Unknown table 'FACTURAS' in information_schema"). Una
@@ -27,7 +27,7 @@ Migraciones incrementales para DBs de **tenant** (tipo app) **ya desplegados**.
   para el final. Ver 028 y 031 (la 031 también nombra con `@db` las tablas de
   sus `REFERENCES`, y lee con SQL armado la fila que muestra al final: una
   tabla que quizá no se creó no se puede nombrar en el `SELECT` final).
-- Desde la 029/030/031/032/033/034/035/038/039/040/041 (y la master 012) la segunda sentencia es una **guardia**: si
+- Desde la 029/030/031/032/033/034/035/038/039/040/041/042 (y la master 012) la segunda sentencia es una **guardia**: si
   `@db` es `information_schema` u otra base de sistema, o no tiene la tabla que
   la migracion espera, falla con `#1049 Unknown database 'ALTO_elige_la_base_...'`
   o `#1146 Table '<base>.<tabla>' doesn't exist` ANTES de tocar nada. Paso el
@@ -104,6 +104,11 @@ que ningún otro plan los tome:
   emision (el servicio de autenticacion de la DGII dejo caer ~2 de cada 3 conexiones ese dia). Antes o
   despues de subir el codigo: sin la tabla el cache se apaga solo y cada login va a la DGII como antes.
   Pide `MASTER_ENCRYPTION_KEY` en el `.env` (ya esta: cifra las credenciales de los tenants).
+- **Master 025**: `db/master_migrations/025_cotizacion_formato_estandar.sql` (2026-11-30). Pone
+  `tenants.cotizacion_formato` en `DEFAULT 'estandar'` y pasa a `estandar` a los tenants `app` que
+  estan en `gratex`, salvo Gratex (id 1): hoy los ids 5, 9, 17 y 20. Es **el interruptor** del formato
+  `estandar`: va al FINAL, despues de la tenant 042 y de subir el API y el front. Son un `ALTER` y un
+  `UPDATE` repetibles sin `PREPARE`, asi que no esta en la lista de las idempotentes con `PREPARE`.
 - **Tenant 039**: `db/migrations/039_clients_lista_precio.sql` (2026-11-18). Agrega la
   columna `clients.lista_precio` (la lista de precio por defecto del cliente, 1 a 4;
   NULL = preguntar cada vez). Toma la 039 porque la 036 es de Express, la 037 del plan
@@ -125,9 +130,15 @@ que ningún otro plan los tome:
   la 030; mismo caso que la master 020), y su resultado es la última consulta del archivo.
   Toma la 041 porque la 040 es de los usuarios como empleados del POS. Va en la base de CADA
   empresa; no depende del código del API.
-- Los encabezados que dicen "hasta la 041" (este README y `db/tenant_schema.sql`) cuentan la
-  038, la 039, la 040 y la 041, que sí tienen archivo; `tools/verificar_migraciones_tenant.sql`
-  llega hasta la 040 (la 041 no tiene fila).
+- **Tenant 042**: `db/migrations/042_cotizacion_notas.sql` (2026-11-30). Agrega
+  `cotizaciones.notas TEXT NULL`: las notas y condiciones que imprime el papel del formato
+  `estandar` (`docs/specs/cotizacion-formato-estandar.md`). Toma la 042 porque la 040 y la 041
+  son del POS. Va en la base de CADA empresa y es compuerta de las cuatro que pasan a
+  `estandar` (master 025); en las demás (Gratex, Ferretería) va por paridad con
+  `db/tenant_schema.sql`: su código no nombra la columna, solo el formato `estandar` la escribe.
+- Los encabezados que dicen "hasta la 042" (este README y `db/tenant_schema.sql`) cuentan la
+  038, la 039, la 040, la 041 y la 042, que sí tienen archivo; `tools/verificar_migraciones_tenant.sql`
+  llega hasta la 042 (la 041 no tiene fila).
   Siguen sin nombrar la 036 ni la 037: un snapshot o un verificador no debe nombrar
   una migración cuyo archivo no existe. Los planes de Express que crean la master
   015 y la tenant 036 los suben junto con el SQL; mientras tanto, este bloque y
