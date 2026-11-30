@@ -108,7 +108,7 @@ Esquema completo: [../database/schema.md](../database/schema.md).
 |----------|---------|---------|
 | `POST /api/cotizaciones` | El de la empresa (`CotizacionFormatos::delTenant()`) | Una cotización nueva nace con el formato actual |
 | `PUT /api/cotizaciones` | El de la fila (`cotizaciones.formato`, `NULL` = gratex). La fila se lee primero; si ya no existe, el del cuerpo cuando este código lo conoce (`CotizacionFormatos::deLaFila()`), que responde su "ya no existe": Ferretería `404`, Gratex su `200` `status: false` de siempre. Un formato desconocido cae en `gratex` y recibe el `409` | Cambiar el ajuste de la empresa no reinterpreta las guardadas; borrar una cotización no es un cambio de formato |
-| `POST /api/cotizaciones/preview` | El de la fila si el cuerpo trae `id` de una que existe; si no, el de la empresa | La vista previa de una guardada imprime su código |
+| `POST /api/cotizaciones/preview` | El de la fila si el cuerpo trae `id` de una que existe; si no, el de la empresa | La vista previa de una guardada imprime su código. Todo formulario que edita manda el `id`, también el de Gratex: sin él, una de Gratex en una empresa que pasó a otro formato recibe un `409` que recargar no quita |
 | `GET /api/cotizaciones/{id}/pdf` | El de la fila | Una de Gratex sale siempre con el PDF de Gratex |
 | `GET` (lista y `?id=`), `DELETE` | Ninguno: código común del modelo | — |
 
@@ -125,6 +125,12 @@ cotizaciones está desactualizada (cambió el formato de tu empresa). Recarga la
 página.") y no guarda nada. Sin ella, una pestaña abierta antes del cambio guardaría
 precios con ITBIS incluido (Gratex) con reglas que le suman el ITBIS encima
 (Ferretería). El front muestra el mensaje con un botón "Recargar".
+
+La guardia también corre en la vista previa, y ahí el formato sale del `id` del cuerpo:
+un formulario que EDITA una cotización guardada tiene que mandarlo, o el servidor usa el
+formato de la empresa. El de Gratex no lo mandaba y, cuando Q & F pasó a `estandar`,
+previsualizar una cotización vieja daba un `409` que recargar no quitaba (corregido en
+fiscalo `95c4248`). Guardar no tenía el problema: el `PUT` resuelve el formato por la fila.
 
 ---
 
