@@ -117,6 +117,13 @@ cPanel → MySQL Databases:
 - `client_id certificacion (RNC 131880681)` — lo pide el wizard de certificación
 - `API KEY` + `API SECRET` (el secret se muestra una sola vez)
 
+**Fiscalpoint Express (desde 2026-12-01):** el alta de una empresa tipo app termina pasándola a la edición
+`ambas` (la app completa y Express, tipos 31, 32 y 45): el resumen trae la línea `edicion    : ambas (...)`.
+Si en cambio imprime `[AVISO]` o un informe con `[RECH]`, la empresa quedó `completa` (el alta no se cae por eso):
+corre el comando que el resumen indica, `php tools/tenant_edicion.php --tenant=ID --edicion=ambas --tipos=31,32,45
+--apply`. Por consola, `--edicion=completa` crea la empresa sin Express. Detalle en
+[express-release-checklist.md](express-release-checklist.md#5-una-empresa-que-usa-las-dos-versiones-ambas-migración-master-017).
+
 ---
 
 ## Fase 4 — Completar los datos del emisor

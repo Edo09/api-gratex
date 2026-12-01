@@ -45,7 +45,7 @@
  *     --razon-social="CLIENTE B SRL" --direccion="Av. X #1" [--telefono=809-555-1234] `
  *     [--admin-email=admin@b.com --admin-pass=clave1234 --admin-name="Admin B" --admin-username=admin_b] `
  *     [--cert-path=... --cert-pass=...] [--ambiente=certecf] [--db-host=localhost] [--skip-create-db] `
- *     [--edicion=express --tipos-ecf=45[,31,32,33]]
+ *     [--edicion=completa | --edicion=express --tipos-ecf=45[,31,32,33]]
  *
  * App sin --cert-path (el .p12 llega despues): el alta deja tenants.cert_path apuntando a
  * <CERT_DIR>/<rnc>/cert.p12 SIN archivo, para que no firme con el cert global del .env
@@ -54,13 +54,21 @@
  * --telefono (solo app): el telefono del emisor (emisor_config.telefono), con el formato 999-999-9999.
  * Sin el flag queda como lo deja el esquema (vacio).
  *
+ * Edicion (solo tipo app). Sin --edicion la empresa nace ambas, es decir con la app completa Y con
+ * Fiscalpoint Express (desde 2026-12-01): el alta es la de siempre y al final, ya con sus roles y su
+ * usuario admin, se pasa a ambas con los tipos 31, 32 y 45 y todos los modulos (la app completa no
+ * cambia: solo las peticiones con la cabecera de Express traen sus limites). El alta por la web nace
+ * ambas tambien. --tipos-ecf sin --edicion cambia esos tipos y --edicion=completa es la salida: la
+ * empresa nace sin Express. Esa conversion no decide la salida: si falla (la master sin la migracion
+ * 017, una caida) la empresa queda completa como antes, con su API KEY y su API SECRET, y el alta dice
+ * el comando de tools/tenant_edicion.php para darle Express.
+ *
  * Fiscalpoint Express (--edicion=express --tipos-ecf=..., solo CLI y solo tipo app: el envoltorio web
  * no las acepta). El alta nace completa, como siempre, y al final, ya con sus roles y su usuario admin,
  * se convierte con el mismo preflight de tools/tenant_edicion.php (tools/express_edicion_lib.php).
  * --tipos-ecf son los tipos de venta que la empresa emite (31, 32, 45 y, opcional, el 33; el 34 se
- * deriva solo) y se escriben exactos: un tipo mal escrito se rechaza. --edicion=completa es lo mismo
- * que no poner la bandera. Piden la migracion master 015 (db/master_migrations/015_tenants_edicion.sql):
- * sin ella la herramienta falla ANTES de crear nada.
+ * deriva solo) y se escriben exactos: un tipo mal escrito se rechaza. Piden la migracion master 015
+ * (db/master_migrations/015_tenants_edicion.sql): sin ella la herramienta falla ANTES de crear nada.
  *   - Una sola orden termina bien con un --cert-path y un --cert-pass validos y sin vencer,
  *     --direccion, --telefono y --ambiente=testecf. En ecf una empresa nueva todavia no tiene los
  *     rangos autorizados por la DGII, asi que ahi son dos pasos: crearla y despues
@@ -132,8 +140,11 @@ if (!in_array($tipo, ['app', 'integracion'], true)) {
 // antes de los argumentos requeridos, del certificado y de abrir ninguna conexion: un error de uso no puede dejar
 // una base creada ni un tenant a medias. getopt ignora lo que no conoce, asi que cada bandera se juzga por lo que
 // de verdad llego (una repetida llega como arreglo y una sin valor, como false).
+// Sin --edicion una empresa app nace ambas (la app completa Y Express, 2026-12-01), tambien la que se da de alta por la web (que nunca trae --edicion).
+// --edicion=completa la deja sin Express y --edicion=express solo con Express. Una integracion no tiene ni la app ni Express.
+$ambasPorDefecto = $tipo === 'app' && !isset($opts['edicion']);
 $expressPedido = false; // --edicion=express: al terminar el alta, el tenant se convierte a Express (antes del resumen)
-$tiposEcf = [];         // los tipos de venta de --tipos-ecf (solo con --edicion=express)
+$tiposEcf = $ambasPorDefecto ? ['31', '32', '45'] : []; // los tipos de venta: los de --tipos-ecf, o con la edicion ambas por defecto el 31, el 32 y el 45
 $telefono = null;       // --telefono, ya validado: se escribe en emisor_config.telefono
 if (isset($opts['edicion']) || isset($opts['tipos-ecf']) || isset($opts['telefono'])) {
     // Los tipos permitidos, las columnas de la migracion 015 y como nombrar lo que el operador tecleo salen de la
@@ -155,7 +166,7 @@ if (isset($opts['edicion']) || isset($opts['tipos-ecf']) || isset($opts['telefon
         $edicionArg = (string) $opts['edicion'];
         if (!in_array($edicionArg, ['express', 'completa'], true)) {
             fail('--edicion invalida: ' . express_preflight_nombrar([$edicionArg])
-                . '. Use express (Fiscalpoint Express) o completa (el alta de siempre), en minusculas.');
+                . '. Use express (solo Fiscalpoint Express) o completa (sin Express), en minusculas; sin la bandera la empresa nace ambas (la app completa y Express).');
         }
         $expressPedido = $edicionArg === 'express';
     }
@@ -172,6 +183,9 @@ if (isset($opts['edicion']) || isset($opts['tipos-ecf']) || isset($opts['telefon
         if (!isset($opts['tipos-ecf'])) {
             fail('--edicion=express requiere --tipos-ecf=45[,31,32,33]: los tipos de venta que la empresa emite.');
         }
+    }
+    if ($expressPedido || ($ambasPorDefecto && isset($opts['tipos-ecf']))) {
+        // Los tipos de venta se juzgan igual para Express y para la edicion ambas por defecto: son los mismos que Express vende.
         $tiposEcf = TenantEntitlements::csv((string) $opts['tipos-ecf']);
         if ($tiposEcf === []) {
             fail('--tipos-ecf no trae ningun tipo (por ejemplo --tipos-ecf=45 o --tipos-ecf=45,31).');
@@ -184,7 +198,7 @@ if (isset($opts['edicion']) || isset($opts['tipos-ecf']) || isset($opts['telefon
                 . ' (el 34, la nota de credito, se deriva solo; el 33 es opcional).');
         }
     } elseif (isset($opts['tipos-ecf'])) {
-        fail('--tipos-ecf requiere --edicion=express: sin la edicion Express los tipos de venta no se usan.');
+        fail('--tipos-ecf no va con --edicion=completa: sin Express los tipos de venta no se usan.');
     }
     if (isset($opts['telefono'])) {
         $telefono = (string) $opts['telefono'];
@@ -643,6 +657,45 @@ if (!$isCli && isset($_FILES['logo']) && is_array($_FILES['logo'])
 }
 
 // =============================================================================
+// Edicion ambas por defecto: una empresa app nace con la app completa Y con Express
+// =============================================================================
+// Pedido del dueno, 2026-12-01: todas las empresas tienen acceso a Express. La app completa no cambia (solo las peticiones con la cabecera
+// X-Fiscalpoint-Edicion: express traen sus limites). Va despues de los roles y del usuario admin, por lo mismo que la conversion a Express de
+// abajo: el preflight lee los roles de la master, que a esta altura ya existen. A diferencia de --edicion=express NO decide la salida: no pone
+// el codigo de salida y no marca $expressConvertido (la conversion a ambas no toca la credencial de integracion, asi que el resumen sigue
+// imprimiendo la API KEY y el API SECRET). El tenant ya existe a esta altura y nada de lo que falle aqui lo tumba: si falla, la empresa queda
+// como hasta ahora (completa) y se dice el comando para darle Express. La biblioteca se carga aqui y no arriba para que un alta sin banderas
+// no dependa de ella: una copia ausente o de antes de la edicion ambas solo deja el aviso.
+$ambasConvertido = false;
+if ($ambasPorDefecto) {
+    echo "-> Fiscalpoint Express: la empresa nace ambas (la app completa y Express) ...\n";
+    try {
+        $bibliotecaEdicion = __DIR__ . '/express_edicion_lib.php';
+        if (!function_exists('express_convertir_ambas') && is_file($bibliotecaEdicion)) {
+            require_once $bibliotecaEdicion;
+        }
+        if (function_exists('express_convertir_ambas')) {
+            $porDefecto = express_convertir_ambas($master, $tenantId, ['edicion' => 'ambas', 'tipos' => $tiposEcf, 'modulos' => null], true);
+            $ambasConvertido = $porDefecto['ok'] === true && $porDefecto['aplicado'] === true;
+            if (!$ambasConvertido) {
+                echo implode("\n", $porDefecto['lineas']), "\n";
+            }
+        } else {
+            echo "[AVISO] falta tools/express_edicion_lib.php, o es de antes de la edicion ambas: sube la version nueva junto con create_tenant.php.\n";
+        }
+    } catch (Throwable $e) {
+        echo '[AVISO] ' . (function_exists('express_describir_fallo') ? express_describir_fallo($e) : get_class($e)) . "\n";
+    }
+    if ($ambasConvertido) {
+        echo '   Listo: tipos ' . implode(', ', $tiposEcf) . ", todos los modulos.\n";
+    } else {
+        echo "   La empresa #{$tenantId} quedo creada, pero no se confirmo que sea ambas. Para darle Express o ver como quedo:\n"
+            . "   php tools/tenant_edicion.php --tenant={$tenantId} --edicion=ambas --tipos=" . implode(',', $tiposEcf) . " --apply\n"
+            . "   (si ya es ambas, dice SIN CAMBIOS y no escribe nada).\n";
+    }
+}
+
+// =============================================================================
 // Fiscalpoint Express (--edicion=express): la conversion va DESPUES de crear el tenant
 // =============================================================================
 // El INSERT de arriba no cambia: el tenant nace completa y solo la conversion lo pasa a Express, asi una fila
@@ -674,6 +727,9 @@ echo "\n== Tenant creado OK ==\n";
 echo "  tenant_id  : {$tenantId}\n";
 echo "  tipo       : {$tipo}\n";
 echo "  ambiente   : {$ambiente}\n";
+if ($ambasConvertido) {
+    echo "  edicion    : ambas (la app completa y Express; tipos " . implode(', ', $tiposEcf) . ")\n";
+}
 echo "  db_name    : " . ($tipo === 'app' ? $dbName : '(integracion: sin DB)') . "\n";
 if ($tipo === 'app') {
     echo "  admin      : " . ($createAdmin ? $adminEmail : '(sin usuario admin)') . "\n";

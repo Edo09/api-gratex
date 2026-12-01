@@ -3986,8 +3986,10 @@ foreach ([
     '--edicion=basica' => [array_merge($s10App, ['--edicion=basica']), ["'basica'", 'express', 'completa'], []],
     '--edicion=Express (se escribe exacta, en minusculas, como en tenant_edicion.php)' => [array_merge($s10App, ['--edicion=Express', '--tipos-ecf=45']), ["'Express'", 'minusculas'], []],
     '--edicion sin valor' => [array_merge($s10App, ['--edicion']), ['--edicion', 'express', 'completa'], []],
-    '--tipos-ecf=45 sin --edicion' => [array_merge($s10App, ['--tipos-ecf=45']), ['requiere --edicion=express'], []],
-    '--tipos-ecf=45 con --edicion=completa' => [array_merge($s10App, ['--edicion=completa', '--tipos-ecf=45']), ['requiere --edicion=express'], []],
+    // 2026-12-01: sin --edicion la empresa app nace ambas, asi que --tipos-ecf sin --edicion ya no se rechaza: son los tipos de esa edicion por defecto (y se juzgan igual).
+    '--tipos-ecf=44 sin --edicion (la edicion por defecto tambien juzga los tipos: uno que Express no vende se rechaza)' => [array_merge($s10App, ['--tipos-ecf=44']), ["'44'", '31, 32, 45, 33'], []],
+    '--tipos-ecf=45,44 sin --edicion (uno bueno y uno malo: se rechaza todo, no se angosta en silencio)' => [array_merge($s10App, ['--tipos-ecf=45,44']), ["'44'", '31, 32, 45, 33'], []],
+    '--tipos-ecf=45 con --edicion=completa (sin Express los tipos de venta no se usan)' => [array_merge($s10App, ['--edicion=completa', '--tipos-ecf=45']), ['no va con --edicion=completa'], []],
     '--telefono=8095551234 (sin guiones)' => [array_merge($s10App, ['--telefono=8095551234']), ['809-555-1234', "'8095551234'"], []],
     '--telefono=809-555-12345 (un digito de mas)' => [array_merge($s10App, ['--telefono=809-555-12345']), ['809-555-1234'], []],
     '--telefono=809-555-123 (un digito de menos)' => [array_merge($s10App, ['--telefono=809-555-123']), ['809-555-1234'], []],
@@ -4017,10 +4019,12 @@ foreach ([
 
 // --- lo que se acepta pasa la validacion y el hijo llega al titulo del alta y a abrir la master (que no contesta): ninguna bandera valida se rechaza ---
 foreach ([
-    'sin ninguna bandera de Express (el alta de siempre)' => [],
+    'sin ninguna bandera de Express (el alta de siempre; desde 2026-12-01 la empresa app nace ambas)' => [],
     '--edicion=express --tipos-ecf=45' => ['--edicion=express', '--tipos-ecf=45'],
     'los tipos escritos a mano con espacios y coma al final, el 33 y el telefono' => ['--edicion=express', '--tipos-ecf= 45, 31 ,33,', '--telefono=809-555-1234'],
-    '--edicion=completa (lo mismo que no ponerla)' => ['--edicion=completa'],
+    '--edicion=completa (la empresa se queda sin Express: ya no es lo mismo que no poner la bandera)' => ['--edicion=completa'],
+    '--tipos-ecf=45 sin --edicion (la empresa nace ambas, con esos tipos)' => ['--tipos-ecf=45'],
+    '--tipos-ecf= 45, 31 ,33, sin --edicion (los tipos a mano, con el 33)' => ['--tipos-ecf= 45, 31 ,33,'],
     '--telefono sin Express' => ['--telefono=809-555-1234'],
     '--edicion=completa con --grupo=7 (un alta completa si puede unirse a un grupo)' => ['--edicion=completa', '--grupo=7'],
     '--grupo=7 sin ninguna bandera de Express (el alta de siempre)' => ['--grupo=7'],
@@ -4139,8 +4143,9 @@ $s10Declarada = preg_match('/\nfunction express_describir_fallo\(Throwable \$e\)
 wa_chk('express_edicion_lib.php: express_describir_fallo se declara una sola vez y se apoya en express_una_linea (no repite su preg_replace)',
     substr_count($s10Biblioteca, 'function express_describir_fallo(') === 1 && $s10Declarada !== ''
     && str_contains($s10Declarada, 'express_una_linea($e->getMessage())') && !str_contains($s10Declarada, 'preg_replace'), $s10Declarada);
+// Dos llamadas, una por conversion: la de --edicion=express (el [FALLO] de abajo, que da la salida 1) y la de la edicion ambas por defecto (su [AVISO], que no cambia la salida; seccion 14).
 wa_chk('create_tenant.php: el fallo inesperado de la conversion se imprime con express_describir_fallo (la de la biblioteca) y la herramienta no tiene copia propia (ni describirFalloExpress ni la politica de la PDOException)',
-    substr_count($s10Fuente, 'express_describir_fallo(') === 1
+    substr_count($s10Fuente, 'express_describir_fallo(') === 2
     && preg_match('/catch \(Throwable \$e\) \{\s*echo \'\[FALLO\] \' \. express_describir_fallo\(\$e\) \. "\\\\n";\s*\$codigoSalida = 1;/', $s10Fuente) === 1
     && !str_contains($s10Fuente, 'describirFalloExpress') && !str_contains($s10Fuente, 'errorInfo') && !str_contains($s10Fuente, 'instanceof PDOException'));
 // Y el bloque de la conversion de create_tenant.php, tal como esta escrito y con la biblioteca de verdad, contra una master que se cae a media conversion (el PDO de mentira de la
@@ -5028,6 +5033,147 @@ wa_chk('verificador del master: la fila 017 revisa que el tipo de tenants.edicio
     preg_match("/SELECT '017', '017_tenants_edicion_ambas\\.sql',\\s*'[^']*',\\s*EXISTS \\(SELECT 1 FROM information_schema\\.COLUMNS\\s+WHERE TABLE_SCHEMA = DATABASE\\(\\) AND TABLE_NAME = 'tenants'\\s+"
         . "AND COLUMN_NAME = 'edicion' AND LOCATE\\('''ambas''', COLUMN_TYPE\\) > 0\\)/", $s1Verificador) === 1
     && str_contains($s1Verificador, '016 sigue reservada'), null);
+
+// ---------------------------------------------------------------------------
+// 14) create_tenant.php: el alta de una empresa app nace ambas (la app completa y Express)
+// ---------------------------------------------------------------------------
+echo "\n== 14) create_tenant.php: el alta de una empresa app nace ambas ==\n";
+// 2026-12-01, a pedido del dueno ("todas las empresas con acceso a Express"): sin --edicion, una empresa tipo app se crea como siempre y al final, con sus
+// roles y su usuario admin ya hechos, se pasa a la edicion ambas con los tipos 31, 32 y 45 y todos los modulos del preset (la app completa no cambia: solo
+// las peticiones con la cabecera de Express traen sus limites). --edicion=completa es la salida y --edicion=express sigue siendo solo Express. A diferencia
+// de --edicion=express, esta conversion NO decide la salida: si falla, la empresa queda como hasta ahora (completa, con su API KEY y su API SECRET) y la
+// herramienta dice el comando para darle Express. Las dos mitades se corren tal como estan escritas en la fuente: las banderas con un fail() de mentira y la
+// conversion contra un master de mentira (ningun hijo llega a la conversion sin una base de empresa de verdad).
+
+// --- las banderas: $ambasPorDefecto, los tipos y lo que sigue rechazandose -------------------------------------------------------------------
+$s14Tramo = preg_match('/\n(\$ambasPorDefecto = .*?\n\}\n)\n\/\/ Sandbox \(solo integracion\)/s', $s10Fuente, $s14N) === 1 ? $s14N[1] : '';
+if (!function_exists('fail')) {
+    /** El fail() de create_tenant.php imprime y sale con 1; el de esta prueba lanza, para poder ver el mensaje. */
+    function fail(string $msg): void
+    {
+        throw new RuntimeException($msg);
+    }
+}
+/** Corre el tramo de las banderas con ese tipo y esos $opts: lo que dejo en sus variables (o el mensaje con el que habria salido con 1). */
+$s14Banderas = static function (string $tramo, string $tipo, array $opts): array {
+    $archivo = (string) tempnam(sys_get_temp_dir(), 'ent_ban_');
+    // La biblioteca ya esta cargada en este proceso (seccion 8): su require_once apuntaria a la carpeta temporal.
+    file_put_contents($archivo, "<?php\n" . str_replace("require_once __DIR__ . '/express_edicion_lib.php';", '', $tramo));
+    $fallo = null;
+    ob_start();
+    try {
+        include $archivo;
+    } catch (RuntimeException $e) {
+        $fallo = $e->getMessage();
+    } finally {
+        ob_end_clean();
+        @unlink($archivo);
+    }
+    return ['fallo' => $fallo, 'ambas' => $ambasPorDefecto ?? null, 'express' => $expressPedido ?? null, 'tipos' => $tiposEcf ?? null, 'telefono' => $telefono ?? null];
+};
+foreach ([
+    'una empresa app sin ninguna bandera: nace ambas con los tipos por defecto 31, 32 y 45' => ['app', [], ['fallo' => null, 'ambas' => true, 'express' => false, 'tipos' => ['31', '32', '45'], 'telefono' => null]],
+    '--edicion=completa: sin Express y sin tipos (es la salida)' => ['app', ['edicion' => 'completa'], ['fallo' => null, 'ambas' => false, 'express' => false, 'tipos' => [], 'telefono' => null]],
+    '--edicion=express con sus tipos: solo Express, y no ambas' => ['app', ['edicion' => 'express', 'tipos-ecf' => '45'], ['fallo' => null, 'ambas' => false, 'express' => true, 'tipos' => ['45'], 'telefono' => null]],
+    '--tipos-ecf sin --edicion: nace ambas con ESOS tipos' => ['app', ['tipos-ecf' => '45'], ['fallo' => null, 'ambas' => true, 'express' => false, 'tipos' => ['45'], 'telefono' => null]],
+    '--tipos-ecf escritos a mano (espacios, coma al final y el 33) sin --edicion: ambas con esos tipos, en ese orden' => ['app', ['tipos-ecf' => ' 45, 31 ,33,'], ['fallo' => null, 'ambas' => true, 'express' => false, 'tipos' => ['45', '31', '33'], 'telefono' => null]],
+    '--telefono sin --edicion: ambas por defecto y el telefono ya validado' => ['app', ['telefono' => '809-555-1234'], ['fallo' => null, 'ambas' => true, 'express' => false, 'tipos' => ['31', '32', '45'], 'telefono' => '809-555-1234']],
+    'una integracion (no tiene la app ni Express): nunca ambas' => ['integracion', [], ['fallo' => null, 'ambas' => false, 'express' => false, 'tipos' => [], 'telefono' => null]],
+] as $s14Desc => [$s14Tipo, $s14Opts, $s14Esperado]) {
+    $s14R = $s14Tramo === '' ? null : $s14Banderas($s14Tramo, $s14Tipo, $s14Opts);
+    wa_chk("create_tenant.php, las banderas de {$s14Desc}", $s14R === $s14Esperado, $s14R ?? 'no se encontro el tramo de las banderas en create_tenant.php (empieza en $ambasPorDefecto)');
+}
+$s14PosDefecto = strpos($s10Fuente, "\$ambasPorDefecto = ");
+$s14PosPedido = strpos($s10Fuente, "\$expressPedido = false;");
+wa_chk('create_tenant.php: $ambasPorDefecto se asigna una sola vez, antes de las banderas de Express (las juzga el tramo de arriba)',
+    substr_count($s10Fuente, "\$ambasPorDefecto = ") === 1 && $s14PosDefecto !== false && $s14PosPedido !== false && $s14PosDefecto < $s14PosPedido, [$s14PosDefecto, $s14PosPedido]);
+
+// --- la fuente: donde va la conversion y lo que no debe tocar ---------------------------------------------------------------------------------
+$s14PosAmbas = strpos($s10Fuente, 'express_convertir_ambas(');
+$s14PosExpress = strpos($s10Fuente, 'express_convertir(');
+$s14PosResumen = strpos($s10Fuente, '== Tenant creado OK ==');
+wa_chk('create_tenant.php: express_convertir_ambas( aparece una vez, con apply en true y los tipos de $tiposEcf, despues de sembrar los roles y de crear el usuario admin, y antes de la conversion a Express y del echo "== Tenant creado OK =="',
+    substr_count($s10Fuente, 'express_convertir_ambas(') === 1 && !in_array(false, [$s14PosAmbas, $s14PosExpress, $s14PosResumen, $s10PosRoles, $s10PosAdmin], true)
+    && $s10PosRoles < $s14PosAmbas && $s10PosAdmin < $s14PosAmbas && $s14PosAmbas < $s14PosExpress && $s14PosExpress < $s14PosResumen
+    && preg_match('/express_convertir_ambas\(\$master, \$tenantId, \[\'edicion\' => \'ambas\', \'tipos\' => \$tiposEcf, \'modulos\' => null\], true\)/', $s10Fuente) === 1,
+    [$s10PosRoles, $s10PosAdmin, $s14PosAmbas, $s14PosExpress, $s14PosResumen]);
+$s14Bloque = preg_match('/\n(\$ambasConvertido = false;\nif \(\$ambasPorDefecto\) \{\n.*?\n\}\n)\n\/\/ =+\n\/\/ Fiscalpoint Express \(--edicion=express\)/s', $s10Fuente, $s14M) === 1 ? $s14M[1] : '';
+wa_chk('create_tenant.php: el bloque de la edicion ambas existe y va justo antes del de Express (no entre el de Express y el resumen: ahi lo busca la prueba de la seccion 10)',
+    $s14Bloque !== '' && str_contains($s14Bloque, 'express_convertir_ambas('), $s14Bloque === '' ? 'no se encontro el bloque (empieza en $ambasConvertido = false;)' : null);
+wa_chk('create_tenant.php: el bloque de ambas NO decide la salida ni la credencial: no toca $codigoSalida, no sale ni falla (exit, fail) y no marca $expressConvertido (la conversion a ambas no blanquea la credencial de integracion: el resumen sigue imprimiendo la API KEY y el API SECRET)',
+    $s14Bloque !== '' && !str_contains($s14Bloque, 'codigoSalida') && !str_contains($s14Bloque, 'exit(') && !str_contains($s14Bloque, 'fail(') && !str_contains($s14Bloque, 'expressConvertido'));
+wa_chk('create_tenant.php: el bloque de ambas atrapa Throwable y lo imprime como [AVISO] con express_describir_fallo (la de la biblioteca), y dice el comando exacto de tenant_edicion.php para darle Express (idempotente: si ya es ambas, dice SIN CAMBIOS)',
+    $s14Bloque !== '' && str_contains($s14Bloque, 'catch (Throwable $e)') && str_contains($s14Bloque, "'[AVISO] '") && str_contains($s14Bloque, 'express_describir_fallo($e)')
+    && str_contains($s14Bloque, 'php tools/tenant_edicion.php --tenant={$tenantId} --edicion=ambas --tipos=') && str_contains($s14Bloque, '--apply'));
+$s14PosLinea = strpos($s10Fuente, '  edicion    : ambas (la app completa y Express; tipos ');
+$s14PosAmbiente = strpos($s10Fuente, '  ambiente   : {$ambiente}');
+wa_chk('create_tenant.php: el resumen dice "edicion    : ambas (...)" con los tipos, solo si la empresa quedo ambas, despues de la linea del ambiente y antes de las credenciales',
+    $s14PosLinea !== false && $s14PosAmbiente !== false && $s14PosAmbiente < $s14PosLinea && $s14PosLinea < (int) strpos($s10Fuente, '  API KEY    : {$apiKey}')
+    && preg_match('/if \(\$ambasConvertido\) \{\s*echo "  edicion    : ambas/', $s10Fuente) === 1, [$s14PosAmbiente, $s14PosLinea]);
+$s14Cabecera = preg_match('/\A<\?php\s*\/\*\*.*?\*\//s', $s10Fuente, $s14C) === 1 ? $s14C[0] : '';
+wa_chk('create_tenant.php: la cabecera de uso explica que una empresa app nace ambas con los tipos 31, 32 y 45, que --edicion=completa es la salida y que --tipos-ecf sin --edicion cambia esos tipos; ya no dice que --edicion=completa es lo mismo que no poner la bandera',
+    $s14Cabecera !== '' && str_contains($s14Cabecera, 'ambas') && str_contains($s14Cabecera, '31, 32 y 45') && str_contains($s14Cabecera, '--edicion=completa')
+    && !str_contains($s14Cabecera, 'es lo mismo que no poner la bandera'), $s14Cabecera);
+
+// --- la conversion contra un master de mentira (la biblioteca de verdad) -------------------------------------------------------------------
+/** Corre el bloque de ambas en el ambito de esta funcion, con las variables que el script tiene a esa altura, y devuelve lo que imprimio, si convirtio y el codigo de salida que dejo (null: no lo toca). */
+$s14Correr = static function (string $bloque, ?PDO $master, bool $ambasPorDefecto = true): array {
+    $tenantId = 12;
+    $tiposEcf = ['31', '32', '45'];
+    $archivo = (string) tempnam(sys_get_temp_dir(), 'ent_amb_');
+    file_put_contents($archivo, "<?php\n" . $bloque);
+    ob_start();
+    try {
+        include $archivo;
+    } finally {
+        $salida = (string) ob_get_clean();
+        @unlink($archivo);
+    }
+    return ['salida' => $salida, 'convertido' => $ambasConvertido ?? null, 'codigo' => $codigoSalida ?? null];
+};
+$s14Despues = ['edicion' => 'ambas', 'tipos_ecf_habilitados' => '31,32,45', 'modulos_habilitados' => null, 'cert_vence' => null];
+$s14M = $s13Maestro($s9Fila, $s14Despues);
+$s14R = $s14Bloque === '' ? null : $s14Correr($s14Bloque, $s14M);
+$s14Sqls = array_column($s14M->escritas, 'sql');
+wa_chk('create_tenant.php (bloque de ambas) con la master bien: la empresa queda ambas con los tipos 31,32,45 y todos los modulos (solo el UPDATE de la edicion y la fila de auditoria), dice que quedo lista, no avisa nada y no toca la salida',
+    $s14R !== null && $s14R['convertido'] === true && $s14R['codigo'] === null && count($s14Sqls) === 2
+    && str_starts_with($s14Sqls[0], "UPDATE tenants SET edicion = 'ambas'") && str_starts_with($s14Sqls[1], 'INSERT INTO audit_logs')
+    && ($s14M->escritas[0]['params'][':t'] ?? null) === '31,32,45' && array_key_exists(':m', $s14M->escritas[0]['params']) && $s14M->escritas[0]['params'][':m'] === null
+    && str_contains($s14R['salida'], 'Listo: tipos 31, 32, 45') && !str_contains($s14R['salida'], '[AVISO]') && !str_contains($s14R['salida'], 'no se confirmo que sea ambas'),
+    $s14R ?? 'no se encontro el bloque de la edicion ambas en create_tenant.php');
+$s14Caida = new PDOException("SQLSTATE[HY000] [1045] Access denied for user 'usuario_secreto'@'servidor_secreto'");
+$s14Caida->errorInfo = ['HY000', 1045, "Access denied for user 'usuario_secreto'@'servidor_secreto'"];
+$s14M = new ExpPdoGuion('master', new ExpGuionLog());
+$s14M->errores[] = ['FROM tenants', $s14Caida];
+$s14R = $s14Bloque === '' ? null : $s14Correr($s14Bloque, $s14M);
+wa_chk('create_tenant.php (bloque de ambas) si la master se cae a media conversion (una PDOException al leer el tenant): UNA linea [AVISO] de express_describir_fallo (clase, archivo:linea, SQLSTATE y errno) sin el mensaje del driver, el comando exacto para darle Express, la empresa sin convertir y la salida sin tocar (ni fatal ni $codigoSalida)',
+    $s14R !== null && substr_count($s14R['salida'], '[AVISO]') === 1
+    && preg_match('/^\[AVISO\] PDOException \([^)]+:\d+\) SQLSTATE HY000 errno 1045$/m', $s14R['salida']) === 1
+    && !str_contains($s14R['salida'], 'secreto') && !str_contains($s14R['salida'], 'Access denied')
+    && str_contains($s14R['salida'], 'no se confirmo que sea ambas') && str_contains($s14R['salida'], 'php tools/tenant_edicion.php --tenant=12 --edicion=ambas --tipos=31,32,45 --apply')
+    && $s14R['convertido'] === false && $s14R['codigo'] === null && $s14M->escritas === [], $s14R ?? 'no se encontro el bloque de la edicion ambas en create_tenant.php');
+$s14M = $s13Maestro($s9Fila, null, false);
+$s14R = $s14Bloque === '' ? null : $s14Correr($s14Bloque, $s14M);
+wa_chk('create_tenant.php (bloque de ambas) si el preflight rechaza (falta la migracion master 017): imprime el informe con su [RECH] y su RECHAZADO, no escribe nada, deja la empresa sin convertir, dice el comando para terminar y no cambia la salida',
+    $s14R !== null && str_contains($s14R['salida'], '[RECH] migracion017:') && str_contains($s14R['salida'], 'RECHAZADO: 1 item(s). No se cambio nada.')
+    && str_contains($s14R['salida'], 'no se confirmo que sea ambas') && str_contains($s14R['salida'], '--tenant=12 --edicion=ambas --tipos=31,32,45 --apply')
+    && !str_contains($s14R['salida'], '[AVISO]') && $s14R['convertido'] === false && $s14R['codigo'] === null && $s9SoloLee($s14M),
+    $s14R ?? 'no se encontro el bloque de la edicion ambas en create_tenant.php');
+$s14M = $s13Maestro($s9Fila);
+$s14R = $s14Bloque === '' ? null : $s14Correr($s14Bloque, $s14M, false);
+wa_chk('create_tenant.php (bloque de ambas) cuando la empresa NO nace ambas (--edicion=completa, --edicion=express o una integracion): no imprime nada, no abre ni una consulta y no convierte',
+    $s14R !== null && $s14R['salida'] === '' && $s14R['convertido'] === false && $s14R['codigo'] === null && $s14M->log->eventos === [] && $s14M->escritas === [],
+    $s14R ?? 'no se encontro el bloque de la edicion ambas en create_tenant.php');
+// Sin la biblioteca (o con una de antes de la edicion ambas) la funcion no existe: un hijo que no la carga y cuyo __DIR__ no la tiene. Eso es lo que pasa si el dueno sube
+// create_tenant.php a la maquina y la biblioteca de alla es vieja: el alta no se cae, avisa.
+$s14Hijo = (string) tempnam(sys_get_temp_dir(), 'ent_sinlib_');
+file_put_contents($s14Hijo, "<?php\n\$ambasPorDefecto = true;\n\$tenantId = 12;\n\$tiposEcf = ['31', '32', '45'];\n\$master = null;\n" . $s14Bloque . "echo 'CONVERTIDO=', var_export(\$ambasConvertido, true), \"\\n\";\n");
+$s14Sin = wa_correr([PHP_BINARY, '-d', 'display_errors=1', '-d', 'error_reporting=-1', $s14Hijo]);
+@unlink($s14Hijo);
+wa_chk('create_tenant.php (bloque de ambas) sin tools/express_edicion_lib.php, o con una de antes de la edicion ambas: un [AVISO] que lo dice, el comando para terminar, la empresa sin convertir y ningun fatal ni aviso de PHP',
+    $s14Bloque !== '' && $s14Sin['codigo'] === 0 && str_contains($s14Sin['salida'], '[AVISO] falta tools/express_edicion_lib.php')
+    && str_contains($s14Sin['salida'], '--tenant=12 --edicion=ambas --tipos=31,32,45 --apply') && str_contains($s14Sin['salida'], 'CONVERTIDO=false')
+    && preg_match($s10Diagnostico, $s14Sin['salida']) !== 1, $s14Sin);
 
 // ---------------------------------------------------------------------------
 // Cierre. Cada tarea agrega su seccion justo encima de este bloque.

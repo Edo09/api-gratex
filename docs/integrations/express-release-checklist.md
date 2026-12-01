@@ -162,6 +162,24 @@ Los pasos 5 a 7 también se pueden hacer desde el navegador, sin consola: `publi
 `tools/tenant_edicion.php` (la misma biblioteca y las mismas reglas, con ensayo, confirmación y aplicar). Nace apagada: se
 activa poniendo `TENANT_EDICION_TOKEN` en el `.env` del server. Guía: `docs/integrations/tenant-edicion-web.md`.
 
+**Empresas nuevas (desde 2026-12-01).** Pedido del dueño: todas las empresas tienen acceso a Express. Por eso
+`tools/create_tenant.php` (la consola y `onboard.html`) da de alta una empresa tipo `app` ya como `ambas`, con los
+tipos `31,32,45` y todos los módulos, sin que haga falta correr el paso 5 aparte. Es esa misma conversión hecha al
+final del alta (después de los roles y del usuario admin), con la misma biblioteca y el mismo preflight:
+
+- `--edicion=completa` la deja sin Express; `--edicion=express --tipos-ecf=...` la deja solo Express (como antes);
+  `--tipos-ecf=...` sin `--edicion` cambia los tipos de la `ambas`. Una `integracion` no se toca.
+- Esa conversión **no decide la salida del alta**. Si falla (la 017 sin aplicar, una caída de la master, una
+  biblioteca del server de antes de la 017) la empresa queda `completa`, como antes, con su API KEY y su API SECRET,
+  y el alta imprime `[AVISO]` (o el informe con su `[RECH]`) y el comando de `tenant_edicion.php` para terminarla.
+- De una `ambas` el resumen sigue imprimiendo la API KEY y el API SECRET: la conversión a `ambas` no toca la
+  credencial de integración. Cuando sale bien, el resumen trae la línea `edicion    : ambas (...)`.
+- `cert_vence` se escribe solo si el `.p12` se puede abrir en ese momento. Una alta sin certificado lo deja vacío:
+  se llena con «Refrescar certificado» (`public/tenant_edicion.html`) o `tools/tenant_edicion.php --refrescar-cert`.
+- Subirlo: solo `tools/create_tenant.php`, y con `tools/express_edicion_lib.php` de la ola de la 017. No hay migración.
+  Las empresas que ya existían no cambian (se pasan una por una con el paso 5). Volver al alta de antes es subir la
+  versión anterior de `tools/create_tenant.php`.
+
 Reversa: bajar el API a una ola anterior deja a una empresa `ambas` leída como `completa` (la app completa
 sigue igual y Express dice «cuenta no habilitada»): es seguro. No restaurar un respaldo de la master anterior
 a la 017 con empresas `ambas`: MySQL guardaría la edición vacía, que la API trata como `completa`.
