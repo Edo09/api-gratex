@@ -216,6 +216,9 @@ if (preg_match('#/products/imagen/?$#', (string) parse_url($_SERVER['REQUEST_URI
 
 switch ($_SERVER['REQUEST_METHOD']) {
     case 'GET':
+        // Filtros y orden del listado: productModel.php carga la clase detras de is_file(); sin ella (subida parcial) no
+        // hay ninguno y el listado es el de siempre.
+        $conFiltros = class_exists('ProductListFilters', false);
         if (isset($_GET['id'])) {
             $products = $productModel->getProducts($_GET['id']);
             if (empty($products)) {
@@ -224,7 +227,9 @@ switch ($_SERVER['REQUEST_METHOD']) {
             } else {
                 $respuesta = ['status' => true, 'data' => $products[0]];
             }
-        } else if (isset($_GET['page']) || isset($_GET['pageSize']) || isset($_GET['query']) || isset($_GET['category_id'])) {
+        } else if (isset($_GET['page']) || isset($_GET['pageSize']) || isset($_GET['query']) || isset($_GET['category_id'])
+            // Un filtro u orden solo (?activo=1) tambien pide la lista paginada; sin esto caeria en "devolver todo".
+            || ($conFiltros && ProductListFilters::hayParametros($_GET))) {
             $page = isset($_GET['page']) && is_numeric($_GET['page']) && $_GET['page'] > 0 ? (int) $_GET['page'] : 1;
             $pageSize = isset($_GET['pageSize']) && is_numeric($_GET['pageSize']) && $_GET['pageSize'] > 0 ? (int) $_GET['pageSize'] : 10;
             $query = isset($_GET['query']) ? $_GET['query'] : null;
@@ -234,9 +239,11 @@ switch ($_SERVER['REQUEST_METHOD']) {
             $categoryId = isset($_GET['category_id']) && is_numeric($_GET['category_id']) && (int) $_GET['category_id'] > 0
                 ? (int) $_GET['category_id']
                 : null;
+            // Igual que category_id: un valor que el servidor no entiende se ignora (queda el listado de siempre).
+            $filtros = $conFiltros ? ProductListFilters::desdeQuery($_GET) : [];
             $offset = ($page - 1) * $pageSize;
-            $products = $productModel->getProductsPaginated($offset, $pageSize, $query, $categoryId);
-            $total = $productModel->getProductsCount($query, $categoryId);
+            $products = $productModel->getProductsPaginated($offset, $pageSize, $query, $categoryId, $filtros);
+            $total = $productModel->getProductsCount($query, $categoryId, $filtros);
             $respuesta = [
                 'status' => true,
                 'data' => $products,

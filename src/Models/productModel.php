@@ -8,6 +8,11 @@ require_once(__DIR__ . '/../Database.php');
 if (is_file(__DIR__ . '/inventoryModel.php')) {
     require_once(__DIR__ . '/inventoryModel.php');
 }
+// Los filtros y el orden del listado (GET /api/products) viven en su propia clase, con la misma guarda: sin ese archivo
+// (subida parcial) solo se pierde lo nuevo, y el listado sigue siendo el de siempre en lugar de un 500 vacio.
+if (is_file(__DIR__ . '/../Utils/ProductListFilters.php')) {
+    require_once(__DIR__ . '/../Utils/ProductListFilters.php');
+}
 
 /**
  * Catalogo de productos/servicios (tabla `products`, DB del tenant).
@@ -64,9 +69,12 @@ class productModel
      * escribieran por separado, el total dejaria de cuadrar con las filas y la
      * paginacion mostraria paginas vacias.
      *
+     * $filtros es lo que devuelve ProductListFilters::desdeQuery (activo, tipo, existencia, falta, almacen): con [] (o sin
+     * la clase, por una subida parcial) no suma ninguna condicion y el listado es el de siempre.
+     *
      * @return array{0:string,1:array<string,mixed>} [WHERE (o vacio), parametros]
      */
-    private function listFilters($query = null, $categoryId = null): array
+    private function listFilters($query = null, $categoryId = null, array $filtros = []): array
     {
         $where = [];
         $params = [];
@@ -82,14 +90,27 @@ class productModel
             $where[] = 'p.category_id = :category_id';
             $params[':category_id'] = (int) $categoryId;
         }
+        if ($filtros && class_exists('ProductListFilters', false)) {
+            [$condiciones, $parametrosFiltros] = ProductListFilters::condiciones($filtros, self::inventarioEstricto());
+            $where = array_merge($where, $condiciones);
+            $params = array_merge($params, $parametrosFiltros);
+        }
         return [$where ? 'WHERE ' . implode(' AND ', $where) : '', $params];
     }
 
-    public function getProductsPaginated($offset, $limit, $query = null, $categoryId = null)
+    /**
+     * Una pagina del listado. Sin $filtros (o sin la clase) el orden es el de siempre: lo ultimo creado primero; con
+     * ellos, el que pidan (ProductListFilters::orden, que a igual valor desempata por id para que la pagina siguiente no
+     * repita ni salte filas).
+     */
+    public function getProductsPaginated($offset, $limit, $query = null, $categoryId = null, array $filtros = [])
     {
         try {
-            [$where, $params] = $this->listFilters($query, $categoryId);
-            $sql = self::SELECT_JOINED . " {$where} ORDER BY p.id DESC LIMIT :limit OFFSET :offset";
+            [$where, $params] = $this->listFilters($query, $categoryId, $filtros);
+            $orden = $filtros && class_exists('ProductListFilters', false)
+                ? ProductListFilters::orden($filtros, self::inventarioEstricto())
+                : 'ORDER BY p.id DESC';
+            $sql = self::SELECT_JOINED . " {$where} {$orden} LIMIT :limit OFFSET :offset";
             $stmt = $this->conexion->prepare($sql);
             foreach ($params as $nombre => $valor) {
                 $stmt->bindValue($nombre, $valor, is_int($valor) ? PDO::PARAM_INT : PDO::PARAM_STR);
@@ -106,10 +127,10 @@ class productModel
         }
     }
 
-    public function getProductsCount($query = null, $categoryId = null)
+    public function getProductsCount($query = null, $categoryId = null, array $filtros = [])
     {
         try {
-            [$where, $params] = $this->listFilters($query, $categoryId);
+            [$where, $params] = $this->listFilters($query, $categoryId, $filtros);
             $sql = 'SELECT COUNT(*) AS total
                       FROM products p
                       LEFT JOIN categories c ON c.id = p.category_id
