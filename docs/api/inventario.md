@@ -202,8 +202,10 @@ Bien sin dato cuenta como 0: es `agotado` y deja de ser `sin_control`; un Servic
   (`stock`); `sort=precio`, por el precio de la lista que diga `lista`: la 1 es `precio` (la de siempre) y la
   2, 3 y 4 son `precio_2`, `precio_3` y `precio_4`.
 - En `costo`, `precio` y `existencia`, **el dato que no existe (nulo) va al final**, tanto en `asc` como en
-  `desc`. En las listas 2 a 4 un precio en **0** también cuenta como «esta lista no aplica a este producto» y
-  va al final; en `costo` y en el precio de la lista 1, el 0 es un valor más y se ordena como cualquier otro.
+  `desc`. En `sort=precio`, **en las cuatro listas**, un precio en **0** también cuenta como «sin precio» (en las
+  listas 2 a 4, «esta lista no aplica a este producto») y va al final junto con los nulos: de menor a mayor no
+  empieza por los productos sin precio. En `costo` el 0 sí es un valor más y se ordena como cualquier otro (para
+  buscar los productos sin costo está `falta=costo`).
 - Con `sort=existencia` y el interruptor **encendido**, un Bien sin dato cuenta como 0 (queda entre los 0) y un
   Servicio sin dato sigue sin dato (al final). Apagado, todo producto sin dato va al final.
 - **Desempate:** a igual valor manda el `id` descendente, en todos los órdenes (también en `nombre`), así que

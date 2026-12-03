@@ -10,7 +10,9 @@
  *   textos, ejecutados, devuelven los ids que dan las reglas de la pantalla (estadoExistencia + armarProducto del
  *   front) y el orden pedido. Tambien revisa el fixture, que comparten otras pruebas. Y, en una base aparte con doce
  *   productos de mas en el limite del minimo (stock igual al minimo, minimo 0, stock con fraccion: nada de eso esta en
- *   los 48), que el filtro de existencia tampoco se equivoque por uno en el borde.
+ *   los 48), que el filtro de existencia tampoco se equivoque por uno en el borde. Y, en otra base con diez productos de
+ *   mas (cuatro con precio 0, que ninguno de los 48 tiene) y en una tabla que admite NULL, que sort=precio mande al final lo
+ *   que no tiene precio en la lista 1 (NULL y 0), en los dos sentidos y recorrido de 3 en 3, como ya hace en las listas 2 a 4.
  *
  * Uso:
  *   php -d extension=pdo_sqlite tools/test_product_list_filters.php
@@ -211,8 +213,8 @@ $ordenes = [
     [['sort' => 'nombre', 'dir' => 'desc'], false, 'ORDER BY p.nombre DESC, p.id DESC'],
     [['sort' => 'costo', 'dir' => 'desc'], false, 'ORDER BY (p.costo IS NULL), p.costo DESC, p.id DESC'],
     [['sort' => 'costo'], true, 'ORDER BY (p.costo IS NULL), p.costo ASC, p.id DESC'],
-    [['sort' => 'precio'], false, 'ORDER BY (p.precio IS NULL), p.precio ASC, p.id DESC'],
-    [['sort' => 'precio', 'dir' => 'desc'], true, 'ORDER BY (p.precio IS NULL), p.precio DESC, p.id DESC'],
+    [['sort' => 'precio'], false, 'ORDER BY (NULLIF(p.precio, 0) IS NULL), NULLIF(p.precio, 0) ASC, p.id DESC'],
+    [['sort' => 'precio', 'dir' => 'desc'], true, 'ORDER BY (NULLIF(p.precio, 0) IS NULL), NULLIF(p.precio, 0) DESC, p.id DESC'],
     [['sort' => 'precio', 'lista' => 2], false, 'ORDER BY (NULLIF(p.precio_2, 0) IS NULL), NULLIF(p.precio_2, 0) ASC, p.id DESC'],
     [['sort' => 'precio', 'lista' => 3, 'dir' => 'desc'], false, 'ORDER BY (NULLIF(p.precio_3, 0) IS NULL), NULLIF(p.precio_3, 0) DESC, p.id DESC'],
     [['sort' => 'precio', 'lista' => 4], true, 'ORDER BY (NULLIF(p.precio_4, 0) IS NULL), NULLIF(p.precio_4, 0) ASC, p.id DESC'],
@@ -224,6 +226,14 @@ $ordenes = [
 foreach ($ordenes as [$cambios, $estricto, $texto]) {
     $obtenido = $ord($cambios, $estricto);
     $chk('orden ' . $txt($cambios) . ' (' . $modo($estricto) . ')', $obtenido === $texto, $obtenido);
+}
+// sort=precio en las cuatro listas es lo mismo: NULL y 0 son "sin precio" en todas (NULLIF los junta) y el ORDER BY solo cambia de columna.
+foreach ([1 => 'p.precio', 2 => 'p.precio_2', 3 => 'p.precio_3', 4 => 'p.precio_4'] as $lista => $columna) {
+    foreach (['asc' => 'ASC', 'desc' => 'DESC'] as $dir => $sentido) {
+        $obtenido = $ord(['sort' => 'precio', 'lista' => $lista, 'dir' => $dir]);
+        $chk("precio lista {$lista} {$dir}: NULL y 0 son lo mismo (NULLIF) y van al final, igual que en las otras tres listas",
+            $obtenido === "ORDER BY (NULLIF({$columna}, 0) IS NULL), NULLIF({$columna}, 0) {$sentido}, p.id DESC", $obtenido);
+    }
 }
 $chk('solo existencia depende del interruptor: nombre, costo y precio dan el mismo texto con el interruptor apagado y encendido',
     $ord(['sort' => 'nombre'], false) === $ord(['sort' => 'nombre'], true)
@@ -248,8 +258,8 @@ $chk('un $f que no salio de desdeQuery (basura en todos los campos): sin condici
     ProductListFilters::condiciones($sucio, true) === [[], []] && ProductListFilters::condiciones($sucio, false) === [[], []]
     && ProductListFilters::orden($sucio, true) === 'ORDER BY p.id DESC');
 $chk('...con sort=precio y la lista o el sentido en basura, el texto sigue siendo uno de los fijos',
-    ProductListFilters::orden(['sort' => 'precio', 'dir' => 'desc; DROP', 'lista' => '3; DROP'], false) === 'ORDER BY (p.precio IS NULL), p.precio ASC, p.id DESC'
-    && ProductListFilters::orden(['sort' => 'precio', 'dir' => 'desc', 'lista' => [3]], false) === 'ORDER BY (p.precio IS NULL), p.precio DESC, p.id DESC');
+    ProductListFilters::orden(['sort' => 'precio', 'dir' => 'desc; DROP', 'lista' => '3; DROP'], false) === 'ORDER BY (NULLIF(p.precio, 0) IS NULL), NULLIF(p.precio, 0) ASC, p.id DESC'
+    && ProductListFilters::orden(['sort' => 'precio', 'dir' => 'desc', 'lista' => [3]], false) === 'ORDER BY (NULLIF(p.precio, 0) IS NULL), NULLIF(p.precio, 0) DESC, p.id DESC');
 
 // --- Basura: nada de la URL llega al SQL (Review Focus 2) -----------------------------------------------------------
 $basuras = [
@@ -691,6 +701,74 @@ if (!extension_loaded('pdo_sqlite')) {
     $chk('precio (lista 1) descendente: 40, 30, 20 y 10, cada grupo por id descendente',
         $idsEnOrden($pdo, array_merge($d, ['sort' => 'precio', 'dir' => 'desc']), false) === array_merge(range(47, 3, -4), range(46, 2, -4), range(45, 1, -4), range(48, 4, -4)));
 
+    // ---- Precio 0 y NULL en la lista 1: "sin precio", al final en los dos sentidos, igual que en las listas 2 a 4 ----
+    // Los 48 productos no traen ni un precio 0 (precio = 10 * (1 + id % 4)): con `p.precio` o con `NULLIF(p.precio, 0)` salen los
+    // mismos ids, y los dos checks de arriba no distinguen una cosa de la otra. Aqui, una base nueva con diez productos de mas (ids 49
+    // a 58): cuatro con precio 0 y seis con precio (uno de 0.5, menor que todos pero mayor que el 0, y dos que empatan con los 48).
+    // La pantalla muestra "—" para un precio en 0 en las cuatro listas, y de menor a mayor no puede empezar por lo que no tiene precio.
+    $todosUnaVez = static function (array $vistos, int $cuantos): bool {
+        sort($vistos);
+        return $vistos === range(1, $cuantos);
+    };
+    // Recorre de 3 en 3 como lo hace el modelo (LIMIT 3 OFFSET n) hasta que una pagina viene vacia; devuelve los ids en el orden en que salieron.
+    $recorreDeA3 = static function (PDO $db, array $f) use ($ejecuta): array {
+        $vistos = [];
+        for ($salto = 0; $salto < 300; $salto += 3) {
+            $pagina = $ejecuta($db, 'SELECT p.id FROM products p ' . ProductListFilters::orden($f, false) . ' LIMIT 3 OFFSET ' . $salto, []);
+            if ($pagina === []) {
+                break;
+            }
+            array_push($vistos, ...$pagina);
+        }
+        return $vistos;
+    };
+    $preciosDeMas = [49 => 0, 50 => 5, 51 => 0, 52 => 25, 53 => 0, 54 => 45, 55 => 0, 56 => 0.5, 57 => 10, 58 => 40];
+    $conCeros = productosSqlite();
+    $siembraPrecio = $conCeros->prepare('INSERT INTO products (id, nombre, warehouse_id, precio) VALUES (:id, :nombre, 1, :precio)');
+    foreach ($preciosDeMas as $idNuevo => $precioNuevo) {
+        $siembraPrecio->execute([':id' => $idNuevo, ':nombre' => 'Precio ' . $idNuevo, ':precio' => $precioNuevo]);
+    }
+    $filasCeros = $conCeros->query('SELECT * FROM products ORDER BY id')->fetchAll();
+    $chk('precio 0: la base nueva trae los 48 productos de siempre y 10 de mas (ids 1 a 58), con cuatro en 0 (49, 51, 53 y 55) y el 0.5 guardado tal cual',
+        array_map($idDe, $filasCeros) === range(1, 58)
+        && array_map('intval', $columna($conCeros, 'SELECT id FROM products WHERE precio = 0 ORDER BY id')) === [49, 51, 53, 55]
+        && (float) $conCeros->query('SELECT precio FROM products WHERE id = 56')->fetchColumn() === 0.5);
+    // A igual precio manda el id descendente: el 10 y el 40 de los 48 empatan con el 57 y el 58 de los nuevos, y los cuatro 0 salen 55, 53, 51, 49.
+    $ceros = [55, 53, 51, 49];
+    $esperadoAsc = array_merge([56, 50, 57], range(48, 4, -4), range(45, 1, -4), [52], range(46, 2, -4), [58], range(47, 3, -4), [54], $ceros);
+    $esperadoDesc = array_merge([54, 58], range(47, 3, -4), range(46, 2, -4), [52], range(45, 1, -4), [57], range(48, 4, -4), [50, 56], $ceros);
+    $clavePrecio1 = static fn (array $r): ?float => ($num($r['precio']) ?: null);
+    foreach (['asc' => [$esperadoAsc, false], 'desc' => [$esperadoDesc, true]] as $sentido => [$esperadoOrden, $alReves]) {
+        $fPrecio = array_merge($d, ['sort' => 'precio', 'dir' => $sentido]);
+        $obtenido = $idsEnOrden($conCeros, $fPrecio, false);
+        $chk("precio lista 1 {$sentido} con productos en 0: los positivos primero (los empates por id descendente) y los 0 al final, por id descendente",
+            $obtenido === $esperadoOrden, $obtenido);
+        $chk("precio lista 1 {$sentido} con productos en 0: lo que da PHP (un 0 es sin precio)", $obtenido === $ordenRef($filasCeros, $clavePrecio1, $alReves), $obtenido);
+        $vistos = $recorreDeA3($conCeros, $fPrecio);
+        $chk("precio lista 1 {$sentido} con productos en 0, de 3 en 3: los 58 ids, cada uno exactamente una vez", $todosUnaVez($vistos, 58), $vistos);
+        $chk("precio lista 1 {$sentido} con productos en 0: recorrerlo de 3 en 3 da el mismo orden que una sola consulta", $vistos === $obtenido, $vistos);
+    }
+    // El NULL: la columna real (DECIMAL NOT NULL) no lo admite, ni la base de arriba, pero el SQL lo cubre. Se prueba en una tabla que si
+    // lo admite (como $rel, mas abajo), con los NULL y los 0 mezclados por id: son lo mismo, y entre ellos manda el id descendente.
+    $conNulos = new PDO('sqlite::memory:', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]);
+    $conNulos->exec('CREATE TABLE products (id INTEGER PRIMARY KEY, precio NUMERIC NULL)');
+    $conNulos->exec('INSERT INTO products (id, precio) VALUES (1, 7), (2, NULL), (3, 0), (4, 7), (5, NULL), (6, 0), (7, 3), (8, 0), (9, NULL), (10, 12), (11, 0.5), (12, 0)');
+    $filasNulos = $conNulos->query('SELECT * FROM products ORDER BY id')->fetchAll();
+    $chk('precio NULL: la tabla trae tres NULL (2, 5 y 9) y cuatro 0 (3, 6, 8 y 12)',
+        array_map('intval', $columna($conNulos, 'SELECT id FROM products WHERE precio IS NULL ORDER BY id')) === [2, 5, 9]
+        && array_map('intval', $columna($conNulos, 'SELECT id FROM products WHERE precio = 0 ORDER BY id')) === [3, 6, 8, 12]);
+    $nulosYCeros = [12, 9, 8, 6, 5, 3, 2];
+    foreach (['asc' => [[11, 7, 4, 1, 10], false], 'desc' => [[10, 4, 1, 7, 11], true]] as $sentido => [$positivos, $alReves]) {
+        $fPrecio = array_merge($d, ['sort' => 'precio', 'dir' => $sentido]);
+        $obtenido = $idsEnOrden($conNulos, $fPrecio, false);
+        $chk("precio lista 1 {$sentido} con NULL y 0: los positivos primero (el empate del 7: ids 4 y 1) y los NULL y los 0 al final como un solo grupo, por id descendente",
+            $obtenido === array_merge($positivos, $nulosYCeros), $obtenido);
+        $chk("precio lista 1 {$sentido} con NULL y 0: lo que da PHP", $obtenido === $ordenRef($filasNulos, $clavePrecio1, $alReves), $obtenido);
+        $vistos = $recorreDeA3($conNulos, $fPrecio);
+        $chk("precio lista 1 {$sentido} con NULL y 0, de 3 en 3: los 12 ids, cada uno exactamente una vez y en el mismo orden que sin paginar",
+            $todosUnaVez($vistos, 12) && $vistos === $obtenido, $vistos);
+    }
+
     $sinPrecio2 = array_values(array_filter(range(48, 1, -1), static fn (int $i): bool => $i % 3 !== 2));
     $positivos2 = range(2, 47, 3);
     $chk('precio lista 2 ascendente: los precios positivos primero, de menor a mayor; los NULL y los 0 al final, por id descendente',
@@ -770,8 +848,10 @@ if (!extension_loaded('pdo_sqlite')) {
     $chk('falta=costo cuenta el costo NULL (ids 2 y 5) y el 0 (id 3)', $idsDe($rel, array_merge($d, ['falta' => ['costo']]), false) === [2, 3, 5]);
     $chk('costo ascendente: los NULL al final, por id descendente', $idsEnOrden($rel, array_merge($d, ['sort' => 'costo']), false) === [3, 1, 4, 5, 2]);
     $chk('costo descendente: los NULL siguen al final', $idsEnOrden($rel, array_merge($d, ['sort' => 'costo', 'dir' => 'desc']), false) === [4, 1, 3, 5, 2]);
-    $chk('precio (lista 1) ascendente: el 0 es un precio mas y el NULL va al final', $idsEnOrden($rel, array_merge($d, ['sort' => 'precio']), false) === [3, 4, 5, 1, 2]);
-    $chk('precio (lista 1) descendente: el NULL sigue al final', $idsEnOrden($rel, array_merge($d, ['sort' => 'precio', 'dir' => 'desc']), false) === [1, 5, 4, 3, 2]);
+    $chk('precio (lista 1) ascendente: los positivos de menor a mayor (ids 4, 5, 1) y el 0 y el NULL al final, por id descendente (3, 2): el 0 ya no es un precio mas',
+        $idsEnOrden($rel, array_merge($d, ['sort' => 'precio']), false) === [4, 5, 1, 3, 2]);
+    $chk('precio (lista 1) descendente: los positivos de mayor a menor (ids 1, 5, 4) y el 0 y el NULL siguen al final (3, 2)',
+        $idsEnOrden($rel, array_merge($d, ['sort' => 'precio', 'dir' => 'desc']), false) === [1, 5, 4, 3, 2]);
 
     // ---- Basura de punta a punta: la tabla sigue ahi y sale el listado de siempre ----
     $hostilPdo = productosSqlite();

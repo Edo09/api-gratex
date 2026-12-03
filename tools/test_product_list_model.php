@@ -11,7 +11,7 @@
  *   2. Con filtros, la pagina y el conteo comparten las condiciones: recorrer las paginas no repite ningun id, suma lo
  *      mismo que getProductsCount y sale en el orden pedido.
  *   3. A igual valor en la clave de orden (los precios empatan a proposito) ninguna fila se repite ni se salta de una
- *      pagina a la siguiente.
+ *      pagina a la siguiente; y un precio 0 en la lista 1 va al final, en los dos sentidos, como en las listas 2 a 4.
  *   4. El modelo lee el interruptor "Bloquear ventas sin existencia" de TenantResolver y se lo da a los filtros.
  *   5. Sin el archivo de los filtros (una subida parcial) el listado sigue siendo el de siempre y nada falla.
  *   6. El cableado del caso GET de src/Controllers/productController.php, leido como texto (no se puede incluir sin
@@ -202,6 +202,44 @@ if (!extension_loaded('pdo_sqlite')) {
                 $chk("$etiqueta: todas empatan (NULL) y manda el id descendente", $vistos === $siempre, $vistos);
             }
         }
+    }
+
+    // Un precio 0 en la lista 1 va al final al ordenar, como en las listas 2 a 4 (en la pantalla es un "—", no un precio). La base de
+    // prueba no trae ninguno (precio = 10 * (1 + id % 4)): aqui, una base nueva con diez productos de mas (ids 49 a 58, cuatro con precio
+    // 0 y un 0.5) y el modelo de verdad, de 3 en 3 que es como pagina la pantalla. El NULL no se puede sembrar: precio es NOT NULL, como
+    // en el esquema real; ese caso esta en tools/test_product_list_filters.php, sobre una tabla que lo admite.
+    $conCeros = productosSqlite();
+    $siembraPrecio = $conCeros->prepare('INSERT INTO products (id, nombre, warehouse_id, precio) VALUES (:id, :nombre, 1, :precio)');
+    foreach ([49 => 0, 50 => 5, 51 => 0, 52 => 25, 53 => 0, 54 => 45, 55 => 0, 56 => 0.5, 57 => 10, 58 => 40] as $idNuevo => $precioNuevo) {
+        $siembraPrecio->execute([':id' => $idNuevo, ':nombre' => 'Precio ' . $idNuevo, ':precio' => $precioNuevo]);
+    }
+    $mCeros = (new ReflectionClass('productModel'))->newInstanceWithoutConstructor();
+    (new ReflectionProperty('productModel', 'conexion'))->setValue($mCeros, $conCeros);
+    $chk('precio 0: la base nueva tiene 58 productos y cuatro de ellos con precio 0 (49, 51, 53 y 55)',
+        (int) $conCeros->query('SELECT COUNT(*) FROM products')->fetchColumn() === 58
+        && array_map('intval', $conCeros->query('SELECT id FROM products WHERE precio = 0 ORDER BY id')->fetchAll(PDO::FETCH_COLUMN)) === [49, 51, 53, 55]);
+    // A igual precio manda el id descendente (el 57 y el 58 empatan con el 10 y el 40 de los 48), y los cuatro 0 salen 55, 53, 51, 49.
+    $ceros = [55, 53, 51, 49];
+    foreach ([
+        'asc' => array_merge([56, 50, 57], range(48, 4, -4), range(45, 1, -4), [52], range(46, 2, -4), [58], range(47, 3, -4), [54], $ceros),
+        'desc' => array_merge([54, 58], range(47, 3, -4), range(46, 2, -4), [52], range(45, 1, -4), [57], range(48, 4, -4), [50, 56], $ceros),
+    ] as $sentido => $esperado) {
+        $f = $desde(['sort' => 'precio', 'dir' => $sentido]);
+        $vistos = [];
+        for ($pagina = 0; $pagina < 100; $pagina++) {
+            $idsPagina = $ids($mCeros->getProductsPaginated($pagina * 3, 3, null, null, $f));
+            if (!$idsPagina) {
+                break;
+            }
+            array_push($vistos, ...$idsPagina);
+        }
+        $ordenados = $vistos;
+        sort($ordenados);
+        $chk("sort=precio dir=$sentido con productos en 0, de 3 en 3: los ids 1 a 58, cada uno exactamente una vez", $ordenados === range(1, 58), $vistos);
+        $chk("sort=precio dir=$sentido con productos en 0: los positivos primero (los empates por id descendente) y los 0 al final, por id descendente",
+            $vistos === $esperado, $vistos);
+        $chk("sort=precio dir=$sentido con productos en 0: una sola pagina grande da lo mismo y getProductsCount da 58",
+            $ids($mCeros->getProductsPaginated(0, 1000, null, null, $f)) === $vistos && $mCeros->getProductsCount(null, null, $f) === 58);
     }
 
     // ===========================================================================

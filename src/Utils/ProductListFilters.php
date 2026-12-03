@@ -74,11 +74,13 @@ final class ProductListFilters
     ];
 
     /**
-     * sort=precio: lo que se ordena en cada lista. La 1 es el precio de siempre; en las listas 2 a 4 NULL y 0
-     * son "la lista no aplica a este producto" (NULLIF los junta, y orden() los manda al final).
+     * sort=precio: lo que se ordena en cada lista. En las cuatro, NULL y 0 son "sin precio" (en las listas 2 a 4, "la lista
+     * no aplica a este producto"): NULLIF los junta y orden() los manda al final, en los dos sentidos. La pantalla muestra
+     * "—" para un precio en 0 en cualquiera de las cuatro, y de menor a mayor no puede empezar por lo que no tiene precio.
+     * La columna precio (lista 1) es NOT NULL, asi que ahi solo llega el 0; el NULL queda cubierto igual.
      */
     private const SQL_PRECIO = [
-        1 => 'p.precio',
+        1 => 'NULLIF(p.precio, 0)',
         2 => 'NULLIF(p.precio_2, 0)',
         3 => 'NULLIF(p.precio_3, 0)',
         4 => 'NULLIF(p.precio_4, 0)',
@@ -173,8 +175,9 @@ final class ProductListFilters
 
     /**
      * El ORDER BY completo. Sin sort (o con uno que no se entiende) es el listado de siempre: lo ultimo creado
-     * primero. Con sort, el dato que no existe (NULL; en las listas de precio 2 a 4 tambien el 0) va al final en
+     * primero. Con sort, el dato que no existe (NULL; en sort=precio, de las cuatro listas, tambien el 0) va al final en
      * los dos sentidos, y a igual valor manda el id descendente, para que la pagina siguiente no repita ni salte.
+     * Un costo 0 no es "sin dato": es un valor y se ordena como cualquier otro (para buscarlos esta falta=costo).
      *
      * @param array $f        lo que devolvio desdeQuery()
      * @param bool  $estricto el interruptor "Bloquear ventas sin existencia" de la empresa (solo cambia sort=existencia)
