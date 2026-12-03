@@ -11,7 +11,9 @@
  *      antes y despues; lo unico distinto es lo pedido, en las filas pedidas. Un evento de bitacora por producto.
  *   2. Lo mismo con la categoria (poner una, quitarla con null) y con las dos cosas a la vez; categoriaExiste.
  *   3. aplicarLote('eliminar', ...): cada id por deleteProduct; el que tiene movimientos de inventario se queda y vuelve en
- *      `fallidos`; las fotos de `imagenes` son solo las de los que se borraron; el evento lleva la fila vieja entera.
+ *      `fallidos`; las fotos de `imagenes` son solo las de los que se borraron; el evento lleva la fila vieja entera. El
+ *      motivo de lo que no se elimina sale dicho para una lista, no con el texto de deleteProduct (que es para el
+ *      formulario de un solo producto): los dos de una llave foranea cambian y cualquier otro pasa tal cual.
  *   4. Foco de revision 4: un id que ya no existe, ids repetidos, ningun id; y con los valores que la base devuelve como texto
  *      (MySQL), que los ids y los valores de los eventos salgan enteros.
  *   5. La base que falla (la lectura o el UPDATE): nunca un lote a medias en silencio.
@@ -106,7 +108,14 @@ if (!extension_loaded('pdo_sqlite')) {
     // Los textos que lee la persona, escritos a mano (no con las constantes de la clase: una errata ahi tiene que verse).
     $tNoExiste = 'Este producto ya no existe; puede que otra persona lo haya eliminado.';
     $tGenerico = 'No se pudo completar el cambio. Inténtalo de nuevo y, si sigue pasando, avisa a soporte.';
-    $tNoEliminar = 'No puedes eliminar este producto porque';   // el principio de los dos textos de deleteProduct para una FK
+    // Lo que un lote dice de un producto que no se elimina esta escrito para una lista; los de deleteProduct, para el formulario de uno
+    // solo («este producto», «guarda los cambios»), siguen siendo los suyos. La base de prueba (SQLite) no nombra la tabla en el error
+    // de la llave foranea y por eso da el de «otros registros»; el de movimientos, que MySQL si nombra, se prueba mas abajo.
+    $tConMovimientos = 'Ya tiene movimientos de inventario (ventas, compras o ajustes), así que no se puede eliminar. Si ya no lo usas, desactívalo.';
+    $tEnOtrosRegistros = 'Se usa en otros registros, así que no se puede eliminar. Si ya no lo usas, desactívalo.';
+    $tFormMovimientos = 'No puedes eliminar este producto porque ya tiene movimientos de inventario (ventas, compras o ajustes). Si ya no lo usas, desactívalo y guarda los cambios.';
+    $tFormOtrosRegistros = 'No puedes eliminar este producto porque se usa en otros registros. Si ya no lo usas, desactívalo y guarda los cambios.';
+    $tNoSePudoEliminar = 'No se pudo eliminar el producto. Inténtalo de nuevo y, si sigue pasando, avisa a soporte.';
     $tSinIds = 'Elige al menos un producto.';
     $tIdsInvalidos = 'Los productos elegidos no son válidos.';
     $tDemasiados = 'Puedes elegir hasta 200 productos a la vez.';
@@ -288,9 +297,8 @@ if (!extension_loaded('pdo_sqlite')) {
     $r = $aplica($m, 'eliminar', [3, 4, 999], [], 'eliminar [3,4,999]');
     $despues = $filas($pdo);
     $chk('eliminar [3,4,999]: el 4 es el unico ok', $r['ok'] === [4], $r['ok']);
-    $chk('...el 3 (tiene un movimiento de inventario) se queda y vuelve en fallidos con el texto de deleteProduct; el 999, con el de "ya no existe"; en el orden pedido',
-        count($r['fallidos']) === 2 && $r['fallidos'][0]['id'] === 3 && str_starts_with($r['fallidos'][0]['error'], $tNoEliminar)
-        && $r['fallidos'][1] === ['id' => 999, 'error' => $tNoExiste], $r['fallidos']);
+    $chk('...el 3 (tiene un movimiento de inventario) se queda y vuelve en fallidos con el texto de deleteProduct dicho para una lista (la base de prueba da el de "otros registros"); el 999, con el de "ya no existe"; en el orden pedido',
+        $r['fallidos'] === [['id' => 3, 'error' => $tEnOtrosRegistros], ['id' => 999, 'error' => $tNoExiste]], $r['fallidos']);
     $chk('...imagenes: la foto del 4, y nada mas', $r['imagenes'] === ['public/uploads/productos/4.jpg'], $r['imagenes']);
     $chk('...un solo evento DELETE: el 4, con la fila vieja entera (como la de getProducts) y la bitacora de un DELETE sin new_values',
         $r['eventos'] === [$evBorrado(4, $viejo4)], $r['eventos']);
@@ -322,6 +330,54 @@ if (!extension_loaded('pdo_sqlite')) {
         $r['eventos'] === [$evBorrado(6, $viejo6), $evBorrado(5, $viejo5)] && array_key_exists('categoria_nombre', $viejo5), $r['eventos']);
     $chk('...la tabla: ya no estan el 5 ni el 6 y nada mas cambio',
         $dif($antes, $filas($pdo)) === [[5, '(fila)', 'estaba', 'ya no esta'], [6, '(fila)', 'estaba', 'ya no esta']], $dif($antes, $filas($pdo)));
+
+    // El motivo de un producto que no se elimina, dicho para una lista. deleteProduct escribe los suyos para el formulario de UN producto
+    // («No puedes eliminar este producto porque...», «...desactivalo y guarda los cambios.»); en la pantalla del listado salen en un aviso
+    // junto al boton «Desactivar esos», y «este producto» y «guarda los cambios» no dicen nada ahi. aplicarLote cambia solo esos dos textos
+    // (los de una llave foranea: movimientos de inventario y otros registros) y deja pasar cualquier otro tal cual; deleteProduct y el
+    // DELETE de un solo producto no cambian. Primero el metodo privado que decide el texto, con lo que deleteProduct devuelve de verdad.
+    $firmaMotivo = 'productModel::motivoDeEliminarEnLote(texto: string): string, privado y estatico';
+    if (!method_exists('productModel', 'motivoDeEliminarEnLote')) {
+        $chk("{$firmaMotivo} existe", false);
+    } else {
+        $rfMotivo = new ReflectionMethod('productModel', 'motivoDeEliminarEnLote');
+        $chk("{$firmaMotivo}: asi es",
+            $rfMotivo->isPrivate() && $rfMotivo->isStatic() && (string) $rfMotivo->getReturnType() === 'string'
+            && array_map(static fn (ReflectionParameter $p): string => $p->getName() . ':' . $p->getType(), $rfMotivo->getParameters()) === ['texto:string']);
+        $motivo = static fn (string $texto): string => $rfMotivo->invoke(null, $texto);
+        $chk('motivo: el texto de movimientos de deleteProduct (el que da MySQL) sale dicho para una lista',
+            $motivo($tFormMovimientos) === $tConMovimientos, $motivo($tFormMovimientos));
+        $chk('motivo: el texto de "otros registros" de deleteProduct sale dicho para una lista',
+            $motivo($tFormOtrosRegistros) === $tEnOtrosRegistros, $motivo($tFormOtrosRegistros));
+        $pasan = [$tNoSePudoEliminar, $tNoExiste, $tGenerico, 'Otro texto cualquiera.', ''];
+        $chk('motivo: cualquier otro texto pasa tal cual (la base fallo, el producto ya no existe, el texto generico del lote, uno desconocido y vacio)',
+            array_map($motivo, $pasan) === $pasan, array_map($motivo, $pasan));
+    }
+
+    // De punta a punta, con los tres motivos que deleteProduct sabe dar. SQLite no nombra la tabla en el error de una llave foranea (el 3 da
+    // «otros registros»); MySQL si (inventory_movements, inv_mov_product_fk). Un trigger le da a SQLite el error con la forma de MySQL para
+    // el 5, y otro, un error que no es de llave foranea, para el 6 (el texto generico de deleteProduct).
+    $errorMysql = 'Cannot delete or update a parent row: a foreign key constraint fails (`db`.`inventory_movements`, CONSTRAINT `inv_mov_product_fk` FOREIGN KEY (`product_id`) REFERENCES `products` (`id`))';
+    [$m, $pdo] = $nuevo();
+    $pdo->exec("CREATE TRIGGER con_movimientos BEFORE DELETE ON products WHEN OLD.id = 5 BEGIN SELECT RAISE(ABORT, '{$errorMysql}'); END");
+    $pdo->exec('CREATE TRIGGER falla_la_base BEFORE DELETE ON products WHEN OLD.id = 6 BEGIN SELECT abs(-9223372036854775808); END');
+    $unico = [5 => $m->deleteProduct(5), 3 => $m->deleteProduct(3), 6 => $m->deleteProduct(6)];
+    $chk('deleteProduct de uno solo no cambia: el 5 (error de MySQL), el 3 (llave foranea de SQLite) y el 6 (la base falla) siguen con sus textos de formulario',
+        $unico === [5 => ['error', $tFormMovimientos], 3 => ['error', $tFormOtrosRegistros], 6 => ['error', $tNoSePudoEliminar]], $unico);
+    $antes = $filas($pdo);
+    $vaciaElLog();
+    $r = $aplica($m, 'eliminar', [3, 5, 6, 4, 999], [], 'eliminar [3,5,6,4,999] con los tres motivos de deleteProduct');
+    $chk('eliminar [3,5,6,4,999]: ok [4]; fallidos el 3 (otros registros), el 5 (movimientos, con el error de MySQL), el 6 (la base fallo: texto generico, tal cual) y el 999 (ya no existe, tal cual), en el orden pedido',
+        $r['ok'] === [4] && $r['fallidos'] === [
+            ['id' => 3, 'error' => $tEnOtrosRegistros], ['id' => 5, 'error' => $tConMovimientos],
+            ['id' => 6, 'error' => $tNoSePudoEliminar], ['id' => 999, 'error' => $tNoExiste],
+        ], $r);
+    $chk('...solo se borra el 4 (el 3, el 5 y el 6 se quedan), con su evento y su foto y ninguno de los otros',
+        $dif($antes, $filas($pdo)) === [[4, '(fila)', 'estaba', 'ya no esta']] && count($r['eventos']) === 1 && ($r['eventos'][0]['entity_id'] ?? null) === 4
+        && $r['imagenes'] === ['public/uploads/productos/4.jpg'], $r);
+    $lineas = $lineasDelLog();
+    $chk('...y del log solo la negativa del 3 (llave foranea) y el fallo de la base del 6; el 5 no deja nada',
+        count($lineas) === 2 && str_starts_with($lineas[0], 'deleteProduct 3 bloqueado por FK') && str_starts_with($lineas[1], 'deleteProduct 6: '), $lineas);
 
     // ===========================================================================
     // 4. Foco de revision 4: ids que ya no existen, repetidos, y ninguno valido
@@ -610,10 +666,9 @@ HIJO);
 
         // --- DELETE: el caso del plan ----------------------------------------------------------------------------
         $e = $pide('DELETE', $ruta, '{"ids":[3,4,999]}');
-        $chk('DELETE {ids:[3,4,999]}: HTTP 200, ok [4] y fallidos el 3 (con el texto de deleteProduct) y el 999, en el orden pedido',
+        $chk('DELETE {ids:[3,4,999]}: HTTP 200, ok [4] y fallidos el 3 (con el texto dicho para una lista) y el 999, en el orden pedido',
             $e['http'] === 200 && ($e['json']['status'] ?? null) === true && ($e['json']['data']['ok'] ?? null) === [4]
-            && count($e['json']['data']['fallidos'] ?? []) === 2 && ($e['json']['data']['fallidos'][0]['id'] ?? null) === 3
-            && str_starts_with((string) ($e['json']['data']['fallidos'][0]['error'] ?? ''), $tNoEliminar)
+            && count($e['json']['data']['fallidos'] ?? []) === 2 && ($e['json']['data']['fallidos'][0] ?? null) === ['id' => 3, 'error' => $tEnOtrosRegistros]
             && ($e['json']['data']['fallidos'][1] ?? null) === ['id' => 999, 'error' => $tNoExiste]
             && array_keys($e['json']['data']) === ['ok', 'fallidos'], $e);
         $chk('...primero la bitacora (un DELETE del 4 con su fila vieja) y despues la foto del 4, y nada mas',

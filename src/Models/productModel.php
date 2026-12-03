@@ -337,6 +337,12 @@ class productModel
     /** El texto de un producto de un lote que no se pudo cambiar porque la base fallo (el detalle queda en el log). */
     private const LOTE_NO_SE_PUDO = 'No se pudo completar el cambio. Inténtalo de nuevo y, si sigue pasando, avisa a soporte.';
 
+    /** Un producto que un lote no elimina porque tiene movimientos de inventario, dicho para una lista (ver motivoDeEliminarEnLote). */
+    private const LOTE_CON_MOVIMIENTOS = 'Ya tiene movimientos de inventario (ventas, compras o ajustes), así que no se puede eliminar. Si ya no lo usas, desactívalo.';
+
+    /** Un producto que un lote no elimina porque otra tabla lo referencia, dicho para una lista (ver motivoDeEliminarEnLote). */
+    private const LOTE_EN_OTROS_REGISTROS = 'Se usa en otros registros, así que no se puede eliminar. Si ya no lo usas, desactívalo.';
+
     /**
      * ¿Existe la categoria? El lote (POST /api/products/lote) lo pregunta antes de tocar nada, para contestar «no existe» y no el
      * texto generico de una base que rechaza la llave. false tambien si la consulta falla (el detalle va al log): como en
@@ -365,7 +371,8 @@ class productModel
      * aplica a todos o a ninguno. Quien llama ya comprobo que la categoria existe (categoriaExiste).
      *
      * 'eliminar': UNA lectura de los productos (la fila vieja que guarda la bitacora, y la foto) y cada id que existe por
-     * deleteProduct, que ya se niega con un producto que tiene movimientos de inventario; su texto es el de ese fallido.
+     * deleteProduct, que ya se niega con un producto que tiene movimientos de inventario; su texto, dicho para una lista
+     * (motivoDeEliminarEnLote), es el de ese fallido.
      *
      * Si la lectura o el UPDATE fallan (PDOException) no se cambio nada: se registra en el log, ningun id queda en `ok` y todos los
      * pedidos vuelven en `fallidos` con un texto generico, sin eventos ni fotos. Como este modelo traga los errores de SQL y
@@ -445,10 +452,10 @@ class productModel
             }
         } else {
             foreach ($presentes as $id) {
-                // Cada id por deleteProduct: el que tiene movimientos de inventario se queda y su texto es el del fallido.
+                // Cada id por deleteProduct: el que tiene movimientos de inventario se queda y su texto, dicho para una lista, es el del fallido.
                 $res = $this->deleteProduct($id);
                 if ($res[0] !== 'success') {
-                    $errores[$id] = (string) $res[1];
+                    $errores[$id] = self::motivoDeEliminarEnLote((string) $res[1]);
                     continue;
                 }
                 $ok[] = $id;
@@ -507,6 +514,24 @@ class productModel
             $fallidos[] = ['id' => $id, 'error' => self::LOTE_NO_SE_PUDO];
         }
         return ['ok' => [], 'fallidos' => $fallidos, 'eventos' => [], 'imagenes' => []];
+    }
+
+    /**
+     * El texto de un producto que un lote no pudo eliminar, dicho para una lista. deleteProduct escribe los suyos para el formulario de
+     * UN producto («No puedes eliminar este producto porque...», «...desactívalo y guarda los cambios.»); en el listado salen en un aviso
+     * junto al botón «Desactivar esos», y ahí «este producto» y «guarda los cambios» no dicen nada. Cambian solo los dos textos que
+     * deleteProduct da para una llave foránea (movimientos de inventario y otros registros, que se reconocen por la frase que los
+     * distingue); cualquier otro (ya no existe, la base falló) pasa tal cual. deleteProduct y DELETE /api/products no cambian.
+     */
+    private static function motivoDeEliminarEnLote(string $texto): string
+    {
+        if (str_contains($texto, 'movimientos de inventario')) {
+            return self::LOTE_CON_MOVIMIENTOS;
+        }
+        if (str_contains($texto, 'se usa en otros registros')) {
+            return self::LOTE_EN_OTROS_REGISTROS;
+        }
+        return $texto;
     }
 
     /** El texto de la bitacora de un lote que actualiza, segun lo que se pidio: activado, desactivado, categoria cambiada, o el estado y la categoria juntos. */

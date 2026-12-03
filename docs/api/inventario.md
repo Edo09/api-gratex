@@ -277,13 +277,18 @@ POST /api/products/lote
 **Eliminar (`DELETE`).**
 
 - Un producto con **movimientos de inventario** (ventas, compras o ajustes) no se elimina: queda en `fallidos`
-  con el mismo texto del `DELETE /api/products` de un solo producto, `"No puedes eliminar este producto porque ya
-  tiene movimientos de inventario (ventas, compras o ajustes). Si ya no lo usas, desactívalo y guarda los
-  cambios."` Los demás productos del pedido sí se eliminan.
-- Salen igual en `fallidos` los otros dos textos de ese `DELETE`: `"No puedes eliminar este producto porque se usa
-  en otros registros. Si ya no lo usas, desactívalo y guarda los cambios."` (otra tabla lo referencia) y
-  `"No se pudo eliminar el producto. Inténtalo de nuevo y, si sigue pasando, avisa a soporte."` (la base falló
-  con ese producto).
+  con `"Ya tiene movimientos de inventario (ventas, compras o ajustes), así que no se puede eliminar. Si ya no lo
+  usas, desactívalo."` Los demás productos del pedido sí se eliminan.
+- También quedan en `fallidos`, con su texto, los otros dos motivos por los que un producto no se elimina: `"Se usa
+  en otros registros, así que no se puede eliminar. Si ya no lo usas, desactívalo."` (otra tabla lo referencia) y
+  `"No se pudo eliminar el producto. Inténtalo de nuevo y, si sigue pasando, avisa a soporte."` (la base falló con
+  ese producto).
+- Los textos de «Ya tiene movimientos de inventario…» y de «Se usa en otros registros…» están dichos para la
+  pantalla del listado, así que **ya no son los mismos** del `DELETE /api/products` de un solo producto: ese
+  conserva los suyos, escritos para el formulario (`"No puedes eliminar este producto porque ya tiene movimientos
+  de inventario (ventas, compras o ajustes). Si ya no lo usas, desactívalo y guarda los cambios."` y `"No puedes
+  eliminar este producto porque se usa en otros registros. Si ya no lo usas, desactívalo y guarda los cambios."`).
+  El de «No se pudo eliminar el producto…» sí es el mismo en los dos.
 - Las **fotos** de los productos que sí se eliminaron se borran del servidor, igual que en el `DELETE` de uno solo;
   la foto de un producto que se queda no se toca.
 
