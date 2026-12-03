@@ -45,3 +45,8 @@ jobs:
             php -l "$f" || exit 1
           done
           php tools/test_tenant_edicion_web.php
+      - name: "Productos: filtros, orden y lote (suites puras y modelo sobre SQLite)"
+        run: |
+          for f in tools/test_product_list_filters.php tools/test_product_list_model.php tools/test_product_lote.php tools/test_product_lote_model.php; do
+            php "$f" || exit 1
+          done

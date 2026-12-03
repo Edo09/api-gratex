@@ -141,6 +141,200 @@ descripción. Un `category_id` no numérico o `<= 0` se ignora (no filtra, no da
 > Para poblar los selects del formulario de producto: cargar `GET /api/categories` y
 > `GET /api/warehouses` (usar `?query=` para autocompletar si la lista es grande).
 
+### Filtros y orden del listado — `GET /api/products`
+
+Además de `page`, `pageSize`, `query` y `category_id` (arriba), el listado entiende los parámetros de esta
+tabla. Todos son opcionales y se combinan entre sí y con aquellos. El servidor filtra y ordena **todo** el
+catálogo, no solo la página: `pagination.total` ya viene filtrado y la página siguiente sigue el mismo orden.
+
+```
+GET /api/products?activo=1&tipo=bien&existencia=agotado,bajo&sort=precio&dir=desc&lista=2&page=1&pageSize=25
+```
+
+| Param | Valores | Qué hace |
+|-------|---------|----------|
+| `activo` | `1` \| `0` | `1`: solo los productos activos. `0`: solo los inactivos. Sin el parámetro, los dos |
+| `tipo` | `bien`, `servicio` | solo Bienes (`indicador_bien_servicio = 1`) o solo Servicios (`2`). Pedir los dos es lo mismo que no filtrar |
+| `existencia` | `agotado`, `bajo`, `disponible`, `sin_control` | el estado de la existencia (reglas más abajo) |
+| `falta` | `sku`, `categoria`, `costo` | productos a los que les falta ese dato: sin SKU (vacío o nulo), sin categoría, o con costo vacío o en 0 |
+| `warehouse_id` | entero positivo | solo los productos de ese almacén |
+| `sort` | `nombre`, `precio`, `costo`, `existencia` | por cuál dato se ordena (ver *Orden*) |
+| `dir` | `asc` (por omisión) \| `desc` | el sentido de `sort`. Acepta mayúsculas (`DESC`) |
+| `lista` | `1` a `4` (por omisión `1`) | la lista de precio por la que ordena `sort=precio`. Con otro `sort` no tiene efecto |
+
+`tipo`, `existencia` y `falta` aceptan **varios valores separados por comas** (`existencia=agotado,bajo`);
+los demás, uno solo.
+
+**Cómo se combinan.**
+
+- Los valores de **un mismo parámetro** son **OR**: `existencia=agotado,bajo` trae los agotados o los de
+  existencia baja; `falta=sku,costo`, los que no tienen SKU o no tienen costo.
+- **Parámetros distintos** son **AND**, también con `query` y `category_id`: `tipo=bien&existencia=agotado&activo=1`
+  trae los Bienes activos que están agotados.
+- **Lo que no se entiende se ignora**: no vacía el listado ni da error. En una lista, los valores que sí se
+  entienden siguen valiendo (`tipo=bien,x` es `tipo=bien`); si no se entiende ninguno, es como no mandar el
+  parámetro. Los valores se escriben tal cual, en minúsculas y sin espacios: `BIEN`, ` bien` o `sin control` no
+  se entienden (solo `dir` acepta mayúsculas). `activo` y `warehouse_id` leen únicamente texto de dígitos tal
+  cual (`1`, `0`, `3`; no `01`, `+3`, `1.0` ni ` 3`): `activo` es `0` o `1`, y `warehouse_id` va de 1 a
+  2147483647. Un `dir` que no se entiende es `asc`, y una `lista` que no se entiende es `1`. Una clave repetida
+  como arreglo (`tipo[]=bien`) tampoco se entiende.
+
+**Estado de la existencia** (`existencia`), con el `stock` y el `stock_minimo` del producto:
+
+| Valor | Un producto cuenta cuando |
+|-------|---------------------------|
+| `agotado` | `stock <= 0`. Con el interruptor **encendido**, también un Bien sin dato de existencia |
+| `bajo` | `stock > 0`, tiene `stock_minimo` y `stock <= stock_minimo` |
+| `disponible` | `stock > 0` y (no tiene `stock_minimo` o `stock > stock_minimo`) |
+| `sin_control` | no tiene dato de existencia (`stock` nulo). Con el interruptor **encendido**, solo un Servicio sin dato |
+
+«El interruptor» es **«Bloquear ventas sin existencia»** de la empresa (ver *Control de existencias en las
+ventas*, más abajo); el servidor lo lee de la empresa del token. **Apagado** (lo normal), todo producto sin dato de
+existencia, sea Bien o Servicio, es `sin_control` y ninguno es `agotado` por falta del dato. **Encendido**, un
+Bien sin dato cuenta como 0: es `agotado` y deja de ser `sin_control`; un Servicio sin dato sigue siendo
+`sin_control`. `bajo` y `disponible` piden `stock > 0` y no cambian con el interruptor.
+
+**Orden.**
+
+- Sin `sort` (o con uno que no se entiende) el listado sale como siempre: lo último creado primero, **`id`
+  descendente**. `dir` y `lista` solos no cambian nada.
+- `sort=nombre` ordena por el nombre; `sort=costo`, por el costo; `sort=existencia`, por la existencia
+  (`stock`); `sort=precio`, por el precio de la lista que diga `lista`: la 1 es `precio` (la de siempre) y la
+  2, 3 y 4 son `precio_2`, `precio_3` y `precio_4`.
+- En `costo`, `precio` y `existencia`, **el dato que no existe (nulo) va al final**, tanto en `asc` como en
+  `desc`. En las listas 2 a 4 un precio en **0** también cuenta como «esta lista no aplica a este producto» y
+  va al final; en `costo` y en el precio de la lista 1, el 0 es un valor más y se ordena como cualquier otro.
+- Con `sort=existencia` y el interruptor **encendido**, un Bien sin dato cuenta como 0 (queda entre los 0) y un
+  Servicio sin dato sigue sin dato (al final). Apagado, todo producto sin dato va al final.
+- **Desempate:** a igual valor manda el `id` descendente, en todos los órdenes (también en `nombre`), así que
+  al paginar la página siguiente nunca repite ni salta un producto.
+
+**Cuándo el listado viene paginado.** Cualquiera de `page`, `pageSize`, `query`, `category_id` o de los ocho
+parámetros de la tabla pide la lista paginada (`page` 1 y `pageSize` 10 por omisión) con su `pagination`. Basta
+con que la clave venga, aunque esté vacía o su valor no se entienda: `?activo=1`, `?sort=nombre` y hasta
+`?sort=x` devuelven la página 1 de 10.
+
+- **Cambio de comportamiento:** antes solo `page`, `pageSize`, `query` y `category_id` pedían la lista
+  paginada, y un `?activo=1` devolvía **todo** el catálogo sin paginar.
+- Sin ningún parámetro, `GET /api/products` sigue devolviendo **todos** los productos, sin `pagination`; y con
+  `?id=` devuelve ese producto (los demás parámetros no cuentan).
+- Quien no manda ninguno de los ocho parámetros no ve ningún cambio: mismo orden (`id` descendente), mismas
+  filas y mismo `total`.
+
+### Cambios en lote — `/api/products/lote`
+
+Cambia el estado o la categoría de **varios productos**, o los elimina, en **una sola llamada**. Es una ruta
+aparte de `/api/products` y **nunca usa `PUT`**: el lote escribe solo `activo` y/o `category_id`; el precio, la
+existencia y el resto de las columnas del producto no se tocan.
+
+| Método | Cuerpo | Qué hace |
+|--------|--------|----------|
+| `POST` | `{ "ids": [...], "activo": 0 \| 1, "category_id": n \| null }` | cambia el estado y/o la categoría. Hay que mandar al menos uno de los dos |
+| `DELETE` | `{ "ids": [...] }` | elimina los productos. Lo demás que venga en el cuerpo se ignora |
+| `OPTIONS` | — | preflight de CORS: responde `200` vacío y no pide token |
+
+Cualquier otro método → **`405`**.
+
+**`ids`** (obligatorio): una **lista de JSON** de 1 a **200** productos.
+
+- Cada id es un entero o un texto de dígitos tal cual (`3` o `"3"`; no `"03"`, `"+3"`, `"3.0"` ni `" 3"`), de 1 a
+  2147483647. Un decimal, aunque sea entero (`2.0`), un booleano, `null` o una lista dentro de `ids` no son un id.
+- **Un solo id inválido rechaza todo el pedido** (`422`): nunca se aplica una parte.
+- Los repetidos se juntan en el primero (`[7, 3, 7]` es `[7, 3]`) y el tope de 200 cuenta los **distintos**:
+  300 entradas que son 150 ids pasan; 201 ids distintos, no.
+- Si en lugar de la lista llega un objeto (`{"a": 5}`), un texto o un número, cuenta como «no mandó ids».
+
+**`activo`:** `0`, `1`, `true`, `false`, `"0"` o `"1"` (`1`, `true` y `"1"` activan; `0`, `false` y `"0"`
+desactivan). Cualquier otro valor, `null` incluido, no sirve.
+**`category_id`:** `null` quita la categoría; un id de categoría la pone, y esa categoría tiene que existir.
+La clave cuenta como mandada aunque valga `null`: `{ "ids": [3], "category_id": null }` quita la categoría y no
+pregunta por ninguna. Se pueden mandar los dos a la vez (un solo cambio por producto). Las demás claves del
+cuerpo se ignoran.
+
+```json
+POST /api/products/lote
+{ "ids": [1, 2, 999], "activo": 0 }
+```
+**`200`** →
+
+```json
+{ "status": true, "data": {
+    "ok": [1, 2],
+    "fallidos": [ { "id": 999, "error": "Este producto ya no existe; puede que otra persona lo haya eliminado." } ]
+} }
+```
+
+- `ok`: los ids que se cambiaron o eliminaron, como enteros, en el orden en que se pidieron y sin repetidos. Un
+  producto que ya tenía el valor pedido (ya estaba inactivo y se pide desactivar) también sale en `ok`.
+- `fallidos`: uno por cada producto que no se pudo, con su `id` y un `error` escrito para quien está frente a
+  la pantalla. Un fallido no detiene al resto: unos productos del pedido pueden salir bien y otros fallar.
+- Con un pedido válido la respuesta es **`200` también cuando falla alguno o todos** (`ok` queda en `[]`): lo que
+  pasó con cada producto está en `ok` y `fallidos`, no en el código HTTP. Las dos claves son siempre listas.
+- Un pedido que no se puede aplicar es un `422` (tabla de abajo) y no cambia nada.
+
+**Eliminar (`DELETE`).**
+
+- Un producto con **movimientos de inventario** (ventas, compras o ajustes) no se elimina: queda en `fallidos`
+  con el mismo texto del `DELETE /api/products` de un solo producto, `"No puedes eliminar este producto porque ya
+  tiene movimientos de inventario (ventas, compras o ajustes). Si ya no lo usas, desactívalo y guarda los
+  cambios."` Los demás productos del pedido sí se eliminan.
+- Salen igual en `fallidos` los otros dos textos de ese `DELETE`: `"No puedes eliminar este producto porque se usa
+  en otros registros. Si ya no lo usas, desactívalo y guarda los cambios."` (otra tabla lo referencia) y
+  `"No se pudo eliminar el producto. Inténtalo de nuevo y, si sigue pasando, avisa a soporte."` (la base falló
+  con ese producto).
+- Las **fotos** de los productos que sí se eliminaron se borran del servidor, igual que en el `DELETE` de uno solo;
+  la foto de un producto que se queda no se toca.
+
+**Si la base falla** al leer los productos o al actualizarlos, no se da por aplicado ningún cambio: la respuesta
+es igual `200`, con `ok` vacío y **todos** los ids pedidos en `fallidos` con `"No se pudo completar el cambio.
+Inténtalo de nuevo y, si sigue pasando, avisa a soporte."` No se escribe nada en la bitácora ni se borra ninguna
+foto, y el detalle técnico queda en el log del servidor. El cambio de estado o de categoría se manda como **una
+sola sentencia** `UPDATE` sobre los productos que existen.
+
+**Bitácora.** Cada producto que sale en `ok` deja **una** entrada (módulo `products`, entidad `product`, con su
+id en `entity_id`); los de `fallidos` no dejan ninguna:
+
+- `UPDATE`, con `old_values` y `new_values` de **solo las columnas pedidas** (`activo` y/o `category_id`, como
+  entero o `null`) y una de estas descripciones:
+  - `"Producto activado (en lote)."` o `"Producto desactivado (en lote)."`: solo `activo`.
+  - `"Categoría del producto cambiada (en lote)."`: solo `category_id` (también al quitarla).
+  - `"Producto activado y categoría cambiada (en lote)."` o `"Producto desactivado y categoría cambiada (en
+    lote)."`: las dos a la vez, en una sola entrada por producto.
+- `DELETE`, con `old_values` igual a la fila vieja entera (la misma que devuelve `GET /api/products`, con
+  `categoria_nombre` y `almacen_nombre`), sin `new_values`, y la descripción `"Producto eliminado (en lote)."`
+
+**Permisos y ediciones.** La ruta es parte de `/api/products` para el RBAC: pide el módulo `products`, igual
+que el resto, y no hay un permiso aparte para el lote (con `PERMISSIONS_ENFORCE` encendido, un rol sin ese
+módulo recibe `403`). La edición **Express** no incluye esta ruta: `POST` y `DELETE` a `/api/products/lote`
+reciben `403` con `{ "status": false, "error": "Tu plan Express no incluye esta función", "codigo":
+"EDICION_NO_INCLUYE" }` (una empresa `ambas` solo en las peticiones que se anuncian como Express con la
+cabecera `X-Fiscalpoint-Edicion: express`).
+
+| HTTP | Cuándo |
+|------|--------|
+| `200` | el pedido era válido: lo que pasó con cada producto está en `ok` y `fallidos` (también si fallaron todos, o si la base falló) |
+| `401` | falta el token o no sirve |
+| `403` | un rol sin el módulo `products` (con `PERMISSIONS_ENFORCE` encendido), o una empresa Express (`EDICION_NO_INCLUYE`) |
+| `405` | un método que no es `POST`, `DELETE` ni `OPTIONS`: `"Usa POST para cambiar o DELETE para eliminar."`, con `Allow: POST, DELETE, OPTIONS` |
+| `422` | el pedido no es válido (textos abajo). No se cambia nada |
+| `500` | falta `src/Utils/ProductLote.php` en el servidor (subida incompleta): `"Esta función no está disponible en este momento. Avisa a soporte."` Solo se pierde el lote; el resto de `/api/products` sigue igual |
+
+Los `422` llevan `{ "status": false, "error": "…" }`:
+
+| `error` | Cuándo |
+|---------|--------|
+| `"Elige al menos un producto."` | `ids` falta, está vacío o no es una lista; o el cuerpo está vacío, no es JSON o no es un objeto |
+| `"Los productos elegidos no son válidos."` | algún elemento de `ids` no es un id |
+| `"Puedes elegir hasta 200 productos a la vez."` | más de 200 ids distintos |
+| `"El estado tiene que ser activo o inactivo."` | `activo` viene (aunque sea `null`) y no es `0`, `1`, `true`, `false`, `"0"` ni `"1"` |
+| `"La categoría elegida no es válida. Elige otra de la lista."` | `category_id` viene y no es `null` ni un id |
+| `"No hay nada que cambiar: manda «activo» o «category_id»."` | `POST` sin `activo` ni `category_id` |
+| `"La categoría elegida no existe. Elige otra de la lista."` | `category_id` es un id válido pero no hay una categoría con él (se revisa antes de tocar nada; con `null` no se revisa) |
+
+Si el pedido tiene varios errores se contesta el primero, en este orden: `ids` (que haya, que cada uno sea
+válido y el tope de 200), `activo`, `category_id`, que haya algo que cambiar y, al final, que la categoría
+exista. Al eliminar solo cuentan los `ids`: `activo` y `category_id` se ignoran, aunque traigan basura.
+
 ---
 
 ## Cantidades con decimales
