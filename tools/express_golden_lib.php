@@ -47,8 +47,8 @@ const GOLDEN_TABLAS_NORMALIZADAS = ['clients', 'products', 'ncf_sequences', 'emi
  *     rechaza con 422 "Elige el tipo de comprobante." (194-203) antes de emitir.
  *   - clients: POST sin client_name (clientController.php:103,123-124); PUT y
  *     DELETE sin id (173,176; 225,228).
- *   - products: POST sin nombre, por validateProduct (productController.php:256,
- *     261-266, 116-118); PUT y DELETE sin id (283,290-291; 316,318-319).
+ *   - products: POST sin nombre, por validateProduct (productController.php:313,
+ *     318-323, 116-118); PUT y DELETE sin id (340,347-348; 373,375-376).
  *   - users: POST sin datos (userController.php:75,82-83); PUT y DELETE con
  *     id <= 0 (108,110-111; 139,141-142). Todos 422.
  *   - ncf: POST a /api/ncf/rangos con campos vacios, 422 (ncfController.php:89,
