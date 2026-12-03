@@ -336,14 +336,13 @@ if (!extension_loaded('pdo_sqlite')) {
     // junto al boton «Desactivar esos», y «este producto» y «guarda los cambios» no dicen nada ahi. aplicarLote cambia solo esos dos textos
     // (los de una llave foranea: movimientos de inventario y otros registros) y deja pasar cualquier otro tal cual; deleteProduct y el
     // DELETE de un solo producto no cambian. Primero el metodo privado que decide el texto, con lo que deleteProduct devuelve de verdad.
-    $firmaMotivo = 'productModel::motivoDeEliminarEnLote(texto: string): string, privado y estatico';
+    // No se fija su firma (privado, estatico, tipos): eso es de la clase y cambiarla no cambia lo que se dice; el comportamiento es lo que
+    // se prueba aqui (los casos de abajo) y de punta a punta (mas abajo).
+    $firmaMotivo = 'productModel::motivoDeEliminarEnLote';
     if (!method_exists('productModel', 'motivoDeEliminarEnLote')) {
         $chk("{$firmaMotivo} existe", false);
     } else {
         $rfMotivo = new ReflectionMethod('productModel', 'motivoDeEliminarEnLote');
-        $chk("{$firmaMotivo}: asi es",
-            $rfMotivo->isPrivate() && $rfMotivo->isStatic() && (string) $rfMotivo->getReturnType() === 'string'
-            && array_map(static fn (ReflectionParameter $p): string => $p->getName() . ':' . $p->getType(), $rfMotivo->getParameters()) === ['texto:string']);
         $motivo = static fn (string $texto): string => $rfMotivo->invoke(null, $texto);
         $chk('motivo: el texto de movimientos de deleteProduct (el que da MySQL) sale dicho para una lista',
             $motivo($tFormMovimientos) === $tConMovimientos, $motivo($tFormMovimientos));
