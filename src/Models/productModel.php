@@ -13,6 +13,11 @@ if (is_file(__DIR__ . '/inventoryModel.php')) {
 if (is_file(__DIR__ . '/../Utils/ProductListFilters.php')) {
     require_once(__DIR__ . '/../Utils/ProductListFilters.php');
 }
+// Las reglas del lote (POST|DELETE /api/products/lote) tambien van detras de is_file(): sin ese archivo solo se pierde el lote (el
+// controlador contesta que no esta disponible), no todo /api/products.
+if (is_file(__DIR__ . '/../Utils/ProductLote.php')) {
+    require_once(__DIR__ . '/../Utils/ProductLote.php');
+}
 
 /**
  * Catalogo de productos/servicios (tabla `products`, DB del tenant).
@@ -327,6 +332,214 @@ class productModel
         $stmt = $this->conexion->prepare('UPDATE products SET imagen_path = :p WHERE id = :id');
         $stmt->execute([':p' => $imagenPath, ':id' => $id]);
         return $fila['imagen_path'] !== null && $fila['imagen_path'] !== '' ? (string) $fila['imagen_path'] : null;
+    }
+
+    /** El texto de un producto de un lote que no se pudo cambiar porque la base fallo (el detalle queda en el log). */
+    private const LOTE_NO_SE_PUDO = 'No se pudo completar el cambio. Inténtalo de nuevo y, si sigue pasando, avisa a soporte.';
+
+    /**
+     * ¿Existe la categoria? El lote (POST /api/products/lote) lo pregunta antes de tocar nada, para contestar «no existe» y no el
+     * texto generico de una base que rechaza la llave. false tambien si la consulta falla (el detalle va al log): como en
+     * getProducts, un vacio es «no existe» para quien llama.
+     */
+    public function categoriaExiste(int $id): bool
+    {
+        try {
+            $stmt = $this->conexion->prepare('SELECT id FROM categories WHERE id = :id');
+            $stmt->bindValue(':id', $id, PDO::PARAM_INT);
+            $stmt->execute();
+            return $stmt->fetchColumn() !== false;
+        } catch (PDOException $e) {
+            error_log('[productos] categoriaExiste ' . $id . ': ' . $e->getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * Cambia o elimina varios productos de una vez (POST y DELETE /api/products/lote). Cada producto va por su cuenta: los que se
+     * pudieron vuelven en `ok`; los que no (ya no existen, tienen movimientos de inventario), en `fallidos` con su texto. Es solo
+     * base de datos: ni escribe la bitacora ni borra fotos; devuelve los eventos y las rutas, y el controlador los usa.
+     *
+     * 'actualizar': UNA lectura de los ids pedidos y UN `UPDATE ... WHERE id IN (...)` sobre los que existen, que escribe solo lo
+     * que traiga $cambios: `activo` (0 o 1) y `category_id` (un id, o null para quitar la categoria). Es una sola sentencia: se
+     * aplica a todos o a ninguno. Quien llama ya comprobo que la categoria existe (categoriaExiste).
+     *
+     * 'eliminar': UNA lectura de los productos (la fila vieja que guarda la bitacora, y la foto) y cada id que existe por
+     * deleteProduct, que ya se niega con un producto que tiene movimientos de inventario; su texto es el de ese fallido.
+     *
+     * Si la lectura o el UPDATE fallan (PDOException) no se cambio nada: se registra en el log, ningun id queda en `ok` y todos los
+     * pedidos vuelven en `fallidos` con un texto generico, sin eventos ni fotos. Como este modelo traga los errores de SQL y
+     * devuelve vacio, aqui un vacio se leeria como «no habia nada que hacer» o, peor, como un lote aplicado.
+     *
+     * Usa ProductLote (este archivo la carga detras de is_file()): el controlador comprueba que este antes de llamar.
+     *
+     * @param string $accion  'actualizar' o 'eliminar'; otra cosa no se hace (todos los ids vuelven en `fallidos`)
+     * @param array  $ids     los ids que deja pasar ProductLote::validar (enteros positivos, sin repetidos). Aqui se vuelven a juntar: un
+     *                        repetido saldria dos veces en `ok` y dejaria dos entradas de bitacora para el mismo producto
+     * @param array  $cambios 'actualizar': los cambios de ProductLote::validar (activo y/o category_id; no se lee nada mas);
+     *                        'eliminar': []
+     * @return array{ok: list<int>, fallidos: list<array{id: int, error: string}>, eventos: list<array<string, mixed>>, imagenes: list<string>}
+     *         ok y fallidos, en el orden en que se pidieron los ids. eventos: uno de AuditLogger::log por cada producto de `ok`
+     *         (UPDATE: solo las columnas pedidas, antes y despues; DELETE: la fila vieja entera, como la del DELETE de un solo
+     *         producto). imagenes: la foto de los productos que SI se eliminaron y tenian una (la de uno que se queda no sale).
+     */
+    public function aplicarLote(string $accion, array $ids, array $cambios): array
+    {
+        $ids = array_values(array_unique(array_map('intval', $ids)));
+        // Lo que se escribe, normalizado y solo con las dos columnas que un lote puede cambiar. Lo que va al UPDATE y a la bitacora
+        // sale de aqui y nunca de las claves de $cambios: una clave de fuera no llega al SQL.
+        $nuevos = [];
+        if (array_key_exists('activo', $cambios)) {
+            $nuevos['activo'] = (int) (bool) $cambios['activo'];
+        }
+        if (array_key_exists('category_id', $cambios)) {
+            $nuevos['category_id'] = $cambios['category_id'] === null ? null : (int) $cambios['category_id'];
+        }
+        if ($accion !== 'eliminar' && ($accion !== 'actualizar' || $nuevos === [])) {
+            error_log('[productos] aplicarLote: pedido que no se puede aplicar (accion ' . $accion . ', cambios ' . json_encode(array_keys($cambios)) . ')');
+            return self::loteSinAplicar($ids);
+        }
+        if ($ids === []) {
+            return self::loteSinAplicar([]);
+        }
+
+        try {
+            // UNA lectura de todos los ids pedidos. Al eliminar trae la fila entera como getProducts (la bitacora de un DELETE
+            // guarda la fila vieja y de ella sale la foto); al actualizar, solo lo que hace falta para el antes y el despues.
+            $marcas = implode(',', array_fill(0, count($ids), '?'));
+            $sql = $accion === 'eliminar'
+                ? self::SELECT_JOINED . " WHERE p.id IN ({$marcas})"
+                : "SELECT id, activo, category_id FROM products WHERE id IN ({$marcas})";
+            $stmt = $this->conexion->prepare($sql);
+            foreach ($ids as $i => $id) {
+                $stmt->bindValue($i + 1, $id, PDO::PARAM_INT);
+            }
+            $stmt->execute();
+            $antes = [];
+            foreach (self::existenciasComoNumero($stmt->fetchAll()) as $fila) {
+                $antes[(int) $fila['id']] = $fila;
+            }
+            // particionar quiere los ids sueltos, no las filas: con filas, (int) de un arreglo es 1 y saldria un resultado
+            // equivocado sin avisar.
+            [$presentes, $noExisten] = ProductLote::particionar($ids, array_keys($antes));
+            if ($accion === 'actualizar' && $presentes !== []) {
+                $this->escribirLote($presentes, $nuevos);
+            }
+        } catch (PDOException $e) {
+            error_log('[productos] aplicarLote ' . $accion . ': ' . $e->getMessage());
+            return self::loteSinAplicar($ids);
+        }
+
+        $ok = [];
+        $eventos = [];
+        $imagenes = [];
+        $errores = [];
+        foreach ($noExisten as $falla) {
+            $errores[$falla['id']] = $falla['error'];
+        }
+        if ($accion === 'actualizar') {
+            $descripcion = self::descripcionDelLote($nuevos);
+            foreach ($presentes as $id) {
+                $ok[] = $id;
+                $eventos[] = self::eventoDeActualizar($id, $antes[$id], $nuevos, $descripcion);
+            }
+        } else {
+            foreach ($presentes as $id) {
+                // Cada id por deleteProduct: el que tiene movimientos de inventario se queda y su texto es el del fallido.
+                $res = $this->deleteProduct($id);
+                if ($res[0] !== 'success') {
+                    $errores[$id] = (string) $res[1];
+                    continue;
+                }
+                $ok[] = $id;
+                $eventos[] = [
+                    'module' => 'products', 'action' => 'DELETE', 'entity_type' => 'product', 'entity_id' => $id,
+                    'old_values' => $antes[$id], 'description' => 'Producto eliminado (en lote).',
+                ];
+                $foto = $antes[$id]['imagen_path'] ?? null;
+                if ($foto !== null && $foto !== '') {
+                    $imagenes[] = (string) $foto;
+                }
+            }
+        }
+        $fallidos = [];
+        foreach ($ids as $id) {
+            if (isset($errores[$id])) {
+                $fallidos[] = ['id' => $id, 'error' => $errores[$id]];
+            }
+        }
+        return ['ok' => $ok, 'fallidos' => $fallidos, 'eventos' => $eventos, 'imagenes' => $imagenes];
+    }
+
+    /**
+     * El UPDATE de un lote: UNA sentencia sobre los ids que existen, con solo las columnas de $nuevos (activo y/o category_id,
+     * ya normalizadas por aplicarLote). Lanza PDOException si falla; aplicarLote la atrapa.
+     */
+    private function escribirLote(array $ids, array $nuevos): void
+    {
+        $sets = [];
+        $valores = [];
+        if (array_key_exists('activo', $nuevos)) {
+            $sets[] = 'activo = ?';
+            $valores[] = [$nuevos['activo'], PDO::PARAM_INT];
+        }
+        if (array_key_exists('category_id', $nuevos)) {
+            $sets[] = 'category_id = ?';
+            $valores[] = [$nuevos['category_id'], $nuevos['category_id'] === null ? PDO::PARAM_NULL : PDO::PARAM_INT];
+        }
+        foreach ($ids as $id) {
+            $valores[] = [$id, PDO::PARAM_INT];
+        }
+        $stmt = $this->conexion->prepare(
+            'UPDATE products SET ' . implode(', ', $sets) . ' WHERE id IN (' . implode(',', array_fill(0, count($ids), '?')) . ')'
+        );
+        foreach ($valores as $i => [$valor, $tipo]) {
+            $stmt->bindValue($i + 1, $valor, $tipo);
+        }
+        $stmt->execute();
+    }
+
+    /** Un lote que no se hizo: ninguno en `ok` y todos los ids con el texto generico (el motivo queda en el log), sin eventos ni fotos. */
+    private static function loteSinAplicar(array $ids): array
+    {
+        $fallidos = [];
+        foreach ($ids as $id) {
+            $fallidos[] = ['id' => $id, 'error' => self::LOTE_NO_SE_PUDO];
+        }
+        return ['ok' => [], 'fallidos' => $fallidos, 'eventos' => [], 'imagenes' => []];
+    }
+
+    /** El texto de la bitacora de un lote que actualiza, segun lo que se pidio: activado, desactivado, categoria cambiada, o el estado y la categoria juntos. */
+    private static function descripcionDelLote(array $nuevos): string
+    {
+        if (!array_key_exists('activo', $nuevos)) {
+            return 'Categoría del producto cambiada (en lote).';
+        }
+        $estado = $nuevos['activo'] === 1 ? 'activado' : 'desactivado';
+        return array_key_exists('category_id', $nuevos)
+            ? "Producto {$estado} y categoría cambiada (en lote)."
+            : "Producto {$estado} (en lote).";
+    }
+
+    /**
+     * El evento de bitacora de un producto de un lote que actualiza: solo las columnas pedidas, con lo que valian ($antes es la fila
+     * leida antes del UPDATE) y con lo que valen ahora, siempre como entero o null.
+     *
+     * @return array<string, mixed>
+     */
+    private static function eventoDeActualizar(int $id, array $antes, array $nuevos, string $descripcion): array
+    {
+        $viejo = [];
+        if (array_key_exists('activo', $nuevos)) {
+            $viejo['activo'] = (int) $antes['activo'];
+        }
+        if (array_key_exists('category_id', $nuevos)) {
+            $viejo['category_id'] = $antes['category_id'] === null ? null : (int) $antes['category_id'];
+        }
+        return [
+            'module' => 'products', 'action' => 'UPDATE', 'entity_type' => 'product', 'entity_id' => $id,
+            'old_values' => $viejo, 'new_values' => $nuevos, 'description' => $descripcion,
+        ];
     }
 
     public function deleteProduct($id)

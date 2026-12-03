@@ -214,6 +214,56 @@ if (preg_match('#/products/imagen/?$#', (string) parse_url($_SERVER['REQUEST_URI
     $responder(200, ['status' => true, 'data' => ['id' => $id, 'imagen_path' => $nueva]]);
 }
 
+// ---------------------------------------------------------------------------
+// Lote de productos: cambiar el estado o la categoria de varios, o eliminarlos, en una sola peticion.
+//   POST   /api/products/lote  {ids, activo?, category_id?}  -> {ok: [ids], fallidos: [{id, error}]}
+//   DELETE /api/products/lote  {ids}                         -> {ok: [ids], fallidos: [{id, error}]}
+// Cada producto va por su cuenta: lo que no se pudo (ya no existe, tiene movimientos de inventario) vuelve en `fallidos` junto a lo
+// que si, con 200; un pedido invalido es un 422 y no toca nada. Las reglas viven en Utils/ProductLote.php y la escritura en
+// productModel::aplicarLote (que solo toca la base): aqui se conecta, se escribe la bitacora (una entrada por producto) y se borran
+// las fotos de los eliminados, como en el DELETE de un solo producto.
+// ---------------------------------------------------------------------------
+if (preg_match('#/products/lote/?$#', (string) parse_url($_SERVER['REQUEST_URI'] ?? '', PHP_URL_PATH)) === 1) {
+    $metodo = $_SERVER['REQUEST_METHOD'];
+    if ($metodo === 'OPTIONS') {
+        exit;
+    }
+    $responder = static function (int $http, array $cuerpo): void {
+        http_response_code($http);
+        echo json_encode($cuerpo);
+        exit;
+    };
+    if ($metodo !== 'POST' && $metodo !== 'DELETE') {
+        header('Allow: POST, DELETE, OPTIONS');
+        $responder(405, ['status' => false, 'error' => 'Usa POST para cambiar o DELETE para eliminar.']);
+    }
+    $accion = $metodo === 'POST' ? 'actualizar' : 'eliminar';
+    // Sin el archivo de las reglas (subida parcial) solo se pierde el lote: el resto de /api/products sigue igual.
+    if (!is_file(__DIR__ . '/../Utils/ProductLote.php')) {
+        error_log('[products/lote] falta src/Utils/ProductLote.php (subida incompleta): el lote no se aplico');
+        $responder(500, ['status' => false, 'error' => 'Esta función no está disponible en este momento. Avisa a soporte.']);
+    }
+    require_once(__DIR__ . '/../Utils/ProductLote.php');
+    $pedido = ProductLote::validar($accion, InputSanitizer::jsonInput(false));
+    if (!$pedido['ok']) {
+        $responder(422, ['status' => false, 'error' => $pedido['error']]);
+    }
+    // Quitar la categoria (null) no necesita que exista; ponerla, si.
+    $categoria = $pedido['cambios']['category_id'] ?? null;
+    if ($categoria !== null && !$productModel->categoriaExiste($categoria)) {
+        $responder(422, ['status' => false, 'error' => 'La categoría elegida no existe. Elige otra de la lista.']);
+    }
+    $resultado = $productModel->aplicarLote($accion, $pedido['ids'], $pedido['cambios']);
+    foreach ($resultado['eventos'] as $evento) {
+        AuditLogger::log($evento);
+    }
+    // Las fotos de los productos eliminados: ya no las usa nadie.
+    foreach ($resultado['imagenes'] as $ruta) {
+        ProductImageStorage::removeFile($ruta);
+    }
+    $responder(200, ['status' => true, 'data' => ['ok' => $resultado['ok'], 'fallidos' => $resultado['fallidos']]]);
+}
+
 switch ($_SERVER['REQUEST_METHOD']) {
     case 'GET':
         // Filtros y orden del listado: productModel.php carga la clase detras de is_file(); sin ella (subida parcial) no
