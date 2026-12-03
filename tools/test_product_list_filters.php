@@ -8,7 +8,9 @@
  *   cada condicion y de cada ORDER BY, con el interruptor de existencias apagado y encendido.
  * Parte 2, semantica, sobre SQLite en memoria con los 48 productos de tools/lib_productos_sqlite.php: esos mismos
  *   textos, ejecutados, devuelven los ids que dan las reglas de la pantalla (estadoExistencia + armarProducto del
- *   front) y el orden pedido. Tambien revisa el fixture, que comparten otras pruebas.
+ *   front) y el orden pedido. Tambien revisa el fixture, que comparten otras pruebas. Y, en una base aparte con doce
+ *   productos de mas en el limite del minimo (stock igual al minimo, minimo 0, stock con fraccion: nada de eso esta en
+ *   los 48), que el filtro de existencia tampoco se equivoque por uno en el borde.
  *
  * Uso:
  *   php -d extension=pdo_sqlite tools/test_product_list_filters.php
@@ -507,6 +509,95 @@ if (!extension_loaded('pdo_sqlite')) {
     $chk('Bien sin stock: ni bajo ni disponible, con el interruptor apagado ni encendido',
         $enEstado('bajo', 'bien', false) === [15, 16] && $enEstado('bajo', 'bien', true) === [15, 16]
         && array_intersect($bienNulo, $enEstado('disponible', 'bien', false)) === [] && array_intersect($bienNulo, $enEstado('disponible', 'bien', true)) === []);
+
+    // ---- Existencia en el limite del minimo (Review Focus 1) ----
+    // Los 48 productos no tienen ni uno con stock igual a su minimo, con minimo 0 o con stock fraccionario. Sin ellos,
+    // `<=` y `<` (Bajo) o `>` y `>=` (Disponible) devuelven los mismos ids: nada de lo de arriba los distingue, y solo
+    // los textos exactos de la parte 1 guardan ese limite. Aqui, una base nueva con esos productos de mas (ids 49 en
+    // adelante), cada uno como Bien y como Servicio, y con el estado de cada uno escrito a mano: la pantalla dice Bajo
+    // con stock <= minimo, y Agotado se mira antes que Bajo. Los nuevos traen stock, asi que el interruptor no cambia a
+    // ninguno de ellos (a los 48 de la base si); se prueba igual con los dos.
+    $limites = [
+        ['stock' => 5, 'minimo' => 5, 'estado' => 'bajo', 'porQue' => 'stock igual al minimo'],
+        ['stock' => 5, 'minimo' => 0, 'estado' => 'disponible', 'porQue' => 'minimo 0 y hay stock'],
+        ['stock' => 0.5, 'minimo' => null, 'estado' => 'disponible', 'porQue' => 'media unidad sin minimo'],
+        ['stock' => 0.5, 'minimo' => 1, 'estado' => 'bajo', 'porQue' => 'media unidad bajo el minimo'],
+        ['stock' => 5.5, 'minimo' => 5, 'estado' => 'disponible', 'porQue' => 'media unidad sobre el minimo'],
+        ['stock' => 0, 'minimo' => 0, 'estado' => 'agotado', 'porQue' => 'stock 0 igual al minimo 0: Agotado se mira antes que Bajo'],
+    ];
+    $enLimite = [];
+    $idLimite = 48;
+    foreach ([1, 2] as $tipoLimite) {
+        foreach ($limites as $l) {
+            $enLimite[++$idLimite] = $l + ['tipo' => $tipoLimite];
+        }
+    }
+    $nombreTipo = [1 => 'Bien', 2 => 'Servicio'];
+    $conLimite = productosSqlite();
+    $siembra = $conLimite->prepare('INSERT INTO products (id, nombre, warehouse_id, indicador_bien_servicio, stock, stock_minimo)
+        VALUES (:id, :nombre, 1, :tipo, :stock, :minimo)');
+    foreach ($enLimite as $id => $l) {
+        $siembra->execute([':id' => $id, ':nombre' => 'Limite ' . $id, ':tipo' => $l['tipo'], ':stock' => $l['stock'], ':minimo' => $l['minimo']]);
+    }
+    $filasLimite = $conLimite->query('SELECT * FROM products ORDER BY id')->fetchAll();
+    $totalLimite = count($filasLimite);
+    $chk('limite: la base nueva trae los 48 productos de siempre y ' . count($enLimite) . ' de mas, ids 1 a ' . (48 + count($enLimite)),
+        array_map($idDe, $filasLimite) === range(1, 48 + count($enLimite)));
+    $leidos = [];
+    foreach ($filasLimite as $r) {
+        if ($idDe($r) > 48) {
+            $leidos[$idDe($r)] = [(int) $r['indicador_bien_servicio'], $num($r['stock']), $num($r['stock_minimo'])];
+        }
+    }
+    $sembrados = array_map(static fn (array $l): array => [$l['tipo'], (float) $l['stock'], $l['minimo'] === null ? null : (float) $l['minimo']], $enLimite);
+    $chk('limite: la columna guarda stock y minimo tal cual (0.5 sigue siendo 0.5 y el minimo 0 no pasa a NULL)', $leidos === $sembrados, $leidos);
+    // Los de la base (16/4/20/8 con el interruptor apagado, 20/4/20/4 encendido) mas los 12 del limite: 2 Agotados, 4 Bajos, 6 Disponibles.
+    $cuantosLimite = [
+        0 => ['agotado' => 18, 'bajo' => 8, 'disponible' => 26, 'sin_control' => 8],
+        1 => ['agotado' => 22, 'bajo' => 8, 'disponible' => 26, 'sin_control' => 4],
+    ];
+    foreach ([false, true] as $estricto) {
+        $enValor = [];
+        foreach ($valoresExistencia as $valor) {
+            $enValor[$valor] = $idsDe($conLimite, array_merge($d, ['existencia' => [$valor]]), $estricto);
+        }
+        // A mano, sin $clasifica: en que valor del filtro cae cada producto del limite (uno solo, el de la tabla de arriba).
+        foreach ($enLimite as $id => $l) {
+            $cae = array_keys(array_filter($enValor, static fn (array $ids): bool => in_array($id, $ids, true)));
+            $chk('limite: ' . $nombreTipo[$l['tipo']] . " {$id} con stock " . $txt($l['stock']) . ' y minimo ' . $txt($l['minimo']) . " ({$modo($estricto)}): cae en {$l['estado']} y solo ahi ({$l['porQue']})",
+                $cae === [$l['estado']], $cae);
+        }
+        // Tampoco sin $clasifica: los cuatro valores no se pisan ni dejan a nadie fuera (con `>=` en Disponible el 5/5 cae en dos; con `<` en Bajo, en ninguno).
+        $todos = array_merge(...array_values($enValor));
+        $chk("limite ({$modo($estricto)}): los cuatro valores del filtro reparten los {$totalLimite} productos sin dejar ni repetir ninguno",
+            count($todos) === $totalLimite && count(array_unique($todos)) === $totalLimite, count($todos));
+        // Contra la pantalla (el mismo $clasifica de arriba) y contado a mano.
+        $porValorLimite = ['agotado' => [], 'bajo' => [], 'disponible' => [], 'sin_control' => []];
+        foreach ($filasLimite as $r) {
+            $porValorLimite[$clasifica($num($r['stock']), $num($r['stock_minimo']), (int) $r['indicador_bien_servicio'] === 2, $estricto)][] = $idDe($r);
+        }
+        foreach ($porValorLimite as $valor => $esperados) {
+            $chk("limite: existencia={$valor} ({$modo($estricto)}): los mismos ids que la pantalla", $enValor[$valor] === $esperados, $enValor[$valor]);
+            $chk("limite: existencia={$valor} ({$modo($estricto)}): " . $cuantosLimite[(int) $estricto][$valor] . ' productos, contados a mano',
+                count($enValor[$valor]) === $cuantosLimite[(int) $estricto][$valor], count($enValor[$valor]));
+        }
+        // La regla de la pantalla misma, en el borde: si $clasifica y el SQL se equivocaran igual por uno, "los mismos ids" no lo veria; la tabla a mano si.
+        $mal = [];
+        foreach ($enLimite as $id => $l) {
+            $visto = $clasifica((float) $l['stock'], $l['minimo'] === null ? null : (float) $l['minimo'], $l['tipo'] === 2, $estricto);
+            if ($visto !== $l['estado']) {
+                $mal[$id] = $visto;
+            }
+        }
+        $chk("limite ({$modo($estricto)}): la regla de la pantalla (\$clasifica) da el estado de la tabla a mano en cada producto del limite", $mal === [], $mal);
+        for ($mascara = 1; $mascara < 16; $mascara++) {
+            $elegidos = array_values(array_filter($valoresExistencia, static fn (int $i): bool => ($mascara & (1 << $i)) !== 0, ARRAY_FILTER_USE_KEY));
+            $union = array_merge(...array_map(static fn (string $v): array => $porValorLimite[$v], $elegidos));
+            sort($union);
+            $obtenidos = $idsDe($conLimite, array_merge($d, ['existencia' => $elegidos]), $estricto);
+            $chk('limite: existencia=' . implode(',', $elegidos) . " ({$modo($estricto)}): la union de los ids de cada valor", $obtenidos === $union, $obtenidos);
+        }
+    }
 
     // ---- Los demas filtros contra un filtro de PHP sobre las filas sembradas ----
     foreach ([false, true] as $estricto) {
