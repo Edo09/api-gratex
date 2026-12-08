@@ -55,9 +55,12 @@ class ReporteVentasModel
     /** Cache por instancia: el mapa de usuarios vive en otra DB, no se pide dos veces. */
     private ?array $usuarios = null;
 
-    public function __construct()
+    /**
+     * @param PDO|null $conexion Solo para las pruebas (SQLite en memoria): sin ella, la del tenant.
+     */
+    public function __construct(?PDO $conexion = null)
     {
-        $this->conexion = Database::getInstance()->getConnection();
+        $this->conexion = $conexion ?? Database::getInstance()->getConnection();
     }
 
     /**
