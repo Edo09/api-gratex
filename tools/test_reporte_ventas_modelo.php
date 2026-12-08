@@ -322,4 +322,152 @@ foreach (ReporteVentasModel::AGRUPACIONES as $vista) {
     wa_chk("sin ventas, vista {$vista}: sin filas y los seis totales en 0", $vacio['filas'] === [] && $vacio['totales'] === $ceros, $vacio);
 }
 
+// ---------------------------------------------------------------------------
+echo "\n== Los cinco filtros ==\n";
+
+$conFiltros = static fn(array $filtros, string $vista = 'documento'): array => rv_modelo()->reporte(RV_DESDE, RV_HASTA, $vista, $filtros);
+
+// [descripcion, filtros, ids de los documentos que quedan]
+$casos = [
+    ['cliente=1', ['cliente' => '1'], [1, 4, 5, 6, 12]],
+    ['cliente=sin (consumidor final)', ['cliente' => 'sin'], [3, 9, 10, 11]],
+    ['vendedor=usr:3', ['vendedor' => 'usr:3'], [1, 3, 4, 5, 6, 7, 8]],
+    ['vendedor=usr:2 (lo que Ana digito y lo que cobro en el POS)', ['vendedor' => 'usr:2'], [2, 10]],
+    ['vendedor=pos:1', ['vendedor' => 'pos:1'], [9]],
+    ['vendedor=pos:9 (la fila del empleado ya no existe)', ['vendedor' => 'pos:9'], [11]],
+    ['vendedor=sin', ['vendedor' => 'sin'], [12]],
+    ['vendedor=usr:1 (el administrador del POS: lo que se vendio ahi no es suyo)', ['vendedor' => 'usr:1'], []],
+    ['vendedor=pos:2 (Ana esta ligada al usuario 2: es usr:2)', ['vendedor' => 'pos:2'], []],
+    ['forma_pago=2', ['forma_pago' => '2'], [2, 4]],
+    ['tipo=E34', ['tipo' => 'E34'], [6, 7]],
+    ['tipo=Simple', ['tipo' => 'Simple'], [2]],
+    ['tipo=E31', ['tipo' => 'E31'], [1, 4, 8, 12]],
+    ['caja=1', ['caja' => '1'], [9, 11]],
+    ['caja=2', ['caja' => '2'], [10]],
+    ['caja=sin (fuera del POS)', ['caja' => 'sin'], [1, 2, 3, 4, 5, 6, 7, 8, 12]],
+    ['caja=99 (bien formada y que no existe: sale vacio, no es error)', ['caja' => '99'], []],
+    ['vendedor=usr:2 y caja=2', ['vendedor' => 'usr:2', 'caja' => '2'], [10]],
+    ['cliente=sin, tipo=E32 y caja=1', ['cliente' => 'sin', 'tipo' => 'E32', 'caja' => '1'], [9, 11]],
+    ['cliente=1 y forma_pago=2', ['cliente' => '1', 'forma_pago' => '2'], [4]],
+];
+foreach ($casos as [$descripcion, $filtros, $esperados]) {
+    $rf = $conFiltros($filtros);
+    wa_chk("filtro {$descripcion}: documentos", rv_ids($rf['filas']) === $esperados, rv_ids($rf['filas']));
+}
+
+$rf = $conFiltros(['cliente' => '1']);
+wa_chk(
+    'cliente=1: los totales son los de sus documentos',
+    [$rf['totales']['cantidad'], $rf['totales']['base'], $rf['totales']['itbis'], $rf['totales']['total'], $rf['totales']['devoluciones'], $rf['totales']['descuentos']]
+        === [5, 7800.0, 252.0, 8052.4, 236.0, 50.0],
+    $rf['totales']
+);
+$rf = $conFiltros(['cliente' => 'sin']);
+wa_chk(
+    'cliente=sin: total 3298.00, devoluciones 0.00 y descuentos 100.00',
+    [$rf['totales']['total'], $rf['totales']['devoluciones'], $rf['totales']['descuentos']] === [3298.0, 0.0, 100.0],
+    $rf['totales']
+);
+$rf = $conFiltros(['tipo' => 'E34']);
+wa_chk('tipo=E34: devoluciones 413.00 y descuentos 0.00', [$rf['totales']['devoluciones'], $rf['totales']['descuentos']] === [413.0, 0.0], $rf['totales']);
+$rf = $conFiltros(['caja' => '99']);
+wa_chk('caja=99: los seis totales en 0', $rf['totales'] === $ceros, $rf['totales']);
+
+$rf = $conFiltros(['cliente' => '1'], 'cliente');
+wa_chk(
+    'agrupar=cliente con cliente=1: una sola fila',
+    rv_filas($rf['filas'], $camposGrupo) === ['1|Ferretería Alfa SRL|5|7800.00|252.00|8052.40'],
+    rv_filas($rf['filas'], $camposGrupo)
+);
+
+// El filtro y la vista usan la misma regla: la clave de una fila agrupada es el valor del filtro.
+foreach (['vendedor', 'caja', 'tipo'] as $vista) {
+    $coinciden = true;
+    $cuentas = [];
+    foreach (rv_modelo()->reporte(RV_DESDE, RV_HASTA, $vista)['filas'] as $fila) {
+        $filtrado = $conFiltros([$vista => $fila['clave']])['totales'];
+        $cuentas[$fila['clave']] = [$filtrado['cantidad'], $filtrado['total'], $fila['cantidad'], $fila['total']];
+        $coinciden = $coinciden && $filtrado['cantidad'] === $fila['cantidad'] && $filtrado['total'] === $fila['total'];
+    }
+    wa_chk("el filtro {$vista} y la vista {$vista} coinciden: cada fila, filtrada, da su cantidad y su total", $coinciden, $cuentas);
+}
+
+// Las etiquetas que acompañan a los filtros activos.
+wa_chk('filtros: sin filtros es una lista vacia', $conFiltros([])['filtros'] === [], $conFiltros([])['filtros']);
+$etiquetas = [
+    ['caja', '2', 'Caja 2'], ['caja', 'sin', 'Sin caja (fuera del POS)'], ['caja', '99', 'Caja #99'],
+    ['vendedor', 'usr:2', 'Ana Pérez'], ['vendedor', 'pos:1', 'Carla Cajera'], ['vendedor', 'pos:9', 'Empleado #9'], ['vendedor', 'sin', 'Sin vendedor'],
+    ['cliente', '1', 'Ferretería Alfa SRL'], ['cliente', 'sin', 'Sin cliente (consumidor final)'], ['cliente', '77', 'Cliente #77'],
+    ['forma_pago', '2', 'Crédito'], ['tipo', 'E31', 'E31 · Crédito fiscal'],
+];
+foreach ($etiquetas as [$filtro, $valor, $texto]) {
+    $obtenido = $conFiltros([$filtro => $valor])['filtros'];
+    wa_chk("filtros: {$filtro}={$valor} se llama «{$texto}»", $obtenido === [$filtro => ['valor' => $valor, 'etiqueta' => $texto]], $obtenido);
+}
+$varios = $conFiltros(['caja' => '2', 'vendedor' => 'usr:2'])['filtros'];
+wa_chk('filtros: varios, en el orden de FILTROS', array_keys($varios) === ['vendedor', 'caja'], $varios);
+
+// Sin la tabla de usuarios (en multi-tenant viven en el master y pueden no responder) el vendedor del filtro
+// se llama como su empleado ligado y, si no hay empleado, «Usuario #id»: el reporte sale igual.
+$pdo = reporteVentasSqlite();
+$pdo->exec('DROP TABLE users');
+[$sinUsuarios, $errorSinUsuarios] = wa_con_log(static fn(): array => [
+    rv_modelo($pdo)->reporte(RV_DESDE, RV_HASTA, 'documento', ['vendedor' => 'usr:2']),
+    rv_modelo($pdo)->reporte(RV_DESDE, RV_HASTA, 'documento', ['vendedor' => 'usr:3']),
+]);
+wa_chk(
+    'sin la tabla de usuarios, vendedor=usr:2 se llama «Ana P.» (su empleado) y usr:3 «Usuario #3», con sus documentos',
+    $errorSinUsuarios === null
+        && $sinUsuarios[0]['filtros']['vendedor']['etiqueta'] === 'Ana P.' && rv_ids($sinUsuarios[0]['filas']) === [2, 10]
+        && $sinUsuarios[1]['filtros']['vendedor']['etiqueta'] === 'Usuario #3' && rv_ids($sinUsuarios[1]['filas']) === [1, 3, 4, 5, 6, 7, 8],
+    [$errorSinUsuarios === null ? null : $errorSinUsuarios->getMessage(), $sinUsuarios]
+);
+
+// Un nombre que no se puede leer no tumba el reporte: la consulta de un nombre devuelve null y lo anota en el log.
+[$nombre, $errorNombre, $logNombre] = wa_con_log(static fn() => (new ReflectionMethod(ReporteVentasModel::class, 'nombreDe'))
+    ->invoke(rv_modelo(), 'SELECT nombre FROM una_tabla_que_no_existe WHERE id = ?', 1));
+wa_chk('un nombre ilegible da null y queda en el log, sin excepcion', $nombre === null && $errorNombre === null && $logNombre !== '', [$nombre, $logNombre]);
+
+// El parser de la consulta (lo que el controlador lee de $_GET).
+wa_chk('parser: recorta, pasa a mayusculas o minusculas lo que toca y descarta lo que no es filtro', ReporteVentasModel::filtrosDesdeConsulta([
+    'cliente' => ' 12 ', 'vendedor' => 'POS:3', 'forma_pago' => '2', 'tipo' => 'e31', 'caja' => 'SIN', 'otro' => 'x',
+]) === ['cliente' => '12', 'vendedor' => 'pos:3', 'forma_pago' => '2', 'tipo' => 'E31', 'caja' => 'sin']);
+wa_chk('parser: «simple» en cualquier caso es Simple', ReporteVentasModel::filtrosDesdeConsulta(['tipo' => 'simple']) === ['tipo' => 'Simple']);
+wa_chk('parser: un valor vacio no es un filtro', ReporteVentasModel::filtrosDesdeConsulta(['cliente' => '', 'caja' => ' ']) === []);
+
+$invalidos = [
+    'cliente'    => [['abc', '0', '-1', '1.5', ['1']], 'El cliente del filtro no es válido. Elígelo de la lista.'],
+    'vendedor'   => [['abc', 'pos:', 'pos:0', 'usr:x', 'admin'], 'El vendedor del filtro no es válido. Elígelo de la lista.'],
+    'forma_pago' => [['0', '6', '9', 'sin'], 'La forma de pago del filtro no es válida. Elígela de la lista.'],
+    'tipo'       => [['E41', 'E35', 'E3', 'x'], 'El tipo de comprobante del filtro no es válido. Elígelo de la lista.'],
+    'caja'       => [['x', '0'], 'La caja del filtro no es válida. Elígela de la lista.'],
+];
+foreach ($invalidos as $filtro => [$valores, $mensaje]) {
+    $mensajes = [];
+    foreach ($valores as $valor) {
+        try {
+            ReporteVentasModel::filtrosDesdeConsulta([$filtro => $valor]);
+            $mensajes[] = 'no lanzo con ' . json_encode($valor);
+        } catch (InvalidArgumentException $e) {
+            $mensajes[] = $e->getMessage();
+        }
+    }
+    wa_chk("parser: {$filtro} invalido es un error con su mensaje", array_unique($mensajes) === [$mensaje], $mensajes);
+}
+try {
+    $conFiltros(['cliente' => 'abc']);
+    $rechazaFiltroMalo = false;
+} catch (InvalidArgumentException) {
+    $rechazaFiltroMalo = true;
+}
+wa_chk('reporte() tambien rechaza un filtro mal formado', $rechazaFiltroMalo);
+
+// Nada que reportar y filtros: cada vista sale vacia con los seis totales en 0; y con un filtro el invariante se mantiene.
+foreach (ReporteVentasModel::AGRUPACIONES as $vista) {
+    $sinNada = $conFiltros(['caja' => '99'], $vista);
+    wa_chk("caja=99, vista {$vista}: sin filas y los seis totales en 0", $sinNada['filas'] === [] && $sinNada['totales'] === $ceros, $sinNada);
+    $delCliente = $conFiltros(['cliente' => '1'], $vista);
+    wa_chk("cliente=1, vista {$vista}: las filas suman los totales", rv_invariante($delCliente), [$delCliente['filas'], $delCliente['totales']]);
+}
+
 wa_fin();

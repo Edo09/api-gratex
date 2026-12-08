@@ -66,9 +66,22 @@ class ReporteVentasModel
         'Simple' => 'Factura simple',
     ];
 
-    /** Nombre de la cubeta `sin` de las vistas vendedor y caja. */
+    /** Los cinco filtros del reporte, en el orden en que se aplican y se rotulan. */
+    public const FILTROS = ['cliente', 'vendedor', 'forma_pago', 'tipo', 'caja'];
+
+    /** Lo que se contesta cuando un filtro llega mal formado (el controlador lo devuelve como 400). */
+    private const FILTRO_INVALIDO = [
+        'cliente'    => 'El cliente del filtro no es válido. Elígelo de la lista.',
+        'vendedor'   => 'El vendedor del filtro no es válido. Elígelo de la lista.',
+        'forma_pago' => 'La forma de pago del filtro no es válida. Elígela de la lista.',
+        'tipo'       => 'El tipo de comprobante del filtro no es válido. Elígelo de la lista.',
+        'caja'       => 'La caja del filtro no es válida. Elígela de la lista.',
+    ];
+
+    /** Nombre de la cubeta `sin` de las vistas y los filtros de vendedor, caja y cliente. */
     private const SIN_VENDEDOR = 'Sin vendedor';
     private const SIN_CAJA = 'Sin caja (fuera del POS)';
+    private const SIN_CLIENTE = 'Sin cliente (consumidor final)';
 
     /** Vistas que se leen en orden de tiempo, no por monto. */
     private const VISTAS_DE_TIEMPO = ['dia', 'mes', 'hora'];
@@ -92,11 +105,75 @@ class ReporteVentasModel
     }
 
     /**
-     * @param string $desde  YYYY-MM-DD (inclusive)
-     * @param string $hasta  YYYY-MM-DD (inclusive)
-     * @return array{filas:array<int,array>, totales:array, advertencias:array<int,string>}
+     * Los filtros activos de una consulta ($_GET), normalizados a texto: valor recortado y en su forma canónica.
+     * Un filtro vacío no cuenta. Uno mal formado, o que no es texto (cliente[]=1), lanza InvalidArgumentException
+     * con el mensaje que el controlador devuelve tal cual (400).
+     *
+     *   cliente, caja  entero positivo, o «sin» (sin cliente / fuera del POS)
+     *   vendedor       «pos:<id>» (empleado del POS), «usr:<id>» (usuario) o «sin»
+     *   forma_pago     1 a 5
+     *   tipo           E31 E32 E33 E34 E44 E45 E46 o Simple, en cualquier caso
+     *
+     * @return array<string, string> solo los activos, en el orden de FILTROS
      */
-    public function reporte(string $desde, string $hasta, string $agrupar): array
+    public static function filtrosDesdeConsulta(array $consulta): array
+    {
+        $filtros = [];
+        foreach (self::FILTROS as $nombre) {
+            if (!array_key_exists($nombre, $consulta)) {
+                continue;
+            }
+            if (!is_string($consulta[$nombre])) {
+                throw new InvalidArgumentException(self::FILTRO_INVALIDO[$nombre]);
+            }
+            $valor = trim($consulta[$nombre]);
+            if ($valor === '') {
+                continue;
+            }
+            $normal = self::normalizarFiltro($nombre, $valor);
+            if ($normal === null) {
+                throw new InvalidArgumentException(self::FILTRO_INVALIDO[$nombre]);
+            }
+            $filtros[$nombre] = $normal;
+        }
+        return $filtros;
+    }
+
+    /** El valor de un filtro en su forma canónica, o null si no es de ese filtro. */
+    private static function normalizarFiltro(string $nombre, string $valor): ?string
+    {
+        $minuscula = strtolower($valor);
+        // '12' → '12', '012' → '12'; '0', '-1', '1.5' y 'abc' → null.
+        $entero = static fn(string $texto): ?string => preg_match('/^[0-9]+$/', $texto) === 1 && (int) $texto > 0
+            ? (string) (int) $texto
+            : null;
+
+        switch ($nombre) {
+            case 'cliente':
+            case 'caja':
+                return $minuscula === 'sin' ? 'sin' : $entero($valor);
+            case 'vendedor':
+                if ($minuscula === 'sin') {
+                    return 'sin';
+                }
+                $id = preg_match('/^(pos|usr):([0-9]+)$/', $minuscula, $m) === 1 ? $entero($m[2]) : null;
+                return $id !== null ? $m[1] . ':' . $id : null;
+            case 'forma_pago':
+                return preg_match('/^[1-5]$/', $valor) === 1 ? $valor : null;
+            case 'tipo':
+                $tipo = $minuscula === 'simple' ? 'Simple' : strtoupper($valor);
+                return array_key_exists($tipo, self::TIPOS_ETIQUETA) ? $tipo : null;
+        }
+        return null;
+    }
+
+    /**
+     * @param string               $desde   YYYY-MM-DD (inclusive)
+     * @param string               $hasta   YYYY-MM-DD (inclusive)
+     * @param array<string,string> $filtros Los de filtrosDesdeConsulta(): solo entran los documentos que cumplen todos.
+     * @return array{filas:array<int,array>, totales:array, advertencias:array<int,string>, filtros:array<string,array{valor:string,etiqueta:string}>}
+     */
+    public function reporte(string $desde, string $hasta, string $agrupar, array $filtros = []): array
     {
         // Una sola pasada: solo 'documento' guarda la lista de documentos. Cada otra vista suma el
         // documento en su grupo al leerlo, así que la memoria no crece con el número de documentos.
@@ -104,13 +181,15 @@ class ReporteVentasModel
         if ($agrupar !== 'documento' && !in_array($agrupar, self::AGRUPACIONES, true)) {
             throw new InvalidArgumentException("La agrupación '{$agrupar}' no existe.");
         }
+        // Se validan aunque el llamador ya los haya normalizado: un valor que no cuadra no llega al SQL.
+        $filtros = self::filtrosDesdeConsulta($filtros);
 
         $detalle = [];
         $grupos = [];
         $totales = ['cantidad' => 0, 'base' => 0.0, 'itbis' => 0.0, 'total' => 0.0, 'devoluciones' => 0.0, 'descuentos' => 0.0];
         $sinLineas = 0;
 
-        foreach ($this->fetchDocumentos($desde, $hasta) as $w) {
+        foreach ($this->fetchDocumentos($desde, $hasta, $filtros) as $w) {
             $d = $w['fila'];
             $totales['cantidad']++;
             $totales['base']  += $d['base'];
@@ -149,6 +228,7 @@ class ReporteVentasModel
             'filas'        => $agrupar === 'documento' ? $detalle : $this->cerrarGrupos($grupos, $agrupar),
             'totales'      => $totales,
             'advertencias' => $advertencias,
+            'filtros'      => $this->etiquetasDeFiltros($filtros),
         ];
     }
 
@@ -167,14 +247,13 @@ class ReporteVentasModel
      * Cada elemento trae `fila` (la fila del detalle, con vendedor y caja), las claves de
      * vendedor y caja con las que las vistas agrupan y el `descuento` de sus líneas.
      *
+     * @param array<string,string> $filtros Los de filtrosDesdeConsulta(), ya validados.
      * @return Generator<int, array{fila: array, vendedor_clave: string, caja_clave: string, descuento: float}>
      */
-    private function fetchDocumentos(string $desde, string $hasta): Generator
+    private function fetchDocumentos(string $desde, string $hasta, array $filtros = []): Generator
     {
-        $tipos = array_merge(self::TIPOS_VENTA, self::TIPOS_NOTA);
-        $marcas = implode(',', array_fill(0, count($tipos), '?'));
-        $ambiente = AmbienteResolver::active();
         $usuarios = $this->nombresUsuarios();
+        [$where, $condiciones] = $this->condicionesDocumento($desde, $hasta, $filtros);
 
         $sql = "SELECT f.id, f.no_factura, f.date, f.tipo_ecf, f.e_ncf, f.NCF,
                        f.client_id, f.client_name, f.total, f.tipo_pago, f.user_id,
@@ -201,31 +280,13 @@ class ReporteVentasModel
                     WHERE ff.date >= ? AND ff.date < ?
                     GROUP BY fi.factura_id
                 ) it ON it.factura_id = f.id
-                WHERE f.date >= ? AND f.date < ?
-                  AND (f.tipo_ecf IS NULL OR f.tipo_ecf IN ({$marcas}))
-                  AND f.estado_dgii NOT LIKE '%RECHAZADO%'
-                  AND (f.estado_dgii NOT IN (" . EstadosEcf::sql(EstadosEcf::EN_VUELO) . ") OR f.pos_idempotency_key IS NOT NULL)";
+                WHERE {$where}
+                ORDER BY f.date, f.id";
 
         // El rango viaja dos veces: primero el del agregado de lineas (sus ? van antes en el
-        // SQL) y luego el de los documentos.
-        $inicio = $desde . ' 00:00:00';
-        $fin = $this->diaSiguiente($hasta);
-        $params = [$inicio, $fin, $inicio, $fin];
-        foreach ($tipos as $t) {
-            $params[] = $t;
-        }
-
-        // Mismo criterio que listados y stats: con un ambiente activo, la data de
-        // otro ambiente (pruebas de certificacion) no puede contaminar los montos.
-        // Las simples no tienen ambiente, por eso el OR.
-        if ($ambiente !== null) {
-            $sql .= ' AND (f.tipo_ecf IS NULL OR f.ambiente_dgii = ?)';
-            $params[] = $ambiente;
-        }
-        $sql .= ' ORDER BY f.date, f.id';
-
+        // SQL) y luego el de los documentos, que abre $condiciones.
         $stmt = $this->conexion->prepare($sql);
-        $stmt->execute($params);
+        $stmt->execute(array_merge($this->rango($desde, $hasta), $condiciones));
 
         while (($f = $stmt->fetch(PDO::FETCH_ASSOC)) !== false) {
             $tipo = $f['tipo_ecf'] !== null ? (string) $f['tipo_ecf'] : null;
@@ -409,6 +470,141 @@ class ReporteVentasModel
             usort($grupos, static fn($a, $b) => $b['total'] <=> $a['total']);
         }
         return array_values($grupos);
+    }
+
+    /** [inicio, fin exclusivo] del rango, tal como se compara con facturas.date. */
+    private function rango(string $desde, string $hasta): array
+    {
+        return [$desde . ' 00:00:00', $this->diaSiguiente($hasta)];
+    }
+
+    /**
+     * El WHERE de los documentos del reporte: [texto, parámetros], escrito contra los alias f (facturas),
+     * t (pos_turnos) y pe (pos_empleados). Deja las ventas del rango (sus tipos, sin rechazadas ni en vuelo
+     * de la app, del ambiente activo) que además cumplen todos los filtros. Los dos primeros parámetros
+     * son siempre el rango.
+     *
+     * @param array<string,string> $filtros Los de filtrosDesdeConsulta(), ya validados.
+     */
+    private function condicionesDocumento(string $desde, string $hasta, array $filtros): array
+    {
+        $tipos = array_merge(self::TIPOS_VENTA, self::TIPOS_NOTA);
+        $marcas = implode(',', array_fill(0, count($tipos), '?'));
+
+        $where = "f.date >= ? AND f.date < ?
+                  AND (f.tipo_ecf IS NULL OR f.tipo_ecf IN ({$marcas}))
+                  AND f.estado_dgii NOT LIKE '%RECHAZADO%'
+                  AND (f.estado_dgii NOT IN (" . EstadosEcf::sql(EstadosEcf::EN_VUELO) . ") OR f.pos_idempotency_key IS NOT NULL)";
+        $params = array_merge($this->rango($desde, $hasta), $tipos);
+
+        // Mismo criterio que listados y stats: con un ambiente activo, la data de
+        // otro ambiente (pruebas de certificacion) no puede contaminar los montos.
+        // Las simples no tienen ambiente, por eso el OR.
+        $ambiente = AmbienteResolver::active();
+        if ($ambiente !== null) {
+            $where .= ' AND (f.tipo_ecf IS NULL OR f.ambiente_dgii = ?)';
+            $params[] = $ambiente;
+        }
+
+        // Sin filtros no se agrega nada: el SQL y los parámetros son los de siempre.
+        foreach ($filtros as $nombre => $valor) {
+            [$condicion, $parametros] = $this->condicionDeFiltro($nombre, $valor);
+            $where .= " AND ({$condicion})";
+            array_push($params, ...$parametros);
+        }
+        return [$where, $params];
+    }
+
+    /** La condición de un filtro ya validado: [texto SQL, parámetros]. */
+    private function condicionDeFiltro(string $nombre, string $valor): array
+    {
+        $sin = $valor === 'sin';
+        return match ($nombre) {
+            'cliente'    => $sin ? ['f.client_id IS NULL', []] : ['f.client_id = ?', [(int) $valor]],
+            'forma_pago' => ['f.tipo_pago = ?', [(int) $valor]],
+            'tipo'       => $valor === 'Simple' ? ['f.tipo_ecf IS NULL', []] : ['f.tipo_ecf = ?', [substr($valor, 1)]],
+            'caja'       => $sin ? ['t.caja_id IS NULL', []] : ['t.caja_id = ?', [(int) $valor]],
+            'vendedor'   => $this->condicionDeVendedor($valor),
+        };
+    }
+
+    /**
+     * El filtro de vendedor sigue la identidad de vendedorDe(): un empleado ligado a un usuario es ese
+     * usuario (usr); uno sin ligar, o cuya fila falta, es pos; y sin empleado manda el usuario que digitó.
+     */
+    private function condicionDeVendedor(string $valor): array
+    {
+        if ($valor === 'sin') {
+            return ['f.pos_empleado_id IS NULL AND f.user_id IS NULL', []];
+        }
+        [$tipo, $id] = explode(':', $valor);
+        $id = (int) $id;
+        if ($tipo === 'pos') {
+            return ['f.pos_empleado_id = ? AND pe.user_id IS NULL', [$id]];
+        }
+        return ['(f.pos_empleado_id IS NULL AND f.user_id = ?) OR pe.user_id = ?', [$id, $id]];
+    }
+
+    /**
+     * Cómo se llama cada filtro activo, para rotular el reporte: ['caja' => ['valor' => '2', 'etiqueta' => 'Caja 2']].
+     *
+     * @param array<string,string> $filtros
+     * @return array<string, array{valor: string, etiqueta: string}>
+     */
+    private function etiquetasDeFiltros(array $filtros): array
+    {
+        $etiquetas = [];
+        foreach ($filtros as $nombre => $valor) {
+            $etiquetas[$nombre] = ['valor' => $valor, 'etiqueta' => $this->etiquetaDeFiltro($nombre, $valor)];
+        }
+        return $etiquetas;
+    }
+
+    private function etiquetaDeFiltro(string $nombre, string $valor): string
+    {
+        return match ($nombre) {
+            'cliente'    => $valor === 'sin' ? self::SIN_CLIENTE
+                : ($this->nombreDe('SELECT company_name FROM clients WHERE id = ?', (int) $valor) ?? 'Cliente #' . $valor),
+            'vendedor'   => $this->etiquetaDeVendedor($valor),
+            'forma_pago' => self::FORMAS_PAGO[(int) $valor],
+            'tipo'       => self::TIPOS_ETIQUETA[$valor],
+            'caja'       => $valor === 'sin' ? self::SIN_CAJA
+                : ($this->nombreDe('SELECT nombre FROM pos_cajas WHERE id = ?', (int) $valor) ?? 'Caja #' . $valor),
+        };
+    }
+
+    /** El nombre de un vendedor con los recursos de la vista: el mapa de usuarios, luego el empleado ligado, luego «Usuario #id». */
+    private function etiquetaDeVendedor(string $valor): string
+    {
+        if ($valor === 'sin') {
+            return self::SIN_VENDEDOR;
+        }
+        [$tipo, $id] = explode(':', $valor);
+        $id = (int) $id;
+        if ($tipo === 'pos') {
+            return $this->nombreDe('SELECT nombre FROM pos_empleados WHERE id = ?', $id) ?? 'Empleado #' . $id;
+        }
+        return $this->nombresUsuarios()[$id]
+            ?? $this->nombreDe('SELECT nombre FROM pos_empleados WHERE user_id = ? ORDER BY id LIMIT 1', $id)
+            ?? 'Usuario #' . $id;
+    }
+
+    /**
+     * Un nombre por id, o null si no está o no se pudo leer: rotular un filtro no puede tumbar un reporte de
+     * ventas, que sale igual con «Caja #id». $sql pide una sola columna y lleva un solo ?.
+     */
+    private function nombreDe(string $sql, int $id): ?string
+    {
+        try {
+            $stmt = $this->conexion->prepare($sql);
+            $stmt->execute([$id]);
+            $nombre = $stmt->fetchColumn();
+        } catch (\Throwable $e) {
+            error_log('[ReporteVentas] no se pudo leer un nombre para rotular el filtro: ' . $e->getMessage());
+            return null;
+        }
+        $nombre = trim((string) ($nombre === false ? '' : $nombre));
+        return $nombre !== '' ? $nombre : null;
     }
 
     private function nombreCliente(array $f): string
