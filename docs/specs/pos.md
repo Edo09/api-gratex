@@ -456,7 +456,7 @@ productos, ventas y turnos se administran y se ven en app.\*, con los mismos dat
 
 | ID | Qué |
 |---|---|
-| N1 | Reporte de ventas agrupado por **cajero** y por **caja**. Hoy "por usuario" usa `facturas.user_id`, que no aplica a empleados POS |
+| ~~N1~~ | ~~Reporte de ventas agrupado por **cajero** y por **caja**. Hoy "por usuario" usa `facturas.user_id`, que no aplica a empleados POS~~ **Hecho** con el [reporte de ventas ampliado](reporte-ventas-ampliado.md) (entrega 1): las vistas `vendedor` (el cajero) y `caja`, y los filtros por vendedor y por caja, en [reporte-ventas.md](../modules/reporte-ventas.md). «Por usuario» queda como estaba: dice quién digitó, no quién vendió |
 | N2 | Corte X: ver el resumen del turno sin cerrarlo |
 | N3 | Modo práctica para entrenar sin emitir e-CF reales |
 | N4 | Panel de métricas del POS (tiempo por venta, pendientes, diferencias) |

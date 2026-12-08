@@ -53,7 +53,7 @@ asistentes IA ver `CLAUDE.md` en la raíz.
 | [modules/branding-plantillas.md](modules/branding-plantillas.md) | Plantillas de Representación Impresa por tenant, branding, logo, diseños a la medida |
 | [modules/cotizaciones-formatos.md](modules/cotizaciones-formatos.md) | Formato de cotización por tenant (`tenants.cotizacion_formato`): cómo se elige, contrato, Ferretería (totales, numeración, PDF, conduces) y cómo agregar un formato para un tenant nuevo |
 | [modules/representacion-impresa-pos.md](modules/representacion-impresa-pos.md) | Tirilla POS de 80, 76 o 72 mm: `?formato=pos` / `pos76` / `pos72`, alto variable, contenido compartido con la hoja carta |
-| [modules/reporte-ventas.md](modules/reporte-ventas.md) | Reporte de ventas de gestión: `/api/reportes/ventas`, detalle y agrupaciones por cliente, forma de pago y usuario |
+| [modules/reporte-ventas.md](modules/reporte-ventas.md) | Reporte de ventas de gestión: `/api/reportes/ventas`, detalle y agrupaciones por cliente, forma de pago, usuario, vendedor, caja, tipo de comprobante, día, mes y hora; filtros por cliente, vendedor, forma de pago, tipo y caja; totales con devoluciones y descuentos; PDF y Excel; rendimiento (índice 043) y despliegue |
 | [modules/roles-permisos.md](modules/roles-permisos.md) | RBAC: roles per-tenant, permisos, gate central, `/api/roles` |
 | [modules/acceso-global.md](modules/acceso-global.md) | Usuario de soporte que entra a todas las empresas (`users.acceso_global`, master 019): `/api/auth/empresas`, `/api/auth/empresa`, bitácora, cómo dar y quitar el acceso |
 | [modules/inventario.md](modules/inventario.md) | Inventario: categorías y almacenes, integración con productos, ventas y compras que mueven existencia (ajustes, kardex, valor de inventario) y el [interruptor «Bloquear ventas sin existencia»](modules/inventario.md#control-de-existencias-en-las-ventas): cómo funciona, encender, apagar y límites |
@@ -69,6 +69,7 @@ asistentes IA ver `CLAUDE.md` en la raíz.
 | Doc | Para qué |
 |---|---|
 | [specs/pos.md](specs/pos.md) | POS en `pos.fiscalpoint.com.do`: requisitos con criterios de aceptación, registro de decisiones, diseño técnico, fase 0 y plan hasta el piloto (2026-11-05) |
+| [specs/reporte-ventas-ampliado.md](specs/reporte-ventas-ampliado.md) | Reporte de ventas ampliado (aprobada 2026-12-08): vistas por vendedor, caja, tipo, día, mes y hora (entrega 1) y por producto y categoría (entrega 2), cinco filtros, devoluciones y descuentos, rendimiento (migración 043), alternativas y decisiones |
 
 ### `integrations/`
 | Doc | Para qué |

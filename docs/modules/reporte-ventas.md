@@ -1,33 +1,153 @@
 # Reporte de Ventas (gestión)
 
-Responde **"cuánto vendí y a quién"**, no "qué le declaro a la DGII". Para lo
-fiscal está el [607](../../docs/README.md); este es el reporte de negocio.
+Responde **"cuánto vendí y a quién"** —y también quién vendió, en qué caja y cuándo—, no "qué le declaro a la
+DGII". Para lo fiscal está el [607](../../docs/README.md); este es el reporte de negocio.
+
+Diseño, alternativas y decisiones: [specs/reporte-ventas-ampliado.md](../specs/reporte-ventas-ampliado.md).
 
 Reemplaza cinco entradas del sistema anterior del cliente — *Ventas*, *Ventas por
 cliente*, *Ventas por forma de pago*, *Ventas por vendedor* y *Ventas por
-usuario* — con un endpoint y cuatro agrupaciones. **Vendedor y usuario son la
-misma agrupación**: hoy solo se guarda quién digitó la factura (`facturas.user_id`),
-no a quién se le acredita la venta. Lo único parecido a un vendedor en el esquema
-es `emisor_config.codigo_vendedor`, que es un campo único de la empresa para el
-XML de la DGII, no de cada venta.
+usuario* — con un endpoint: el detalle y varias agrupaciones del mismo dato.
+
+**Vendedor y usuario no son lo mismo.** `usuario` es quien digitó el documento
+(`facturas.user_id`); en una venta del POS es el administrador que habilitó el equipo,
+no quien cobró. `vendedor` dice quién vendió de verdad: el empleado del POS
+(`facturas.pos_empleado_id`) o, en la app, quien digitó la factura (ver
+[Quién vendió y dónde](#quién-vendió-y-dónde)). Un vendedor *elegido* en cada factura no
+existe: `emisor_config.codigo_vendedor` es un campo único de la empresa para el XML de la
+DGII, no de cada venta.
 
 ## Endpoint
 
 ```
-GET /api/reportes/ventas?desde=AAAA-MM-DD&hasta=AAAA-MM-DD&agrupar=<a>&format=<f>
+GET /api/reportes/ventas?desde=AAAA-MM-DD&hasta=AAAA-MM-DD&agrupar=<a>&format=<f>&cliente=&vendedor=&forma_pago=&tipo=&caja=
 ```
 
 | Parámetro | Valores | Por defecto |
 |---|---|---|
 | `desde` / `hasta` | `AAAA-MM-DD`, ambos extremos incluidos | mes en curso |
-| `agrupar` | `documento` (detalle) · `cliente` · `forma_pago` · `usuario` | `documento` |
+| `agrupar` | `documento` (detalle) · `cliente` · `forma_pago` · `usuario` · `vendedor` · `caja` · `tipo` · `dia` · `mes` · `hora` | `documento` |
 | `format` | `json` · `pdf` · `xlsx` | `json` |
+| `cliente` | `clients.id`, o `sin` (documentos sin cliente: consumidor final) | todos |
+| `vendedor` | la `clave` de la vista `vendedor`: `pos:<id>`, `usr:<id>` o `sin` | todos |
+| `forma_pago` | `1` a `5` (`tipo_pago`) | todas |
+| `tipo` | `E31` `E32` `E33` `E34` `E44` `E45` `E46` o `Simple`, sin distinguir mayúsculas | todos |
+| `caja` | `pos_cajas.id`, o `sin` (venta fuera del POS) | todas |
 
 Va bajo `reportes`, que ya está en `config/permissions.php` — sin ruta nueva no
 hay mapeo RBAC que olvidar (ver [roles-permisos.md](roles-permisos.md)).
 
 Topes: rango máximo de 5 años, y fechas validadas con `checkdate` (un
 `2026-02-31` se rechaza, no se corrige en silencio).
+
+Respuesta (`format=json`). Conserva su forma y solo crece:
+
+```json
+{ "status": true, "data": {
+    "desde": "2026-12-01", "hasta": "2026-12-07", "agrupar": "vendedor",
+    "filtros": { "caja": { "valor": "2", "etiqueta": "Caja 2" } },
+    "totales": { "cantidad": 0, "base": 0, "itbis": 0, "total": 0, "devoluciones": 0, "descuentos": 0 },
+    "advertencias": [],
+    "filas": []
+} }
+```
+
+`filtros` es un objeto con **solo** los filtros activos y su etiqueta legible; sin filtros
+sale `{}` (no `[]`).
+
+## Vistas (`agrupar`)
+
+`documento` es el detalle: una fila por documento. Cada fila gana `vendedor` y `caja` (los
+nombres) y no pierde ni cambia ningún campo.
+
+Las demás son agrupaciones. Fila: `{clave, etiqueta, cantidad, base, itbis, total}`, donde
+`cantidad` cuenta **documentos** (en `cliente` también viene `cliente_rnc`).
+
+| Vista | `clave` | `etiqueta` | Orden |
+|---|---|---|---|
+| `cliente` | `clients.id` (`null` sin cliente: agrupa por nombre) | nombre del cliente | total ↓ |
+| `forma_pago` | `1` a `5` (`tipo_pago`) | Contado · Crédito · Gratuito · Permuta · Otros | total ↓ |
+| `usuario` | `users.id` (`null` sin usuario: agrupa por nombre) | nombre de quien digitó | total ↓ |
+| `vendedor` | `pos:<id>` · `usr:<id>` · `sin` | nombre de la persona · «Sin vendedor» | total ↓ |
+| `caja` | id de la caja · `sin` | nombre de la caja · «Sin caja (fuera del POS)» | total ↓ |
+| `tipo` | `E31`… · `Simple` | «E31 · Crédito fiscal», «E32 · Consumo», «E33 · Nota de débito», «E34 · Nota de crédito», «E44 · Regímenes especiales», «E45 · Gubernamental», «E46 · Exportaciones», «Factura simple» | total ↓ |
+| `dia` | `AAAA-MM-DD` | `DD/MM/AAAA` | fecha ↑ |
+| `mes` | `AAAA-MM` | «Dic 2026» | fecha ↑ |
+| `hora` | `00`…`23` · `sin` | «14:00–14:59» · «Sin hora registrada» | hora ↑, `sin` al final |
+
+- Las `clave` de las vistas nuevas son **texto** y la cubeta sin dato es `sin`, nunca
+  `null`. Las vistas de siempre (`cliente`, `forma_pago`, `usuario`) conservan las suyas.
+- `dia`, `mes` y `hora` se calculan en PHP con la fecha del documento (`facturas.date`), sin
+  funciones de fecha de MySQL. Los períodos sin ventas no aparecen (no se rellenan huecos).
+  `hora` junta todos los días del rango en 24 cubetas (el perfil del día) más la cubeta `sin`.
+- **Documentos sin hora.** Hay documentos que guardan solo la fecha, o sea `00:00:00`: las
+  facturas simples digitadas en la app y cualquier cliente de la API que mande `date` sin
+  hora (la emisión e-CF y el POS sellan la hora real). Van a la cubeta `sin`, no a `00`: si
+  no, un tenant que emite facturas simples vería un pico falso a medianoche. Una venta real
+  a las 00:00:00 en punto cae ahí también y se acepta. `dia` y `mes` no se ven afectados.
+- **Reloj.** Antes del 2026-11-04 `facturas.date` se guardó en hora del hosting (1 h menos
+  que en República Dominicana con el horario de verano de EE. UU., 2 h fuera de él; ver
+  `src/ZonaHoraria.php`). Si el rango de una vista `hora` empieza antes del 2026-11-05,
+  `advertencias` lo dice.
+
+## Filtros
+
+Cinco, todos opcionales, un solo valor cada uno, combinados con **Y** y válidos para
+cualquier vista y cualquier formato.
+
+- Se aplican **antes** de agrupar: el detalle, los grupos, los totales y las exportaciones
+  los reflejan. `sin` selecciona los documentos que no tienen ese dato.
+- Filtrar y agrupar por lo mismo es válido (`agrupar=cliente&cliente=12` da una fila).
+- Un filtro vacío (`caja=`) se ignora.
+- Un valor **mal formado** responde `400` con un texto en español; uno bien formado que no
+  existe (`caja=99`) no es error: el reporte sale vacío.
+
+| Filtro | Se rechaza con 400 si… | Mensaje |
+|---|---|---|
+| `cliente` | no es un entero positivo ni `sin` | El cliente del filtro no es válido. Elígelo de la lista. |
+| `vendedor` | no es `pos:<id>`, `usr:<id>` ni `sin` | El vendedor del filtro no es válido. Elígelo de la lista. |
+| `forma_pago` | no es `1` a `5` | La forma de pago del filtro no es válida. Elígela de la lista. |
+| `tipo` | no es `E31`/`E32`/`E33`/`E34`/`E44`/`E45`/`E46`/`Simple` (`E41` tampoco) | El tipo de comprobante del filtro no es válido. Elígelo de la lista. |
+| `caja` | no es un entero positivo ni `sin` | La caja del filtro no es válida. Elígela de la lista. |
+
+Un arreglo (`cliente[]=1`) tampoco es un valor válido. El valor se normaliza (`012` → `12`,
+`e31` → `E31`) y `data.filtros` devuelve la forma normalizada con su etiqueta: nombre del
+cliente, de la caja o del vendedor («Cliente #id», «Caja #id», «Empleado #id», «Usuario #id»
+si no se puede leer el nombre: rotular un filtro no puede tumbar el reporte).
+
+## Quién vendió y dónde
+
+De una venta se guarda esto:
+
+| Dato | Venta del **POS** | Venta de la **app** |
+|---|---|---|
+| `facturas.user_id` | el administrador que habilitó el equipo | quien la digitó |
+| `facturas.pos_empleado_id` | quien cobró | `NULL` |
+| `facturas.turno_id` → `pos_turnos.caja_id` → `pos_cajas.nombre` | la caja del turno | `NULL` |
+
+**Vendedor**, por documento:
+
+1. Con `pos_empleado_id`: ese empleado. Si está ligado a un usuario
+   (`pos_empleados.user_id`, migración 040) es **la misma persona que ese usuario**: clave
+   `usr:<user_id>` y el nombre del usuario (el del master; si no aparece, el del empleado).
+   Si no está ligado: clave `pos:<empleado>` y `pos_empleados.nombre` («Empleado #id» si la
+   fila no existe).
+2. Sin empleado y con `user_id`: clave `usr:<user_id>` y el nombre del usuario («Usuario #id»
+   si no aparece).
+3. Ninguno de los dos: clave `sin`, «Sin vendedor».
+
+El `user_id` de una venta del POS **no cuenta** para el vendedor: es el administrador, no
+quien vendió. Por eso `usuario` queda tal cual y `vendedor` es la vista que dice la verdad.
+
+**Caja:** la del turno. Sin turno (toda venta de la app y las notas de crédito, que hoy se
+emiten desde la app) cae en `sin`, «Sin caja (fuera del POS)».
+
+El filtro y la agrupación usan **la misma regla**: la `clave` que devuelve una fila agrupada
+es el valor del filtro. Con ese valor el filtro `vendedor` deja:
+
+- `pos:<id>`: `pos_empleado_id = id` y el empleado sin usuario ligado.
+- `usr:<id>`: sin empleado y `user_id = id`, **o** empleado ligado a ese usuario.
+- `sin`: sin empleado y sin `user_id`.
 
 ## Qué cuenta como venta
 
@@ -62,7 +182,7 @@ reporte como cualquier rechazada.
 También se aplica el filtro de ambiente (`AmbienteResolver::active()`), igual que
 listados y stats: la data de certificación no puede contaminar los montos.
 
-## Montos
+## Montos y totales
 
 `facturas.total` manda — es el MontoTotal firmado. Las líneas
 (`factura_items`) solo reparten ese total entre base e ITBIS, con un único
@@ -72,12 +192,36 @@ Una factura sin líneas guardadas no tiene desglose posible: todo el total va a
 base, ITBIS queda en 0, y el reporte lo dice en `advertencias` en vez de fingir
 un desglose que no tiene.
 
+`totales` = `{cantidad, base, itbis, total, devoluciones, descuentos}`:
+
+- `cantidad`: documentos, notas incluidas. `base`, `itbis` y `total` son **netos**: ventas
+  más notas de débito menos notas de crédito.
+- `devoluciones`: suma de los totales de las notas de crédito (E34), **en positivo**.
+  Informativo: ya está restado dentro de `total`.
+- `descuentos`: suma de `descuento_monto` de las líneas de los documentos que no son E34,
+  **tal como lo muestra cada documento**. Informativo: ya está descontado de `base` y de
+  `total`. Un documento sin líneas aporta 0, y una nota de crédito no «descuenta»: lo suyo
+  ya va en `devoluciones`.
+- Los dos nuevos respetan los filtros, como todo lo demás.
+
+**`descuentos` mezcla bases de precios.** `descuento_monto` está en la base de precios del
+documento: en las ventas del POS y en las facturas con precios con ITBIS incluido
+(`EcfItemMapper::map(…, $preciosConItbis)`) **trae el ITBIS adentro**, mientras que
+`subtotal` va siempre neto; en una factura con precios sin ITBIS no lo trae, y las facturas
+simples no tienen ITBIS. Con qué modo se emitió un documento no es una columna (solo está en
+el XML firmado), así que no se convierte a base: se suma tal cual y el pie de las
+exportaciones lo dice.
+
+**Advertencias** (`advertencias`): la de los documentos sin líneas guardadas y, en la vista
+`hora` con un rango anterior al 2026-11-05, la del reloj.
+
 ## Agrupación
 
 Se agrupa en PHP, no con un `GROUP BY` paralelo. El signo de las notas de crédito
 y el arreglo de las facturas sin líneas ya se aplicaron al leer, así que agrupar
-sobre esas filas garantiza que **el detalle y los agrupados siempre cuadran**. Un
-`GROUP BY` en SQL tendría que repetir esas reglas y podría divergir.
+sobre esas filas garantiza que **el detalle y los agrupados siempre cuadran**: la suma
+de `base`, `itbis` y `total` de las filas de cualquier vista es la de `totales` (se prueba
+en cada vista). Un `GROUP BY` en SQL tendría que repetir esas reglas y podría divergir.
 
 Los clientes sin `client_id` (consumidor final) agrupan por nombre; si no, todos
 caerían en el mismo saco.
@@ -89,11 +233,40 @@ con `facturas`: se traen aparte y se mapean en PHP (cacheado por instancia). Si 
 master no responde, el reporte sale igual con `Usuario #<id>` — un reporte de
 ventas no puede caerse porque falten los nombres.
 
+## Rendimiento
+
+El servidor es compartido y las vistas nuevas invitan a rangos largos (por mes, por día del
+año). Tres cosas lo cuidan:
+
+1. **El agregado de líneas va acotado al rango.** La tabla derivada de `factura_items` se
+   une con `facturas` y solo suma las líneas de las facturas del rango pedido (el rango
+   viaja dos veces entre los parámetros). Antes sumaba toda la tabla aunque se pidiera un
+   día. Mismos documentos y mismos montos: se validó contra la demo (003), en solo lectura,
+   comparando la consulta anterior con la nueva sobre un día, un mes y un año, sin filtros
+   y con `caja`.
+2. **Índice `facturas(date)`** (`idx_facturas_date`, migración de tenant **043**). El `EXPLAIN`
+   de la consulta nueva lo usa en `facturas` y en el agregado de líneas. **No es una puerta
+   de despliegue**: sin el índice el reporte funciona, solo más lento, y puede correrse
+   antes o después de subir el código. A diferencia de la 027, la 028 y la 030.
+3. **Memoria.** Las vistas distintas de `documento` suman cada fila en su grupo al leerla y
+   no guardan la lista de documentos. `documento` conserva su lista, como siempre.
+
+El detalle **no se pagina** (ya era así): sale entero, con el tope de 5 años. El detalle de
+un año de un POS concurrido puede ser enorme; las vistas agrupadas no lo empeoran.
+
 ## Frontend
 
-`src/features/reports/VentasView.tsx`, colgado de **Reportes › Ventas**. Rango de
-fechas + pestañas para las cuatro vistas + tarjetas de totales + botones de
-descarga (PDF y Excel).
+`src/features/reports/VentasView.tsx` (repo `fiscalo`), colgado de **Reportes › Ventas**.
+Rango de fechas + pestañas para las cuatro vistas de siempre + tarjetas de totales +
+botones de descarga (PDF y Excel).
+
+**La pantalla no se ha tocado.** La respuesta del API solo crece (`filtros`,
+`totales.devoluciones`, `totales.descuentos`, y `vendedor` y `caja` en el detalle), así que la
+pantalla actual sigue funcionando; pero las vistas y los filtros nuevos todavía no tienen
+pestaña ni selector. Las descargas sí traen todo lo nuevo (se piden con `agrupar` y los filtros
+en la URL). Antes de desplegar hay que abrir la pantalla de ventas contra el API nuevo y
+comprobar que se ve igual: ese contrato es aditivo para no romperla, pero no se ha probado
+contra ella.
 
 El rango no puede quedar invertido: mover un extremo más allá del otro lo
 arrastra, así que no hay estado de error que mostrar ni petición que el API vaya a
@@ -101,9 +274,30 @@ rechazar con un 400.
 
 ## Descargas
 
-Dos formatos, y las dos salidas comparten la misma definición de columnas en el
-controller para que el papel y la hoja de cálculo digan lo mismo, en el mismo
-orden.
+Dos formatos, y las dos salidas comparten la misma definición
+(`src/Utils/ReporteVentasSalida.php`: columnas de cada vista, rótulos, encabezado de filtros,
+líneas informativas, notas al pie, porcentaje y cuerpo del JSON) para que la pantalla, el
+papel y la hoja de cálculo digan lo mismo, en el mismo orden. Esa clase no toca la base de
+datos: recibe lo que devuelve el modelo. El archivo se llama
+`ventas_<agrupar>_<desde>_a_<hasta>.<pdf|xlsx>`.
+
+Lo que traen las vistas nuevas:
+
+- **El detalle exportado muestra *Vendedor* donde mostraba *Usuario*.** En una venta del POS
+  el usuario era el administrador que habilitó el equipo, no quien vendió. Solo cambia la
+  columna impresa: el JSON del detalle sigue trayendo `usuario` (y gana `vendedor` y `caja`).
+- **Vistas nuevas por documento** (`vendedor`, `caja`, `tipo`, `dia`, `mes`, `hora`): el mismo
+  diseño vertical de las agrupadas (etiqueta, Docs., Base, ITBIS, Total, % total) con el
+  rótulo de la vista («Ventas por vendedor», «Ventas por tipo de comprobante», «Ventas por
+  día»…).
+- **Un reporte filtrado dice que lo está.** El encabezado lleva una línea como «Filtros:
+  Vendedor Ana Pérez · Caja Caja 2» (en el orden cliente, vendedor, forma de pago, tipo,
+  caja): un papel filtrado que parece el negocio entero es un error de lectura.
+- **Dos líneas informativas bajo TOTAL**, en el PDF y en el Excel y en todas las vistas:
+  «Devoluciones (ya restadas del total)» y «Descuentos (ya descontados)».
+- **Nota al pie** de toda vista: qué entra y qué no, y que los descuentos se suman como los
+  muestra cada documento (con el ITBIS adentro en el POS y en los precios con ITBIS incluido).
+  La vista `hora` añade la regla del reloj y de la cubeta «Sin hora registrada».
 
 **PDF** (`src/Utils/Pdf/ReporteVentasPdf.php`) — para imprimir o archivar. Lleva
 el membrete del emisor (logo, razón social, RNC) porque es un documento que sale
@@ -133,9 +327,42 @@ Detalles de OOXML que Excel exige y que ya están resueltos ahí, no tocar:
   deja el archivo ilegible para Excel. Se limpian al escapar.
 - El nombre de hoja se limita a 31 caracteres y se le quitan `\ / ? * [ ] :`.
 
+## Despliegue
+
+El código nuevo lee `pos_turnos`, `pos_cajas`, `pos_empleados` y las columnas POS de
+`facturas` (migración **030**, que ya es puerta del write-ahead según `CLAUDE.md`) y
+`pos_empleados.user_id` (migración **040**). **Las dos tienen que decir `APLICADA` en todas
+las bases de tenant**, usen el POS o no, antes de subir el código: se comprueba con
+`tools/verificar_migraciones_tenant.sql`. La 043 (el índice) no es puerta y puede correrse
+cuando se quiera: ver [db/migrations/README.md](../../db/migrations/README.md).
+
+Archivos de la entrega 1 (se suben enteros): `src/Models/ReporteVentasModel.php`,
+`src/Controllers/reporteVentasController.php`, `src/Utils/ReporteVentasSalida.php` y
+`src/Utils/Pdf/ReporteVentasPdf.php`.
+
+## Pruebas
+
+Sin MySQL local: SQLite en memoria y conexiones que solo graban el SQL.
+
+- `tools/test_reporte_ventas_modelo.php`: vistas, identidad del vendedor y de la caja,
+  cubetas de tiempo, los cinco filtros, totales, la regla de que toda vista suma lo mismo que
+  el detalle y la forma del SQL (agregado acotado, orden de los parámetros).
+- `tools/test_reporte_ventas_salida.php`: columnas, rótulos, notas, cuerpo del JSON y los
+  PDF y xlsx generados (se leen de vuelta: texto, posiciones, hoja de cálculo).
+- `tools/test_write_ahead_puro.php` (sección 10) fija el fragmento del `WHERE` y la lista de
+  parámetros de la consulta de documentos.
+
+Los tres corren en CI (`.github/workflows/express-api.yml`).
+
 ## Pendiente
 
-Si el cliente quiere de verdad *ventas por vendedor* separado de *por usuario*,
-hace falta decidir el modelo (catálogo propio de vendedores, o vendedor elegido
-entre los usuarios) y agregar `facturas.vendedor_id` + el selector en el
-formulario. El histórico no se puede rellenar: nunca se registró.
+- **Entrega 2:** las vistas `producto` y `categoria` (ventas por línea de factura, con las filas
+  `libre`, `nc_sin_producto`, `sin_lineas` y `ajustes` para que sigan cuadrando con el detalle).
+  Ver la spec, §4.4.
+- **La pantalla de `fiscalo`:** pestañas para las vistas nuevas y selectores para los filtros.
+- Un vendedor *elegido* en cada factura (distinto de quien digitó o cobró) exige decidir el
+  modelo (catálogo propio de vendedores, o elegido entre los usuarios) y agregar
+  `facturas.vendedor_id` + el selector en el formulario. El histórico no se puede rellenar:
+  nunca se registró.
+- Ventas por **medio de pago** (efectivo, tarjeta, transferencia): para el POS se puede sacar
+  de `pos_caja_movimientos`; para la app no se guarda.

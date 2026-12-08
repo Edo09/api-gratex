@@ -50,3 +50,8 @@ jobs:
           for f in tools/test_product_list_filters.php tools/test_product_list_model.php tools/test_product_lote.php tools/test_product_lote_model.php; do
             php "$f" || exit 1
           done
+      - name: "Reporte de ventas: modelo sobre SQLite (vistas, filtros, totales) y exportaciones PDF y Excel"
+        run: |
+          for f in tools/test_reporte_ventas_modelo.php tools/test_reporte_ventas_salida.php; do
+            php "$f" || exit 1
+          done
