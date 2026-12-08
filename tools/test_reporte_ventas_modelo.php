@@ -134,4 +134,11 @@ wa_chk('usuario: grupos', $filasUsuario === [
 ], $filasUsuario);
 wa_chk('usuario: las filas suman los totales', rv_invariante($g), [$g['filas'], $g['totales']]);
 
+// ---------------------------------------------------------------------------
+echo "\n== Una sola pasada sobre los documentos ==\n";
+
+// fetchDocumentos es privado: se llama por reflexion, como lo hace tools/test_write_ahead_puro.php (seccion 10).
+$generador = (new ReflectionMethod(ReporteVentasModel::class, 'fetchDocumentos'))->invoke(rv_modelo(), RV_DESDE, RV_HASTA);
+wa_chk('fetchDocumentos es un Generator', $generador instanceof Generator, is_object($generador) ? get_class($generador) : gettype($generador));
+
 wa_fin();

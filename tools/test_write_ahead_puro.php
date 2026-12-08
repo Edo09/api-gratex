@@ -923,8 +923,8 @@ wa_chk('secuencias: total_emitidos sigue contando filas, en vuelo incluidas',
     str_contains($q, "SELECT CONCAT('E', tipo_ecf) as type, COUNT(*) as total_emitidos FROM facturas "
         . "WHERE tipo_ecf IS NOT NULL AND ambiente_dgii = 'ecf' GROUP BY tipo_ecf") && !str_contains($q, 'PENDIENTE_ENVIO'), $q);
 
-// ReporteVentasModel::fetchDocumentos: la exclusion va en el SQL, con los
-// mismos parametros ? de antes.
+// ReporteVentasModel::fetchDocumentos: la exclusion va en el SQL, y el rango viaja
+// dos veces entre los parametros ?: el agregado de lineas tambien va acotado.
 final class WaS10SentenciaReporte
 {
     public function __construct(private WaS10Reporte $c, private string $sql)
@@ -941,6 +941,12 @@ final class WaS10SentenciaReporte
     public function fetchAll(int $modo = PDO::FETCH_DEFAULT): array
     {
         return [];
+    }
+
+    // fetchDocumentos lee fila por fila: sin filas, termina.
+    public function fetch(int $modo = PDO::FETCH_DEFAULT): mixed
+    {
+        return false;
     }
 }
 
@@ -960,13 +966,15 @@ $s10Rep = $s10RefRep->newInstanceWithoutConstructor();
 $s10ConRep = new WaS10Reporte();
 $s10RefRep->getProperty('conexion')->setValue($s10Rep, $s10ConRep);
 $s10RefRep->getProperty('usuarios')->setValue($s10Rep, []);   // sin la consulta de usuarios
-(new ReflectionMethod(ReporteVentasModel::class, 'fetchDocumentos'))->invoke($s10Rep, '2026-10-01', '2026-10-31');
+// fetchDocumentos es un generador: no corre hasta que se recorre.
+iterator_to_array((new ReflectionMethod(ReporteVentasModel::class, 'fetchDocumentos'))->invoke($s10Rep, '2026-10-01', '2026-10-31'));
 $q = preg_replace('/\s+/', ' ', $s10ConRep->sql);
 wa_chk('reporte de ventas: excluye las filas de la app en vuelo; las del POS (pos_idempotency_key) cuentan',
     str_contains($q, "AND f.estado_dgii NOT LIKE '%RECHAZADO%' AND (f.estado_dgii NOT IN ({$enVuelo}) OR f.pos_idempotency_key IS NOT NULL)"), $q);
 wa_chk('reporte de ventas: un ? por parametro', substr_count($q, '?') === count($s10ConRep->params), [$q, $s10ConRep->params]);
-wa_chk('reporte de ventas: los mismos parametros de antes', $s10ConRep->params === [
-    '2026-10-01 00:00:00', '2026-11-01 00:00:00', '31', '32', '44', '45', '46', '33', '34', 'ecf',
+wa_chk('reporte de ventas: los parametros (el rango dos veces: el agregado de lineas va acotado)', $s10ConRep->params === [
+    '2026-10-01 00:00:00', '2026-11-01 00:00:00', '2026-10-01 00:00:00', '2026-11-01 00:00:00',
+    '31', '32', '44', '45', '46', '33', '34', 'ecf',
 ], $s10ConRep->params);
 
 // ---------------------------------------------------------------------------

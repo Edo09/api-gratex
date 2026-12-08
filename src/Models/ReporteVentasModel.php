@@ -70,41 +70,68 @@ class ReporteVentasModel
      */
     public function reporte(string $desde, string $hasta, string $agrupar): array
     {
-        $documentos = $this->fetchDocumentos($desde, $hasta);
-        $advertencias = [];
+        // Una sola pasada: solo 'documento' guarda la lista de documentos. Cada otra vista suma el
+        // documento en su grupo al leerlo, así que la memoria no crece con el número de documentos.
+        // La vista se resuelve antes de leer nada: una que no existe falla aunque no haya ventas.
+        [$campoClave, $campoEtiqueta] = $agrupar === 'documento' ? [null, null] : $this->camposDeVista($agrupar);
 
+        $detalle = [];
+        $grupos = [];
+        $totales = ['cantidad' => 0, 'base' => 0.0, 'itbis' => 0.0, 'total' => 0.0];
         $sinLineas = 0;
-        foreach ($documentos as $d) {
+
+        foreach ($this->fetchDocumentos($desde, $hasta) as $d) {
+            $totales['cantidad']++;
+            $totales['base']  += $d['base'];
+            $totales['itbis'] += $d['itbis'];
+            $totales['total'] += $d['total'];
             if ($d['sin_lineas']) {
                 $sinLineas++;
             }
+
+            if ($campoClave === null) {
+                $detalle[] = $d;
+            } else {
+                $this->sumarAlGrupo($grupos, $d, $agrupar, $campoClave, $campoEtiqueta);
+            }
         }
+        foreach (['base', 'itbis', 'total'] as $k) {
+            $totales[$k] = round($totales[$k], 2);
+        }
+
+        $advertencias = [];
         if ($sinLineas > 0) {
             $advertencias[] = "{$sinLineas} documento(s) sin líneas guardadas: su base se tomó del total "
                 . 'y no tienen desglose de ITBIS.';
         }
 
-        $filas = $agrupar === 'documento' ? $documentos : $this->agrupar($documentos, $agrupar);
-
         return [
-            'filas'        => $filas,
-            'totales'      => $this->totales($documentos),
+            'filas'        => $campoClave === null ? $detalle : $this->cerrarGrupos($grupos),
+            'totales'      => $totales,
             'advertencias' => $advertencias,
         ];
     }
 
     /**
-     * Documentos del rango, ya normalizados con su signo.
+     * Documentos del rango, ya normalizados con su signo, de uno en uno.
      *
      * El desglose base/ITBIS sale de factura_items en un solo LEFT JOIN agregado
-     * (nada de una consulta por factura). El total manda `facturas.total`, que es
+     * (nada de una consulta por factura) y ese agregado solo suma las lineas de las
+     * facturas del rango, no toda la tabla. El total manda `facturas.total`, que es
      * el MontoTotal firmado; las lineas solo reparten ese total entre base e ITBIS.
+     *
+     * Es un generador: quien lo recorre procesa cada documento al leerlo. Los nombres
+     * de usuario se piden antes de abrir la consulta principal: en un solo tenant salen
+     * de la misma conexion y no deben compartirla con una consulta en curso.
+     *
+     * @return Generator<int, array>
      */
-    private function fetchDocumentos(string $desde, string $hasta): array
+    private function fetchDocumentos(string $desde, string $hasta): Generator
     {
         $tipos = array_merge(self::TIPOS_VENTA, self::TIPOS_NOTA);
         $marcas = implode(',', array_fill(0, count($tipos), '?'));
         $ambiente = AmbienteResolver::active();
+        $usuarios = $this->nombresUsuarios();
 
         $sql = "SELECT f.id, f.no_factura, f.date, f.tipo_ecf, f.e_ncf, f.NCF,
                        f.client_id, f.client_name, f.total, f.tipo_pago, f.user_id,
@@ -116,18 +143,24 @@ class ReporteVentasModel
                 FROM facturas f
                 LEFT JOIN clients c ON c.id = f.client_id
                 LEFT JOIN (
-                    SELECT factura_id,
-                           SUM(subtotal)     AS base,
-                           SUM(itbis_amount) AS itbis
-                    FROM factura_items
-                    GROUP BY factura_id
+                    SELECT fi.factura_id,
+                           SUM(fi.subtotal)     AS base,
+                           SUM(fi.itbis_amount) AS itbis
+                    FROM factura_items fi
+                    INNER JOIN facturas ff ON ff.id = fi.factura_id
+                    WHERE ff.date >= ? AND ff.date < ?
+                    GROUP BY fi.factura_id
                 ) it ON it.factura_id = f.id
                 WHERE f.date >= ? AND f.date < ?
                   AND (f.tipo_ecf IS NULL OR f.tipo_ecf IN ({$marcas}))
                   AND f.estado_dgii NOT LIKE '%RECHAZADO%'
                   AND (f.estado_dgii NOT IN (" . EstadosEcf::sql(EstadosEcf::EN_VUELO) . ") OR f.pos_idempotency_key IS NOT NULL)";
 
-        $params = [$desde . ' 00:00:00', $this->diaSiguiente($hasta)];
+        // El rango viaja dos veces: primero el del agregado de lineas (sus ? van antes en el
+        // SQL) y luego el de los documentos.
+        $inicio = $desde . ' 00:00:00';
+        $fin = $this->diaSiguiente($hasta);
+        $params = [$inicio, $fin, $inicio, $fin];
         foreach ($tipos as $t) {
             $params[] = $t;
         }
@@ -144,9 +177,7 @@ class ReporteVentasModel
         $stmt = $this->conexion->prepare($sql);
         $stmt->execute($params);
 
-        $usuarios = $this->nombresUsuarios();
-        $docs = [];
-        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $f) {
+        while (($f = $stmt->fetch(PDO::FETCH_ASSOC)) !== false) {
             $tipo = $f['tipo_ecf'] !== null ? (string) $f['tipo_ecf'] : null;
             $signo = $tipo === self::TIPO_RESTA ? -1 : 1;
 
@@ -161,7 +192,7 @@ class ReporteVentasModel
             }
 
             $uid = $f['user_id'] !== null ? (int) $f['user_id'] : null;
-            $docs[] = [
+            yield [
                 'id'            => (int) $f['id'],
                 'fecha'         => (string) $f['date'],
                 'documento'     => (string) ($f['e_ncf'] ?: $f['NCF'] ?: $f['no_factura']),
@@ -181,49 +212,53 @@ class ReporteVentasModel
                 'total'         => round($signo * $total, 2),
             ];
         }
-        return $docs;
+    }
+
+    /** Campos del documento que dan la clave y la etiqueta de las vistas cliente, forma_pago y usuario. */
+    private function camposDeVista(string $por): array
+    {
+        return match ($por) {
+            'cliente'    => ['client_id', 'cliente'],
+            'forma_pago' => ['tipo_pago', 'forma_pago'],
+            'usuario'    => ['user_id', 'usuario'],
+        };
     }
 
     /**
-     * Agrupa los documentos por cliente, forma de pago o usuario.
+     * Suma un documento en su grupo (cliente, forma de pago o usuario).
      *
      * Se agrupa en PHP y no en SQL a propósito: el signo de las notas de crédito
      * y el arreglo de las facturas sin líneas ya se aplicaron arriba, así que
      * agrupar aquí garantiza que el detalle y los agrupados cuadren siempre. Un
      * GROUP BY paralelo en SQL tendría que repetir esas reglas y podría divergir.
      */
-    private function agrupar(array $documentos, string $por): array
+    private function sumarAlGrupo(array &$grupos, array $d, string $por, string $campoClave, string $campoEtiqueta): void
     {
-        [$campoClave, $campoEtiqueta] = match ($por) {
-            'cliente'    => ['client_id', 'cliente'],
-            'forma_pago' => ['tipo_pago', 'forma_pago'],
-            'usuario'    => ['user_id', 'usuario'],
-        };
-
-        $grupos = [];
-        foreach ($documentos as $d) {
-            // Un cliente sin id (consumidor final) agrupa por nombre: si no, todos
-            // los consumidores finales caerían en el mismo saco.
-            $clave = $d[$campoClave] ?? ('sn:' . $d[$campoEtiqueta]);
-            if (!isset($grupos[$clave])) {
-                $grupos[$clave] = [
-                    'clave'     => $d[$campoClave],
-                    'etiqueta'  => $d[$campoEtiqueta],
-                    'cantidad'  => 0,
-                    'base'      => 0.0,
-                    'itbis'     => 0.0,
-                    'total'     => 0.0,
-                ];
-                if ($por === 'cliente') {
-                    $grupos[$clave]['cliente_rnc'] = $d['cliente_rnc'];
-                }
+        // Un cliente sin id (consumidor final) agrupa por nombre: si no, todos
+        // los consumidores finales caerían en el mismo saco.
+        $clave = $d[$campoClave] ?? ('sn:' . $d[$campoEtiqueta]);
+        if (!isset($grupos[$clave])) {
+            $grupos[$clave] = [
+                'clave'     => $d[$campoClave],
+                'etiqueta'  => $d[$campoEtiqueta],
+                'cantidad'  => 0,
+                'base'      => 0.0,
+                'itbis'     => 0.0,
+                'total'     => 0.0,
+            ];
+            if ($por === 'cliente') {
+                $grupos[$clave]['cliente_rnc'] = $d['cliente_rnc'];
             }
-            $grupos[$clave]['cantidad']++;
-            $grupos[$clave]['base']  += $d['base'];
-            $grupos[$clave]['itbis'] += $d['itbis'];
-            $grupos[$clave]['total'] += $d['total'];
         }
+        $grupos[$clave]['cantidad']++;
+        $grupos[$clave]['base']  += $d['base'];
+        $grupos[$clave]['itbis'] += $d['itbis'];
+        $grupos[$clave]['total'] += $d['total'];
+    }
 
+    /** Redondea los grupos ya sumados y los ordena de mayor a menor venta. */
+    private function cerrarGrupos(array $grupos): array
+    {
         foreach ($grupos as &$g) {
             $g['base']  = round($g['base'], 2);
             $g['itbis'] = round($g['itbis'], 2);
@@ -234,20 +269,6 @@ class ReporteVentasModel
         // De mayor a menor venta: lo primero que se mira en un reporte asi.
         usort($grupos, static fn($a, $b) => $b['total'] <=> $a['total']);
         return array_values($grupos);
-    }
-
-    private function totales(array $documentos): array
-    {
-        $t = ['cantidad' => count($documentos), 'base' => 0.0, 'itbis' => 0.0, 'total' => 0.0];
-        foreach ($documentos as $d) {
-            $t['base']  += $d['base'];
-            $t['itbis'] += $d['itbis'];
-            $t['total'] += $d['total'];
-        }
-        foreach (['base', 'itbis', 'total'] as $k) {
-            $t[$k] = round($t[$k], 2);
-        }
-        return $t;
     }
 
     private function nombreCliente(array $f): string
