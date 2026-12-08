@@ -49,7 +49,23 @@ class ReporteVentasModel
     ];
 
     /** Agrupaciones disponibles. 'documento' = detalle sin agrupar. */
-    public const AGRUPACIONES = ['documento', 'cliente', 'forma_pago', 'usuario'];
+    public const AGRUPACIONES = ['documento', 'cliente', 'forma_pago', 'usuario', 'vendedor', 'caja', 'tipo'];
+
+    /** Nombre de cada tipo de comprobante en la vista `tipo` ('Simple' es la factura sin e-CF). */
+    public const TIPOS_ETIQUETA = [
+        'E31'    => 'E31 · Crédito fiscal',
+        'E32'    => 'E32 · Consumo',
+        'E33'    => 'E33 · Nota de débito',
+        'E34'    => 'E34 · Nota de crédito',
+        'E44'    => 'E44 · Regímenes especiales',
+        'E45'    => 'E45 · Gubernamental',
+        'E46'    => 'E46 · Exportaciones',
+        'Simple' => 'Factura simple',
+    ];
+
+    /** Nombre de la cubeta `sin` de las vistas vendedor y caja. */
+    private const SIN_VENDEDOR = 'Sin vendedor';
+    private const SIN_CAJA = 'Sin caja (fuera del POS)';
 
     private $conexion;
     /** Cache por instancia: el mapa de usuarios vive en otra DB, no se pide dos veces. */
@@ -72,15 +88,18 @@ class ReporteVentasModel
     {
         // Una sola pasada: solo 'documento' guarda la lista de documentos. Cada otra vista suma el
         // documento en su grupo al leerlo, así que la memoria no crece con el número de documentos.
-        // La vista se resuelve antes de leer nada: una que no existe falla aunque no haya ventas.
-        [$campoClave, $campoEtiqueta] = $agrupar === 'documento' ? [null, null] : $this->camposDeVista($agrupar);
+        // La vista se valida antes de leer nada: una que no existe falla aunque no haya ventas.
+        if ($agrupar !== 'documento' && !in_array($agrupar, self::AGRUPACIONES, true)) {
+            throw new InvalidArgumentException("La agrupación '{$agrupar}' no existe.");
+        }
 
         $detalle = [];
         $grupos = [];
         $totales = ['cantidad' => 0, 'base' => 0.0, 'itbis' => 0.0, 'total' => 0.0];
         $sinLineas = 0;
 
-        foreach ($this->fetchDocumentos($desde, $hasta) as $d) {
+        foreach ($this->fetchDocumentos($desde, $hasta) as $w) {
+            $d = $w['fila'];
             $totales['cantidad']++;
             $totales['base']  += $d['base'];
             $totales['itbis'] += $d['itbis'];
@@ -89,10 +108,10 @@ class ReporteVentasModel
                 $sinLineas++;
             }
 
-            if ($campoClave === null) {
+            if ($agrupar === 'documento') {
                 $detalle[] = $d;
             } else {
-                $this->sumarAlGrupo($grupos, $d, $agrupar, $campoClave, $campoEtiqueta);
+                $this->sumarAlGrupo($grupos, $w, $agrupar);
             }
         }
         foreach (['base', 'itbis', 'total'] as $k) {
@@ -106,7 +125,7 @@ class ReporteVentasModel
         }
 
         return [
-            'filas'        => $campoClave === null ? $detalle : $this->cerrarGrupos($grupos),
+            'filas'        => $agrupar === 'documento' ? $detalle : $this->cerrarGrupos($grupos),
             'totales'      => $totales,
             'advertencias' => $advertencias,
         ];
@@ -124,7 +143,10 @@ class ReporteVentasModel
      * de usuario se piden antes de abrir la consulta principal: en un solo tenant salen
      * de la misma conexion y no deben compartirla con una consulta en curso.
      *
-     * @return Generator<int, array>
+     * Cada elemento trae `fila` (la fila del detalle, con vendedor y caja) y las claves de
+     * vendedor y caja con las que las vistas agrupan.
+     *
+     * @return Generator<int, array{fila: array, vendedor_clave: string, caja_clave: string}>
      */
     private function fetchDocumentos(string $desde, string $hasta): Generator
     {
@@ -135,13 +157,18 @@ class ReporteVentasModel
 
         $sql = "SELECT f.id, f.no_factura, f.date, f.tipo_ecf, f.e_ncf, f.NCF,
                        f.client_id, f.client_name, f.total, f.tipo_pago, f.user_id,
-                       f.estado_dgii, f.ambiente_dgii,
+                       f.pos_empleado_id, f.estado_dgii, f.ambiente_dgii,
+                       t.caja_id, pc.nombre AS caja_nombre,
+                       pe.nombre AS empleado_nombre, pe.user_id AS empleado_user_id,
                        c.company_name, c.rnc AS cliente_rnc,
                        COALESCE(it.base, 0)  AS base,
                        COALESCE(it.itbis, 0) AS itbis,
                        it.factura_id         AS tiene_lineas
                 FROM facturas f
                 LEFT JOIN clients c ON c.id = f.client_id
+                LEFT JOIN pos_turnos t ON t.id = f.turno_id
+                LEFT JOIN pos_cajas pc ON pc.id = t.caja_id
+                LEFT JOIN pos_empleados pe ON pe.id = f.pos_empleado_id
                 LEFT JOIN (
                     SELECT fi.factura_id,
                            SUM(fi.subtotal)     AS base,
@@ -192,7 +219,9 @@ class ReporteVentasModel
             }
 
             $uid = $f['user_id'] !== null ? (int) $f['user_id'] : null;
-            yield [
+            [$vendedorClave, $vendedor] = $this->vendedorDe($f, $uid, $usuarios);
+            [$cajaClave, $caja] = $this->cajaDe($f);
+            $fila = [
                 'id'            => (int) $f['id'],
                 'fecha'         => (string) $f['date'],
                 'documento'     => (string) ($f['e_ncf'] ?: $f['NCF'] ?: $f['no_factura']),
@@ -210,50 +239,97 @@ class ReporteVentasModel
                 'base'          => round($signo * $base, 2),
                 'itbis'         => round($signo * $itbis, 2),
                 'total'         => round($signo * $total, 2),
+                'vendedor'      => $vendedor,
+                'caja'          => $caja,
             ];
+            yield ['fila' => $fila, 'vendedor_clave' => $vendedorClave, 'caja_clave' => $cajaClave];
         }
     }
 
-    /** Campos del documento que dan la clave y la etiqueta de las vistas cliente, forma_pago y usuario. */
-    private function camposDeVista(string $por): array
+    /**
+     * Quién vendió, por documento: [clave, nombre] (spec 4.2).
+     *
+     * El `user_id` de una venta del POS es el administrador que habilitó el equipo, no quien
+     * cobró, así que cuando hay empleado manda el empleado. Un empleado ligado a un usuario es
+     * la misma persona que ese usuario: comparten clave y fila. $usuarios es id => nombre.
+     */
+    private function vendedorDe(array $f, ?int $uid, array $usuarios): array
     {
+        if ($f['pos_empleado_id'] !== null) {
+            $nombre = trim((string) ($f['empleado_nombre'] ?? ''));
+            if ($f['empleado_user_id'] !== null) {
+                $ligado = (int) $f['empleado_user_id'];
+                return ['usr:' . $ligado, $usuarios[$ligado] ?? ($nombre !== '' ? $nombre : 'Usuario #' . $ligado)];
+            }
+            $empleadoId = (int) $f['pos_empleado_id'];
+            return ['pos:' . $empleadoId, $nombre !== '' ? $nombre : 'Empleado #' . $empleadoId];
+        }
+        if ($uid !== null) {
+            return ['usr:' . $uid, $usuarios[$uid] ?? ('Usuario #' . $uid)];
+        }
+        return ['sin', self::SIN_VENDEDOR];
+    }
+
+    /** En qué caja se vendió: [clave, nombre]. Solo el POS tiene turno y, por el turno, caja. */
+    private function cajaDe(array $f): array
+    {
+        if ($f['caja_id'] === null) {
+            return ['sin', self::SIN_CAJA];
+        }
+        $cajaId = (int) $f['caja_id'];
+        $nombre = trim((string) ($f['caja_nombre'] ?? ''));
+        return [(string) $cajaId, $nombre !== '' ? $nombre : 'Caja #' . $cajaId];
+    }
+
+    /**
+     * Grupo de un documento en la vista $por: [llave interna, clave que se muestra, etiqueta].
+     *
+     * Las claves de las vistas nuevas son texto y "sin dato" es 'sin', nunca null. Las de las
+     * que ya existían se conservan (id numérico, o null) y un cliente o usuario sin id agrupa
+     * por nombre: si no, todos los consumidores finales caerían en el mismo saco.
+     */
+    private function grupoDe(string $por, array $w): array
+    {
+        $d = $w['fila'];
         return match ($por) {
-            'cliente'    => ['client_id', 'cliente'],
-            'forma_pago' => ['tipo_pago', 'forma_pago'],
-            'usuario'    => ['user_id', 'usuario'],
+            'cliente'    => [$d['client_id'] ?? ('sn:' . $d['cliente']), $d['client_id'], $d['cliente']],
+            'forma_pago' => [$d['tipo_pago'], $d['tipo_pago'], $d['forma_pago']],
+            'usuario'    => [$d['user_id'] ?? ('sn:' . $d['usuario']), $d['user_id'], $d['usuario']],
+            'vendedor'   => [$w['vendedor_clave'], $w['vendedor_clave'], $d['vendedor']],
+            'caja'       => [$w['caja_clave'], $w['caja_clave'], $d['caja']],
+            'tipo'       => [$d['tipo'], $d['tipo'], self::TIPOS_ETIQUETA[$d['tipo']] ?? $d['tipo']],
         };
     }
 
     /**
-     * Suma un documento en su grupo (cliente, forma de pago o usuario).
+     * Suma un documento en su grupo de la vista $por.
      *
      * Se agrupa en PHP y no en SQL a propósito: el signo de las notas de crédito
      * y el arreglo de las facturas sin líneas ya se aplicaron arriba, así que
      * agrupar aquí garantiza que el detalle y los agrupados cuadren siempre. Un
      * GROUP BY paralelo en SQL tendría que repetir esas reglas y podría divergir.
      */
-    private function sumarAlGrupo(array &$grupos, array $d, string $por, string $campoClave, string $campoEtiqueta): void
+    private function sumarAlGrupo(array &$grupos, array $w, string $por): void
     {
-        // Un cliente sin id (consumidor final) agrupa por nombre: si no, todos
-        // los consumidores finales caerían en el mismo saco.
-        $clave = $d[$campoClave] ?? ('sn:' . $d[$campoEtiqueta]);
-        if (!isset($grupos[$clave])) {
-            $grupos[$clave] = [
-                'clave'     => $d[$campoClave],
-                'etiqueta'  => $d[$campoEtiqueta],
+        $d = $w['fila'];
+        [$llave, $clave, $etiqueta] = $this->grupoDe($por, $w);
+        if (!isset($grupos[$llave])) {
+            $grupos[$llave] = [
+                'clave'     => $clave,
+                'etiqueta'  => $etiqueta,
                 'cantidad'  => 0,
                 'base'      => 0.0,
                 'itbis'     => 0.0,
                 'total'     => 0.0,
             ];
             if ($por === 'cliente') {
-                $grupos[$clave]['cliente_rnc'] = $d['cliente_rnc'];
+                $grupos[$llave]['cliente_rnc'] = $d['cliente_rnc'];
             }
         }
-        $grupos[$clave]['cantidad']++;
-        $grupos[$clave]['base']  += $d['base'];
-        $grupos[$clave]['itbis'] += $d['itbis'];
-        $grupos[$clave]['total'] += $d['total'];
+        $grupos[$llave]['cantidad']++;
+        $grupos[$llave]['base']  += $d['base'];
+        $grupos[$llave]['itbis'] += $d['itbis'];
+        $grupos[$llave]['total'] += $d['total'];
     }
 
     /** Redondea los grupos ya sumados y los ordena de mayor a menor venta. */

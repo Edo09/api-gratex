@@ -83,7 +83,8 @@ echo "== Caracterizacion de las cuatro vistas que ya existian ==\n";
 
 $r = rv_modelo()->reporte(RV_DESDE, RV_HASTA, 'documento');
 wa_chk('documento: ids en orden de fecha y sin los excluidos', rv_ids($r['filas']) === [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], rv_ids($r['filas']));
-wa_chk('documento: los 17 campos de siempre', array_keys($r['filas'][0]) === [
+// Los 17 campos de siempre van primero y en su orden; el reporte ampliado agrega vendedor y caja al final.
+wa_chk('documento: los 17 campos de siempre, en su orden', array_slice(array_keys($r['filas'][0]), 0, 17) === [
     'id', 'fecha', 'documento', 'tipo', 'estado', 'client_id', 'cliente', 'cliente_rnc', 'tipo_pago', 'forma_pago',
     'user_id', 'usuario', 'es_devolucion', 'sin_lineas', 'base', 'itbis', 'total',
 ], array_keys($r['filas'][0]));
@@ -140,5 +141,98 @@ echo "\n== Una sola pasada sobre los documentos ==\n";
 // fetchDocumentos es privado: se llama por reflexion, como lo hace tools/test_write_ahead_puro.php (seccion 10).
 $generador = (new ReflectionMethod(ReporteVentasModel::class, 'fetchDocumentos'))->invoke(rv_modelo(), RV_DESDE, RV_HASTA);
 wa_chk('fetchDocumentos es un Generator', $generador instanceof Generator, is_object($generador) ? get_class($generador) : gettype($generador));
+
+// ---------------------------------------------------------------------------
+echo "\n== Quien vendio y donde: vendedor, caja y tipo ==\n";
+
+wa_chk(
+    'AGRUPACIONES: las cuatro de siempre y las tres nuevas',
+    ReporteVentasModel::AGRUPACIONES === ['documento', 'cliente', 'forma_pago', 'usuario', 'vendedor', 'caja', 'tipo']
+);
+
+$vendedor = rv_modelo()->reporte(RV_DESDE, RV_HASTA, 'vendedor');
+$filas = rv_filas($vendedor['filas'], $camposGrupo);
+wa_chk('vendedor: grupos', $filas === [
+    'usr:3|Luis Gómez|7|4550.00|567.00|5117.40', 'sin|Sin vendedor|1|5000.00|0.00|5000.00',
+    'pos:1|Carla Cajera|1|2000.00|0.00|2000.00', 'usr:2|Ana Pérez|2|800.00|108.00|908.00',
+    'pos:9|Empleado #9|1|100.00|18.00|118.00',
+], $filas);
+wa_chk('vendedor: las filas suman los totales', rv_invariante($vendedor), [$vendedor['filas'], $vendedor['totales']]);
+
+$usuario = rv_modelo()->reporte(RV_DESDE, RV_HASTA, 'usuario');
+wa_chk(
+    'usuario sigue mostrando a «Admin Uno» (el administrador del POS) con 3 documentos; vendedor ya no lo tiene',
+    in_array('1|Admin Uno|3', rv_filas($usuario['filas'], ['clave', 'etiqueta', 'cantidad']), true)
+        && !in_array('Admin Uno', array_column($vendedor['filas'], 'etiqueta'), true)
+);
+
+$caja = rv_modelo()->reporte(RV_DESDE, RV_HASTA, 'caja');
+$filas = rv_filas($caja['filas'], $camposGrupo);
+wa_chk('caja: grupos', $filas === [
+    'sin|Sin caja (fuera del POS)|9|9750.00|567.00|10317.40', '1|Caja 1|2|2100.00|18.00|2118.00', '2|Caja 2|1|600.00|108.00|708.00',
+], $filas);
+wa_chk('caja: las filas suman los totales', rv_invariante($caja), [$caja['filas'], $caja['totales']]);
+wa_chk(
+    'caja: las claves son texto',
+    array_map('gettype', array_column($caja['filas'], 'clave')) === ['string', 'string', 'string'],
+    array_column($caja['filas'], 'clave')
+);
+
+$tipo = rv_modelo()->reporte(RV_DESDE, RV_HASTA, 'tipo');
+$filas = rv_filas($tipo['filas'], $camposGrupo);
+wa_chk('tipo: grupos con su etiqueta', $filas === [
+    'E31|E31 · Crédito fiscal|4|9400.00|540.00|9940.40', 'E32|E32 · Consumo|4|3100.00|198.00|3298.00',
+    'Simple|Factura simple|1|200.00|0.00|200.00',        'E33|E33 · Nota de débito|1|100.00|18.00|118.00',
+    'E34|E34 · Nota de crédito|2|-350.00|-63.00|-413.00',
+], $filas);
+wa_chk('tipo: las filas suman los totales', rv_invariante($tipo), [$tipo['filas'], $tipo['totales']]);
+
+// El detalle gana vendedor y caja, al final y sin mover los 17 campos de siempre.
+$detalle = rv_modelo()->reporte(RV_DESDE, RV_HASTA, 'documento');
+$sc = 'Sin caja (fuera del POS)';
+wa_chk('documento: gana vendedor y caja, en ese orden y al final', array_slice(array_keys($detalle['filas'][0]), 17) === ['vendedor', 'caja'], array_keys($detalle['filas'][0]));
+$filasVendedorCaja = rv_filas($detalle['filas'], ['id', 'vendedor', 'caja']);
+wa_chk('documento: vendedor y caja de cada fila', $filasVendedorCaja === [
+    '1|Luis Gómez|' . $sc, '2|Ana Pérez|' . $sc, '3|Luis Gómez|' . $sc, '4|Luis Gómez|' . $sc, '5|Luis Gómez|' . $sc,
+    '6|Luis Gómez|' . $sc, '7|Luis Gómez|' . $sc, '8|Luis Gómez|' . $sc, '9|Carla Cajera|Caja 1', '10|Ana Pérez|Caja 2',
+    '11|Empleado #9|Caja 1', '12|Sin vendedor|' . $sc,
+], $filasVendedorCaja);
+
+// Identidad y nombres que no se pueden resolver, cada caso sobre una base nueva.
+$unDia = rv_modelo()->reporte('2026-12-05', '2026-12-05', 'vendedor');
+wa_chk('vendedor, un solo dia: Carla (del POS) y Ana (ligada al usuario 2)', rv_filas($unDia['filas'], $camposGrupo) === [
+    'pos:1|Carla Cajera|1|2000.00|0.00|2000.00', 'usr:2|Ana Pérez|1|600.00|108.00|708.00',
+], rv_filas($unDia['filas'], $camposGrupo));
+
+$pdo = reporteVentasSqlite();
+$pdo->exec('UPDATE pos_empleados SET user_id = 99 WHERE id = 2');
+$porClave = array_column(rv_modelo($pdo)->reporte(RV_DESDE, RV_HASTA, 'vendedor')['filas'], null, 'clave');
+wa_chk(
+    'vendedor: Ana ligada a un usuario que ya no existe sale como usr:99 con el nombre del empleado, y usr:2 conserva solo su documento',
+    isset($porClave['usr:99'], $porClave['usr:2'])
+        && rv_filas([$porClave['usr:99']], $camposGrupo) === ['usr:99|Ana P.|1|600.00|108.00|708.00']
+        && rv_filas([$porClave['usr:2']], $camposGrupo) === ['usr:2|Ana Pérez|1|200.00|0.00|200.00'],
+    $porClave
+);
+
+$pdo = reporteVentasSqlite();
+$pdo->exec('DROP TABLE users');
+[$sinNombres, $errorSinNombres, $logSinNombres] = wa_con_log(static fn(): array => rv_modelo($pdo)->reporte(RV_DESDE, RV_HASTA, 'vendedor'));
+wa_chk(
+    'sin la tabla de usuarios el reporte sale igual: mismas claves, usr:3 se llama «Usuario #3»',
+    $errorSinNombres === null
+        && array_column($sinNombres['filas'], 'clave') === ['usr:3', 'sin', 'pos:1', 'usr:2', 'pos:9']
+        && array_column($sinNombres['filas'], 'etiqueta', 'clave')['usr:3'] === 'Usuario #3'
+        && str_contains($logSinNombres, 'no se pudieron leer los nombres de usuario'),
+    [$errorSinNombres === null ? null : $errorSinNombres->getMessage(), $sinNombres['filas'] ?? null, $logSinNombres]
+);
+
+try {
+    rv_modelo()->reporte('2027-01-01', '2027-01-31', 'inexistente');
+    $fallaVistaInexistente = false;
+} catch (InvalidArgumentException) {
+    $fallaVistaInexistente = true;
+}
+wa_chk('una vista que no existe falla aunque no haya ventas en el rango', $fallaVistaInexistente);
 
 wa_fin();
