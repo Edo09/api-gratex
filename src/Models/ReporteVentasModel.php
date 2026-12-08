@@ -49,7 +49,21 @@ class ReporteVentasModel
     ];
 
     /** Agrupaciones disponibles. 'documento' = detalle sin agrupar. */
-    public const AGRUPACIONES = ['documento', 'cliente', 'forma_pago', 'usuario', 'vendedor', 'caja', 'tipo', 'dia', 'mes', 'hora'];
+    public const AGRUPACIONES = ['documento', 'cliente', 'forma_pago', 'usuario', 'vendedor', 'caja', 'tipo', 'dia', 'mes', 'hora', 'producto', 'categoria'];
+
+    /** Las vistas que suman las LINEAS de los documentos (factura_items) y no los documentos: producto y categoria. */
+    private const VISTAS_DE_LINEA = ['producto', 'categoria'];
+
+    /**
+     * Las filas con que una vista por linea cuadra con el detalle: lo que no es un producto del catalogo no
+     * desaparece, tiene fila propia (y solo sale si su monto no es cero).
+     */
+    private const FILAS_DE_CUADRE = [
+        'libre'           => 'Línea libre (sin producto)',
+        'nc_sin_producto' => 'Notas de crédito sin producto',
+        'sin_lineas'      => 'Documentos sin líneas guardadas',
+        'ajustes'         => 'Ajustes y otros cargos',
+    ];
 
     /** Desde esta fecha la hora de facturas.date es la de República Dominicana (src/ZonaHoraria.php, 2026-11-04). */
     public const RELOJ_CORREGIDO_DESDE = '2026-11-05';
@@ -82,6 +96,7 @@ class ReporteVentasModel
     private const SIN_VENDEDOR = 'Sin vendedor';
     private const SIN_CAJA = 'Sin caja (fuera del POS)';
     private const SIN_CLIENTE = 'Sin cliente (consumidor final)';
+    private const SIN_CATEGORIA = 'Sin categoría';
 
     /** Vistas que se leen en orden de tiempo, no por monto. */
     private const VISTAS_DE_TIEMPO = ['dia', 'mes', 'hora'];
@@ -177,6 +192,8 @@ class ReporteVentasModel
     {
         // Una sola pasada: solo 'documento' guarda la lista de documentos. Cada otra vista suma el
         // documento en su grupo al leerlo, así que la memoria no crece con el número de documentos.
+        // Producto y categoría suman las líneas, no los documentos: las trae fetchLineas() ya sumadas, y
+        // de la pasada de documentos solo salen los totales y lo que las líneas no pueden atribuir a un producto.
         // La vista se valida antes de leer nada: una que no existe falla aunque no haya ventas.
         if ($agrupar !== 'documento' && !in_array($agrupar, self::AGRUPACIONES, true)) {
             throw new InvalidArgumentException("La agrupación '{$agrupar}' no existe.");
@@ -186,6 +203,8 @@ class ReporteVentasModel
 
         $detalle = [];
         $grupos = [];
+        $porLinea = in_array($agrupar, self::VISTAS_DE_LINEA, true);
+        $cuadre = ['sin_lineas' => ['cantidad' => 0, 'total' => 0.0], 'ajustes' => ['cantidad' => 0, 'total' => 0.0]];
         $totales = ['cantidad' => 0, 'base' => 0.0, 'itbis' => 0.0, 'total' => 0.0, 'devoluciones' => 0.0, 'descuentos' => 0.0];
         $sinLineas = 0;
 
@@ -206,6 +225,8 @@ class ReporteVentasModel
 
             if ($agrupar === 'documento') {
                 $detalle[] = $d;
+            } elseif ($porLinea) {
+                $this->sumarAlCuadre($cuadre, $d);
             } else {
                 $this->sumarAlGrupo($grupos, $w, $agrupar);
             }
@@ -224,8 +245,17 @@ class ReporteVentasModel
                 . '(1 o 2 horas menos que la de República Dominicana): la vista por hora las muestra corridas.';
         }
 
+        // Las líneas se piden con la pasada de documentos ya terminada: una consulta no corre sobre la otra.
+        if ($agrupar === 'documento') {
+            $filas = $detalle;
+        } elseif ($porLinea) {
+            $filas = $this->filasDeLineas($this->fetchLineas($desde, $hasta, $filtros, $agrupar), $cuadre, $agrupar);
+        } else {
+            $filas = $this->cerrarGrupos($grupos, $agrupar);
+        }
+
         return [
-            'filas'        => $agrupar === 'documento' ? $detalle : $this->cerrarGrupos($grupos, $agrupar),
+            'filas'        => $filas,
             'totales'      => $totales,
             'advertencias' => $advertencias,
             'filtros'      => $this->etiquetasDeFiltros($filtros),
@@ -331,6 +361,156 @@ class ReporteVentasModel
             ];
             yield ['fila' => $fila, 'vendedor_clave' => $vendedorClave, 'caja_clave' => $cajaClave, 'descuento' => $descuento];
         }
+    }
+
+    /**
+     * Las líneas (factura_items) de los documentos que cuentan como venta, sumadas por producto o por categoría.
+     *
+     * Usa el MISMO WHERE que fetchDocumentos (condicionesDocumento): el rango, el ambiente, los tipos, los estados y
+     * los cinco filtros acotan también las líneas, así que la vista y el detalle no pueden discrepar sobre qué
+     * documentos cuentan. Se suma en SQL: la memoria crece con los productos del rango, no con sus líneas.
+     *
+     * Cada línea lleva el signo de su documento: una nota de crédito (E34) resta unidades, base e ITBIS. Una línea
+     * sin producto no es del catálogo y tiene entrada propia: `libre`, o `nc_sin_producto` si es de una nota de
+     * crédito. Se agrupa por el ID, nunca por el nombre (dos productos con el mismo nombre son dos filas); en
+     * `categoria` los productos sin categoría van a `sin`. `cantidad` cuenta documentos distintos; `sku` solo existe
+     * en `producto` (y es null en las entradas sin producto).
+     *
+     * @param array<string,string> $filtros Los de filtrosDesdeConsulta(), ya validados.
+     * @param string               $por     'producto' o 'categoria'
+     * @return array<int, array{clave: string, etiqueta: string, sku: ?string, cantidad: int, unidades: float, base: float, itbis: float}>
+     */
+    private function fetchLineas(string $desde, string $hasta, array $filtros, string $por): array
+    {
+        [$where, $condiciones] = $this->condicionesDocumento($desde, $hasta, $filtros);
+
+        $resta = self::TIPO_RESTA;
+        $unidades = "SUM(CASE WHEN f.tipo_ecf = '{$resta}' THEN -fi.quantity ELSE fi.quantity END)";
+        $base = "SUM(CASE WHEN f.tipo_ecf = '{$resta}' THEN -fi.subtotal ELSE fi.subtotal END)";
+        $itbis = "SUM(CASE WHEN f.tipo_ecf = '{$resta}' THEN -fi.itbis_amount ELSE fi.itbis_amount END)";
+        // 'libre' o 'nc_sin_producto' para una línea sin producto; NULL para la de un producto del catálogo.
+        $especial = "CASE WHEN fi.product_id IS NULL THEN (CASE WHEN f.tipo_ecf = '{$resta}' THEN 'nc_sin_producto' ELSE 'libre' END) ELSE NULL END";
+
+        if ($por === 'producto') {
+            $identidad = 'fi.product_id AS identidad, MAX(p.sku) AS sku, MAX(p.nombre) AS nombre';
+            $agrupadoPor = 'fi.product_id, especial';
+        } else {
+            $identidad = 'p.category_id AS identidad, NULL AS sku, MAX(c.nombre) AS nombre';
+            $agrupadoPor = 'p.category_id, especial';
+        }
+
+        $sql = "SELECT {$identidad}, {$especial} AS especial,
+                       COUNT(DISTINCT f.id) AS documentos,
+                       {$unidades} AS unidades, {$base} AS base, {$itbis} AS itbis
+                FROM facturas f
+                INNER JOIN factura_items fi ON fi.factura_id = f.id
+                LEFT JOIN products p ON p.id = fi.product_id
+                LEFT JOIN categories c ON c.id = p.category_id
+                LEFT JOIN pos_turnos t ON t.id = f.turno_id
+                LEFT JOIN pos_empleados pe ON pe.id = f.pos_empleado_id
+                WHERE {$where}
+                GROUP BY {$agrupadoPor}";
+
+        $stmt = $this->conexion->prepare($sql);
+        $stmt->execute($condiciones);
+
+        $entradas = [];
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
+            [$clave, $etiqueta] = $this->claveDeLinea($por, $r);
+            $entradas[] = [
+                'clave'    => $clave,
+                'etiqueta' => $etiqueta,
+                'sku'      => $por === 'producto' && $r['especial'] === null && trim((string) ($r['sku'] ?? '')) !== '' ? (string) $r['sku'] : null,
+                'cantidad' => (int) $r['documentos'],
+                'unidades' => round((float) $r['unidades'], 3),
+                'base'     => round((float) $r['base'], 2),
+                'itbis'    => round((float) $r['itbis'], 2),
+            ];
+        }
+        return $entradas;
+    }
+
+    /**
+     * [clave, etiqueta] de una fila de fetchLineas(). La clave es texto. El nombre es el de hoy, no el de la fecha
+     * de la venta; si el id ya no existe en el catálogo la fila se rotula con su número en vez de perderse.
+     */
+    private function claveDeLinea(string $por, array $r): array
+    {
+        if ($r['especial'] !== null) {
+            return [$r['especial'], self::FILAS_DE_CUADRE[$r['especial']]];
+        }
+        $nombre = trim((string) ($r['nombre'] ?? ''));
+        if ($por === 'producto') {
+            return [(string) $r['identidad'], $nombre !== '' ? $nombre : 'Producto #' . $r['identidad']];
+        }
+        if ($r['identidad'] === null) {
+            return ['sin', self::SIN_CATEGORIA];
+        }
+        return [(string) $r['identidad'], $nombre !== '' ? $nombre : 'Categoría #' . $r['identidad']];
+    }
+
+    /**
+     * Lo que una vista por línea no puede atribuir a un producto, de un documento ya normalizado (con su signo):
+     * el total entero de uno sin líneas guardadas y, en uno con líneas, la diferencia entre su total y la suma de
+     * sus líneas (redondeos y todo lo que facturas.total lleva y las líneas no).
+     */
+    private function sumarAlCuadre(array &$cuadre, array $d): void
+    {
+        if ($d['sin_lineas']) {
+            $cuadre['sin_lineas']['cantidad']++;
+            $cuadre['sin_lineas']['total'] += $d['total'];
+            return;
+        }
+        $ajuste = round($d['total'] - $d['base'] - $d['itbis'], 2);
+        if ($ajuste !== 0.0) {
+            $cuadre['ajustes']['cantidad']++;
+            $cuadre['ajustes']['total'] += $ajuste;
+        }
+    }
+
+    /**
+     * Las filas de una vista por línea: lo que trae fetchLineas() más las dos filas de la pasada de documentos
+     * (`sin_lineas` y `ajustes`), de modo que la suma de la vista sea la del detalle: base, ITBIS y total.
+     * Las cuatro filas de cuadre solo salen si su base, su ITBIS o su total no es cero. Orden: total de mayor a
+     * menor y, si empatan, por nombre, para que el resultado no dependa del orden en que el motor devuelve los grupos.
+     *
+     * @param array<int, array<string, mixed>> $entradas Lo de fetchLineas().
+     * @param array<string, array{cantidad: int, total: float}> $cuadre
+     */
+    private function filasDeLineas(array $entradas, array $cuadre, string $por): array
+    {
+        // Sin líneas no hay desglose: todo el total va a base, como en el detalle. Un ajuste no es base ni ITBIS.
+        $entradas[] = [
+            'clave' => 'sin_lineas', 'etiqueta' => self::FILAS_DE_CUADRE['sin_lineas'], 'sku' => null,
+            'cantidad' => $cuadre['sin_lineas']['cantidad'], 'unidades' => 0.0,
+            'base' => round($cuadre['sin_lineas']['total'], 2), 'itbis' => 0.0,
+        ];
+        $entradas[] = [
+            'clave' => 'ajustes', 'etiqueta' => self::FILAS_DE_CUADRE['ajustes'], 'sku' => null,
+            'cantidad' => $cuadre['ajustes']['cantidad'], 'unidades' => 0.0,
+            'base' => 0.0, 'itbis' => 0.0, 'total' => round($cuadre['ajustes']['total'], 2),
+        ];
+
+        $filas = [];
+        foreach ($entradas as $e) {
+            $total = $e['total'] ?? round($e['base'] + $e['itbis'], 2);
+            if (isset(self::FILAS_DE_CUADRE[$e['clave']]) && $e['base'] === 0.0 && $e['itbis'] === 0.0 && $total === 0.0) {
+                continue;
+            }
+            $fila = ['clave' => $e['clave'], 'etiqueta' => $e['etiqueta']];
+            if ($por === 'producto') {
+                $fila['sku'] = $e['sku'];
+            }
+            $filas[] = $fila + [
+                'cantidad' => $e['cantidad'], 'unidades' => $e['unidades'],
+                'base' => $e['base'], 'itbis' => $e['itbis'], 'total' => $total,
+            ];
+        }
+
+        usort($filas, static fn(array $a, array $b): int => ($b['total'] <=> $a['total'])
+            ?: strcmp($a['etiqueta'], $b['etiqueta'])
+            ?: strcmp($a['clave'], $b['clave']));
+        return $filas;
     }
 
     /**

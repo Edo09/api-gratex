@@ -240,7 +240,7 @@ echo "\n== Vistas de tiempo: dia, mes y hora ==\n";
 
 wa_chk(
     'AGRUPACIONES: gana dia, mes y hora',
-    ReporteVentasModel::AGRUPACIONES === ['documento', 'cliente', 'forma_pago', 'usuario', 'vendedor', 'caja', 'tipo', 'dia', 'mes', 'hora']
+    array_slice(ReporteVentasModel::AGRUPACIONES, 0, 10) === ['documento', 'cliente', 'forma_pago', 'usuario', 'vendedor', 'caja', 'tipo', 'dia', 'mes', 'hora']
 );
 
 $dia = rv_modelo()->reporte(RV_DESDE, RV_HASTA, 'dia');
@@ -509,6 +509,183 @@ foreach (ReporteVentasModel::AGRUPACIONES as $vista) {
     wa_chk("caja=99, vista {$vista}: sin filas y los seis totales en 0", $sinNada['filas'] === [] && $sinNada['totales'] === $ceros, $sinNada);
     $delCliente = $conFiltros(['cliente' => '1'], $vista);
     wa_chk("cliente=1, vista {$vista}: las filas suman los totales", rv_invariante($delCliente), [$delCliente['filas'], $delCliente['totales']]);
+}
+
+// ---------------------------------------------------------------------------
+echo "\n== Vistas por línea: producto y categoría ==\n";
+
+wa_chk(
+    'AGRUPACIONES: gana producto y categoria, al final',
+    ReporteVentasModel::AGRUPACIONES === ['documento', 'cliente', 'forma_pago', 'usuario', 'vendedor', 'caja', 'tipo', 'dia', 'mes', 'hora', 'producto', 'categoria']
+);
+
+/**
+ * El reporte de una vista por linea. Si falla, devuelve un reporte vacio con el motivo en 'error': asi cada
+ * comprobacion se ve fallar por separado en vez de cortar la prueba entera.
+ */
+$porLinea = static function (string $vista, array $filtros = [], ?PDO $pdo = null, string $desde = RV_DESDE, string $hasta = RV_HASTA) use ($ceros): array {
+    try {
+        return rv_modelo($pdo)->reporte($desde, $hasta, $vista, $filtros);
+    } catch (Throwable $e) {
+        return ['filas' => [], 'totales' => $ceros, 'advertencias' => [], 'filtros' => [], 'error' => $e->getMessage()];
+    }
+};
+$cuadra = static fn(array $r): bool => !isset($r['error']) && rv_invariante($r);
+$camposProducto = ['clave', 'etiqueta', 'sku', 'cantidad', 'unidades', 'base', 'itbis', 'total'];
+$camposCategoria = ['clave', 'etiqueta', 'cantidad', 'unidades', 'base', 'itbis', 'total'];
+$especiales = ['libre', 'nc_sin_producto', 'sin_lineas', 'ajustes'];
+
+$producto = $porLinea('producto');
+$filasProducto = rv_filas($producto['filas'], $camposProducto);
+wa_chk('producto: una fila por producto y las de cuadre, por total descendente', $filasProducto === [
+    'sin_lineas|Documentos sin líneas guardadas||1|0|5000.00|0.00|5000.00', '1|Arroz selecto|A-1|3|34|3400.00|0.00|3400.00',
+    '2|Aceite 1 L|A-2|5|24|2400.00|396.00|2796.00',                         '3|Martillo|H-1|3|3|1050.00|189.00|1239.00',
+    '4|Servicio técnico|S-1|1|1|600.00|108.00|708.00',                      'libre|Línea libre (sin producto)||2|2|200.00|36.00|236.00',
+    'ajustes|Ajustes y otros cargos||1|0|0.00|0.00|0.40',                   'nc_sin_producto|Notas de crédito sin producto||1|-2|-200.00|-36.00|-236.00',
+], $producto['error'] ?? $filasProducto);
+wa_chk(
+    'producto: las filas suman el detalle (base 12450.00, itbis 693.00, total 13143.40) y los totales no cambian',
+    $cuadra($producto) && [$producto['totales']['cantidad'], $producto['totales']['base'], $producto['totales']['itbis'], $producto['totales']['total']] === [12, 12450.0, 693.0, 13143.4],
+    $producto['error'] ?? $producto['totales']
+);
+wa_chk(
+    'producto: las lineas de 7777.00 de los documentos que no cuentan (13 a 18) no aparecen en ninguna fila',
+    $producto['filas'] !== [] && !str_contains(json_encode($producto['filas']), '7777'),
+    $producto['filas']
+);
+wa_chk(
+    'producto: las claves son texto, en este orden de campos, y las filas de cuadre llevan sku null',
+    array_column($producto['filas'], 'clave') === ['sin_lineas', '1', '2', '3', '4', 'libre', 'ajustes', 'nc_sin_producto']
+    && array_keys($producto['filas'][0] ?? []) === ['clave', 'etiqueta', 'sku', 'cantidad', 'unidades', 'base', 'itbis', 'total']
+    && array_map(static fn(array $f) => array_key_exists('sku', $f) ? $f['sku'] : 'FALTA', array_values(array_filter($producto['filas'], static fn(array $f) => in_array($f['clave'], $especiales, true)))) === [null, null, null, null],
+    $producto['filas']
+);
+wa_chk(
+    'producto: cantidad cuenta documentos distintos (Martillo sale en 3, 7 y 8) y unidades es un numero con signo',
+    (array_column(array_column($producto['filas'], null, 'clave'), 'cantidad', 'clave')['3'] ?? null) === 3
+    && (array_column(array_column($producto['filas'], null, 'clave'), 'unidades', 'clave')['nc_sin_producto'] ?? null) === -2.0,
+    $producto['filas']
+);
+
+$categoria = $porLinea('categoria');
+$filasCategoria = rv_filas($categoria['filas'], $camposCategoria);
+wa_chk('categoria: una fila por categoria (los productos sin categoria en «Sin categoría») y las de cuadre', $filasCategoria === [
+    '1|Alimentos|6|58|5800.00|396.00|6196.00',                                 'sin_lineas|Documentos sin líneas guardadas|1|0|5000.00|0.00|5000.00',
+    '2|Ferretería|3|3|1050.00|189.00|1239.00',                                 'sin|Sin categoría|1|1|600.00|108.00|708.00',
+    'libre|Línea libre (sin producto)|2|2|200.00|36.00|236.00',                'ajustes|Ajustes y otros cargos|1|0|0.00|0.00|0.40',
+    'nc_sin_producto|Notas de crédito sin producto|1|-2|-200.00|-36.00|-236.00',
+], $categoria['error'] ?? $filasCategoria);
+wa_chk(
+    'categoria: las filas suman el detalle y los totales no cambian; sin campo sku y con claves de texto',
+    $cuadra($categoria) && $categoria['totales'] === $producto['totales']
+    && array_column($categoria['filas'], 'clave') === ['1', 'sin_lineas', '2', 'sin', 'libre', 'ajustes', 'nc_sin_producto']
+    && array_keys($categoria['filas'][0] ?? []) === ['clave', 'etiqueta', 'cantidad', 'unidades', 'base', 'itbis', 'total'],
+    $categoria['error'] ?? $categoria['filas']
+);
+wa_chk('categoria: ninguna linea de los documentos que no cuentan aparece', $categoria['filas'] !== [] && !str_contains(json_encode($categoria['filas']), '7777'), $categoria['filas']);
+
+// Con filtros: el rango y los filtros acotan tambien las lineas, y los totales son los del documento.
+$deCaja = $porLinea('producto', ['caja' => '1']);
+wa_chk('producto con caja=1: solo las lineas de los documentos 9 y 11', rv_filas($deCaja['filas'], $camposProducto) === [
+    '1|Arroz selecto|A-1|1|20|2000.00|0.00|2000.00', '2|Aceite 1 L|A-2|1|1|100.00|18.00|118.00',
+], $deCaja['error'] ?? rv_filas($deCaja['filas'], $camposProducto));
+wa_chk(
+    'producto con caja=1: totales cantidad 2, base 2100.00, itbis 18.00, total 2118.00 y descuentos 100.00',
+    [$deCaja['totales']['cantidad'], $deCaja['totales']['base'], $deCaja['totales']['itbis'], $deCaja['totales']['total'], $deCaja['totales']['descuentos']] === [2, 2100.0, 18.0, 2118.0, 100.0],
+    $deCaja['totales']
+);
+$deNotas = $porLinea('producto', ['tipo' => 'E34']);
+wa_chk('producto con tipo=E34: el Martillo devuelto y las notas sin producto, en negativo', rv_filas($deNotas['filas'], $camposProducto) === [
+    '3|Martillo|H-1|1|-1|-150.00|-27.00|-177.00', 'nc_sin_producto|Notas de crédito sin producto||1|-2|-200.00|-36.00|-236.00',
+], $deNotas['error'] ?? rv_filas($deNotas['filas'], $camposProducto));
+wa_chk(
+    'producto con tipo=E34: devoluciones 413.00 y descuentos 0.00 (una nota de credito no descuenta)',
+    [$deNotas['totales']['devoluciones'], $deNotas['totales']['descuentos']] === [413.0, 0.0],
+    $deNotas['totales']
+);
+
+// La propiedad: con cualquier combinacion de filtros, las dos vistas suman lo mismo que el detalle con esos filtros.
+$subconjuntos = [
+    [], ['caja' => '1'], ['caja' => 'sin'], ['tipo' => 'E34'], ['tipo' => 'Simple'], ['tipo' => 'E31', 'cliente' => '1'],
+    ['cliente' => '1'], ['cliente' => 'sin'], ['vendedor' => 'usr:2'], ['vendedor' => 'pos:9'], ['vendedor' => 'sin'], ['forma_pago' => '2'],
+];
+foreach (['producto', 'categoria'] as $vista) {
+    foreach ($subconjuntos as $filtros) {
+        $r = $porLinea($vista, $filtros);
+        $detalleTotales = rv_modelo()->reporte(RV_DESDE, RV_HASTA, 'documento', $filtros)['totales'];
+        wa_chk(
+            "{$vista} con " . ($filtros === [] ? 'sin filtros' : json_encode($filtros)) . ': suma lo mismo que el detalle (base, itbis y total)',
+            $cuadra($r) && $r['totales'] === $detalleTotales,
+            [$r['error'] ?? $r['filas'], $r['totales'], $detalleTotales]
+        );
+    }
+}
+
+// Las filas de cuadre solo salen si no son cero.
+$soloUno = $porLinea('producto', [], null, '2026-11-30', '2026-11-30');
+wa_chk('producto, un solo documento sin lineas libres ni ajustes: solo sus dos productos', rv_filas($soloUno['filas'], $camposProducto) === [
+    '1|Arroz selecto|A-1|1|10|1000.00|0.00|1000.00', '2|Aceite 1 L|A-2|1|5|500.00|90.00|590.00',
+], $soloUno['error'] ?? rv_filas($soloUno['filas'], $camposProducto));
+$pdo = reporteVentasSqlite();
+$pdo->exec("INSERT INTO factura_items (factura_id, product_id, description, quantity, subtotal, descuento_monto, itbis_amount) VALUES (1, NULL, 'Regalo', 1, 0, 0, 0)");
+$conRegalo = $porLinea('producto', [], $pdo, '2026-11-30', '2026-11-30');
+wa_chk(
+    'producto: una linea libre de monto cero no abre la fila «Línea libre»',
+    array_column($conRegalo['filas'], 'clave') === ['1', '2'],
+    $conRegalo['error'] ?? array_column($conRegalo['filas'], 'clave')
+);
+
+// Review Focus 2: las unidades son decimales (factura_items.quantity es DECIMAL(12,3)).
+$pdo = reporteVentasSqlite();
+$pdo->exec('UPDATE factura_items SET quantity = 2.5 WHERE factura_id = 1 AND product_id = 1');
+$arroz = array_column($porLinea('producto', [], $pdo)['filas'], null, 'clave')['1'] ?? null;
+wa_chk('producto: una cantidad con decimales suma 26.5 (34 − 10 + 2.5), no 26 ni 27', $arroz !== null && $arroz['unidades'] === 26.5, $arroz);
+
+// Review Focus 5: dos productos (o categorias) con el mismo nombre no se juntan: se agrupa por id.
+$pdo = reporteVentasSqlite();
+$pdo->exec("UPDATE products SET nombre = 'Aceite 1 L' WHERE id = 1");
+$mismoNombre = $porLinea('producto', [], $pdo);
+wa_chk(
+    'producto: dos productos con el mismo nombre siguen siendo dos filas (claves 1 y 2)',
+    array_values(array_intersect(array_column($mismoNombre['filas'], 'clave'), ['1', '2'])) === ['1', '2']
+    && (array_column(array_column($mismoNombre['filas'], null, 'clave'), 'etiqueta', 'clave')['1'] ?? null) === 'Aceite 1 L'
+    && (array_column(array_column($mismoNombre['filas'], null, 'clave'), 'etiqueta', 'clave')['2'] ?? null) === 'Aceite 1 L'
+    && $cuadra($mismoNombre),
+    $mismoNombre['error'] ?? $mismoNombre['filas']
+);
+$pdo = reporteVentasSqlite();
+$pdo->exec("UPDATE categories SET nombre = 'Alimentos' WHERE id = 2");
+$mismaCategoria = $porLinea('categoria', [], $pdo);
+wa_chk(
+    'categoria: dos categorias con el mismo nombre siguen siendo dos filas',
+    array_column(array_filter($mismaCategoria['filas'], static fn(array $f) => $f['etiqueta'] === 'Alimentos'), 'clave') === ['1', '2'] && $cuadra($mismaCategoria),
+    $mismaCategoria['error'] ?? $mismaCategoria['filas']
+);
+
+// Un producto que ya no existe en el catalogo: su linea conserva el id, no se pierde ni rompe el reporte.
+$pdo = reporteVentasSqlite();
+$pdo->exec('UPDATE factura_items SET product_id = 99 WHERE factura_id = 2');
+$huerfano = $porLinea('producto', [], $pdo);
+wa_chk(
+    'producto: una linea cuyo producto ya no existe sale como «Producto #99» y el reporte sigue cuadrando',
+    in_array('99|Producto #99||1|2|200.00|0.00|200.00', rv_filas($huerfano['filas'], $camposProducto), true) && $cuadra($huerfano),
+    $huerfano['error'] ?? rv_filas($huerfano['filas'], $camposProducto)
+);
+$huerfanaCategoria = array_column($porLinea('categoria', [], $pdo)['filas'], null, 'clave')['sin'] ?? null;
+wa_chk(
+    'categoria: esa linea cae en «Sin categoría» junto al servicio (documentos 2 y 8)',
+    $huerfanaCategoria !== null && rv_filas([$huerfanaCategoria], $camposCategoria) === ['sin|Sin categoría|2|3|800.00|108.00|908.00'],
+    $huerfanaCategoria
+);
+
+// Review Focus 1: un rango sin ventas, o un filtro que no deja nada, sale vacio y con los seis totales en 0.
+foreach (['producto', 'categoria'] as $vista) {
+    $sinVentas = $porLinea($vista, [], null, '2027-01-01', '2027-01-31');
+    wa_chk("{$vista}, rango sin ventas: sin filas y los seis totales en 0", !isset($sinVentas['error']) && $sinVentas['filas'] === [] && $sinVentas['totales'] === $ceros, $sinVentas);
+    $sinCaja = $porLinea($vista, ['caja' => '99'], null, '2027-01-01', '2027-01-31');
+    wa_chk("{$vista}, rango sin ventas y caja=99: sin filas y los seis totales en 0", !isset($sinCaja['error']) && $sinCaja['filas'] === [] && $sinCaja['totales'] === $ceros, $sinCaja);
+    $cajaInexistente = $porLinea($vista, ['caja' => '99']);
+    wa_chk("{$vista}, caja=99 (no existe) sobre un rango con ventas: sin filas y los seis totales en 0", !isset($cajaInexistente['error']) && $cajaInexistente['filas'] === [] && $cajaInexistente['totales'] === $ceros, $cajaInexistente);
 }
 
 wa_fin();
