@@ -49,7 +49,10 @@ class ReporteVentasModel
     ];
 
     /** Agrupaciones disponibles. 'documento' = detalle sin agrupar. */
-    public const AGRUPACIONES = ['documento', 'cliente', 'forma_pago', 'usuario', 'vendedor', 'caja', 'tipo'];
+    public const AGRUPACIONES = ['documento', 'cliente', 'forma_pago', 'usuario', 'vendedor', 'caja', 'tipo', 'dia', 'mes', 'hora'];
+
+    /** Desde esta fecha la hora de facturas.date es la de República Dominicana (src/ZonaHoraria.php, 2026-11-04). */
+    public const RELOJ_CORREGIDO_DESDE = '2026-11-05';
 
     /** Nombre de cada tipo de comprobante en la vista `tipo` ('Simple' es la factura sin e-CF). */
     public const TIPOS_ETIQUETA = [
@@ -66,6 +69,15 @@ class ReporteVentasModel
     /** Nombre de la cubeta `sin` de las vistas vendedor y caja. */
     private const SIN_VENDEDOR = 'Sin vendedor';
     private const SIN_CAJA = 'Sin caja (fuera del POS)';
+
+    /** Vistas que se leen en orden de tiempo, no por monto. */
+    private const VISTAS_DE_TIEMPO = ['dia', 'mes', 'hora'];
+
+    /** Abreviatura del mes en la etiqueta de la vista `mes` («Dic 2026»). */
+    private const MESES = [
+        1 => 'Ene', 2 => 'Feb', 3 => 'Mar', 4 => 'Abr', 5 => 'May', 6 => 'Jun',
+        7 => 'Jul', 8 => 'Ago', 9 => 'Sep', 10 => 'Oct', 11 => 'Nov', 12 => 'Dic',
+    ];
 
     private $conexion;
     /** Cache por instancia: el mapa de usuarios vive en otra DB, no se pide dos veces. */
@@ -123,9 +135,13 @@ class ReporteVentasModel
             $advertencias[] = "{$sinLineas} documento(s) sin líneas guardadas: su base se tomó del total "
                 . 'y no tienen desglose de ITBIS.';
         }
+        if ($agrupar === 'hora' && $desde < self::RELOJ_CORREGIDO_DESDE) {
+            $advertencias[] = 'Las ventas anteriores al 04/11/2026 se guardaron con la hora del hosting '
+                . '(1 o 2 horas menos que la de República Dominicana): la vista por hora las muestra corridas.';
+        }
 
         return [
-            'filas'        => $agrupar === 'documento' ? $detalle : $this->cerrarGrupos($grupos),
+            'filas'        => $agrupar === 'documento' ? $detalle : $this->cerrarGrupos($grupos, $agrupar),
             'totales'      => $totales,
             'advertencias' => $advertencias,
         ];
@@ -298,7 +314,39 @@ class ReporteVentasModel
             'vendedor'   => [$w['vendedor_clave'], $w['vendedor_clave'], $d['vendedor']],
             'caja'       => [$w['caja_clave'], $w['caja_clave'], $d['caja']],
             'tipo'       => [$d['tipo'], $d['tipo'], self::TIPOS_ETIQUETA[$d['tipo']] ?? $d['tipo']],
+            'dia'        => $this->grupoDia($d['fecha']),
+            'mes'        => $this->grupoMes($d['fecha']),
+            'hora'       => $this->grupoHora($d['fecha']),
         };
+    }
+
+    /** Vista dia: clave AAAA-MM-DD, etiqueta DD/MM/AAAA. */
+    private function grupoDia(string $fecha): array
+    {
+        $clave = substr($fecha, 0, 10);
+        return [$clave, $clave, substr($clave, 8, 2) . '/' . substr($clave, 5, 2) . '/' . substr($clave, 0, 4)];
+    }
+
+    /** Vista mes: clave AAAA-MM, etiqueta como «Dic 2026». */
+    private function grupoMes(string $fecha): array
+    {
+        $clave = substr($fecha, 0, 7);
+        return [$clave, $clave, self::MESES[(int) substr($clave, 5, 2)] . ' ' . substr($clave, 0, 4)];
+    }
+
+    /**
+     * Vista hora: clave 00 a 23 y etiqueta como «14:00–14:59». Un documento sin hora (la fecha viene
+     * sola, o es exactamente 00:00:00) va a 'sin': las facturas simples guardan solo la fecha y, en 00,
+     * harían un pico falso a medianoche. Una venta real a las 00:00:00 en punto cae ahí también y se acepta.
+     */
+    private function grupoHora(string $fecha): array
+    {
+        $hora = substr($fecha, 11, 8);
+        if ($hora === '' || $hora === '00:00:00') {
+            return ['sin', 'sin', 'Sin hora registrada'];
+        }
+        $clave = substr($hora, 0, 2);
+        return [$clave, $clave, "{$clave}:00–{$clave}:59"];
     }
 
     /**
@@ -332,8 +380,8 @@ class ReporteVentasModel
         $grupos[$llave]['total'] += $d['total'];
     }
 
-    /** Redondea los grupos ya sumados y los ordena de mayor a menor venta. */
-    private function cerrarGrupos(array $grupos): array
+    /** Redondea los grupos ya sumados y los ordena: por tiempo en dia, mes y hora, por monto en las demás. */
+    private function cerrarGrupos(array $grupos, string $por): array
     {
         foreach ($grupos as &$g) {
             $g['base']  = round($g['base'], 2);
@@ -342,8 +390,14 @@ class ReporteVentasModel
         }
         unset($g);
 
-        // De mayor a menor venta: lo primero que se mira en un reporte asi.
-        usort($grupos, static fn($a, $b) => $b['total'] <=> $a['total']);
+        if (in_array($por, self::VISTAS_DE_TIEMPO, true)) {
+            // Una tendencia se lee en orden de tiempo. Las claves ordenan como texto (AAAA-MM-DD,
+            // AAAA-MM, 00 a 23) y 'sin' queda después de las 23.
+            usort($grupos, static fn($a, $b) => strcmp($a['clave'], $b['clave']));
+        } else {
+            // De mayor a menor venta: lo primero que se mira en un reporte asi.
+            usort($grupos, static fn($a, $b) => $b['total'] <=> $a['total']);
+        }
         return array_values($grupos);
     }
 

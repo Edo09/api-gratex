@@ -146,8 +146,8 @@ wa_chk('fetchDocumentos es un Generator', $generador instanceof Generator, is_ob
 echo "\n== Quien vendio y donde: vendedor, caja y tipo ==\n";
 
 wa_chk(
-    'AGRUPACIONES: las cuatro de siempre y las tres nuevas',
-    ReporteVentasModel::AGRUPACIONES === ['documento', 'cliente', 'forma_pago', 'usuario', 'vendedor', 'caja', 'tipo']
+    'AGRUPACIONES: las cuatro de siempre y despues vendedor, caja y tipo',
+    array_slice(ReporteVentasModel::AGRUPACIONES, 0, 7) === ['documento', 'cliente', 'forma_pago', 'usuario', 'vendedor', 'caja', 'tipo']
 );
 
 $vendedor = rv_modelo()->reporte(RV_DESDE, RV_HASTA, 'vendedor');
@@ -234,5 +234,61 @@ try {
     $fallaVistaInexistente = true;
 }
 wa_chk('una vista que no existe falla aunque no haya ventas en el rango', $fallaVistaInexistente);
+
+// ---------------------------------------------------------------------------
+echo "\n== Vistas de tiempo: dia, mes y hora ==\n";
+
+wa_chk(
+    'AGRUPACIONES: gana dia, mes y hora',
+    ReporteVentasModel::AGRUPACIONES === ['documento', 'cliente', 'forma_pago', 'usuario', 'vendedor', 'caja', 'tipo', 'dia', 'mes', 'hora']
+);
+
+$dia = rv_modelo()->reporte(RV_DESDE, RV_HASTA, 'dia');
+$filas = rv_filas($dia['filas'], $camposGrupo);
+wa_chk('dia: un grupo por dia con ventas, en orden de fecha y sin rellenar el 2026-12-06', $filas === [
+    '2026-11-30|30/11/2026|1|1500.00|90.00|1590.00',  '2026-12-01|01/12/2026|2|600.00|72.00|672.00',
+    '2026-12-02|02/12/2026|2|1500.00|198.00|1698.40', '2026-12-03|03/12/2026|2|-350.00|-63.00|-413.00',
+    '2026-12-04|04/12/2026|1|1500.00|270.00|1770.00', '2026-12-05|05/12/2026|2|2600.00|108.00|2708.00',
+    '2026-12-07|07/12/2026|2|5100.00|18.00|5118.00',
+], $filas);
+wa_chk('dia: las filas suman los totales', rv_invariante($dia), [$dia['filas'], $dia['totales']]);
+
+$mes = rv_modelo()->reporte(RV_DESDE, RV_HASTA, 'mes');
+$filas = rv_filas($mes['filas'], $camposGrupo);
+wa_chk('mes: el ultimo segundo de noviembre queda en noviembre y el resto en diciembre', $filas === [
+    '2026-11|Nov 2026|1|1500.00|90.00|1590.00', '2026-12|Dic 2026|11|10950.00|603.00|11553.40',
+], $filas);
+wa_chk('mes: las filas suman los totales', rv_invariante($mes), [$mes['filas'], $mes['totales']]);
+
+$hora = rv_modelo()->reporte(RV_DESDE, RV_HASTA, 'hora');
+$filas = rv_filas($hora['filas'], ['clave', 'etiqueta', 'cantidad', 'total']);
+wa_chk('hora: 23:59:59 cae en 23, 00:00:01 en 00 y 00:00:00 en «Sin hora registrada», al final', $filas === [
+    '00|00:00–00:59|1|472.00',   '08|08:00–08:59|1|1770.00',  '09|09:00–09:59|1|-236.00', '10|10:00–10:59|1|1580.40',
+    '11|11:00–11:59|1|118.00',   '12|12:00–12:59|2|2708.00',  '14|14:00–14:59|1|118.00',  '15|15:00–15:59|1|-177.00',
+    '23|23:00–23:59|2|6590.00',  'sin|Sin hora registrada|1|200.00',
+], $filas);
+wa_chk('hora: las filas suman los totales', rv_invariante($hora), [$hora['filas'], $hora['totales']]);
+
+$pdo = reporteVentasSqlite();
+$pdo->exec("UPDATE facturas SET date = '2026-12-02' WHERE id = 4"); // una fecha sin parte de hora
+$sinHora = array_column(rv_modelo($pdo)->reporte(RV_DESDE, RV_HASTA, 'hora')['filas'], null, 'clave')['sin'] ?? null;
+wa_chk(
+    'hora: una fecha sin parte de hora tambien va a «Sin hora registrada»',
+    $sinHora !== null && rv_filas([$sinHora], ['clave', 'etiqueta', 'cantidad', 'total']) === ['sin|Sin hora registrada|2|1780.40'],
+    $sinHora
+);
+
+$hastaSeis = rv_modelo()->reporte(RV_DESDE, '2026-12-06', 'documento');
+wa_chk(
+    'hasta es inclusivo y el 07/12 queda fuera: hasta 2026-12-06 sobran los documentos 11 y 12 (total 8025.40)',
+    rv_ids($hastaSeis['filas']) === [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] && $hastaSeis['totales']['total'] === 8025.4,
+    [rv_ids($hastaSeis['filas']), $hastaSeis['totales']]
+);
+
+// El reloj: antes del 2026-11-04 la fecha se guardo en hora del hosting; solo la vista por hora lo nota.
+$textoReloj = 'Las ventas anteriores al 04/11/2026 se guardaron con la hora del hosting (1 o 2 horas menos que la de República Dominicana): la vista por hora las muestra corridas.';
+wa_chk('hora desde antes del 2026-11-05: avisa del reloj del hosting', in_array($textoReloj, rv_modelo()->reporte('2026-11-04', RV_HASTA, 'hora')['advertencias'], true));
+wa_chk('hora desde el 2026-11-05: sin aviso del reloj', !in_array($textoReloj, rv_modelo()->reporte('2026-11-05', RV_HASTA, 'hora')['advertencias'], true));
+wa_chk('dia desde antes del 2026-11-05: sin aviso del reloj (solo afecta a la vista por hora)', !in_array($textoReloj, rv_modelo()->reporte('2026-11-04', RV_HASTA, 'dia')['advertencias'], true));
 
 wa_fin();
