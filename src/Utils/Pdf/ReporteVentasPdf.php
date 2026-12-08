@@ -352,8 +352,13 @@ class ReporteVentasPdf extends FPDF
         ];
     }
 
+    /**
+     * Las fuentes de FPDF (Arial y las demás del núcleo) son WinAnsi, o sea Windows-1252, no ISO-8859-1: esa tiene el
+     * guion largo de «14:00–14:59», las comillas curvas, el euro y los puntos suspensivos en el rango 0x80-0x9F, donde
+     * ISO-8859-1 tiene controles y los convertía en «?». Lo que no cabe en ninguna (un emoji) sigue saliendo «?».
+     */
     private function enc(string $s): string
     {
-        return mb_convert_encoding($s, 'ISO-8859-1', 'UTF-8');
+        return mb_convert_encoding($s, 'Windows-1252', 'UTF-8');
     }
 }

@@ -122,7 +122,7 @@ function rv_pdf_textos(string $pdf): string
 /** [x, y] en puntos (y crece hacia ARRIBA) del primer texto del PDF que contiene $s (UTF-8), o null. */
 function rv_pdf_pos(string $pdf, string $s): ?array
 {
-    $escapado = strtr(mb_convert_encoding($s, 'ISO-8859-1', 'UTF-8'), ['\\' => '\\\\', '(' => '\\(', ')' => '\\)']);
+    $escapado = strtr(mb_convert_encoding($s, 'Windows-1252', 'UTF-8'), ['\\' => '\\\\', '(' => '\\(', ')' => '\\)']);
     preg_match_all('/stream\r?\n(.*?)\r?\nendstream/s', $pdf, $flujos);
     foreach ($flujos[1] as $flujo) {
         $plano = @gzuncompress($flujo);
@@ -133,16 +133,16 @@ function rv_pdf_pos(string $pdf, string $s): ?array
     return null;
 }
 
-/** ¿El texto del PDF (va en ISO-8859-1) trae $s, escrito en UTF-8? */
+/** ¿El texto del PDF (va en Windows-1252, la codificacion de las fuentes de FPDF) trae $s, escrito en UTF-8? */
 function rv_pdf_dice(string $textos, string $s): bool
 {
-    return str_contains($textos, mb_convert_encoding($s, 'ISO-8859-1', 'UTF-8'));
+    return str_contains($textos, mb_convert_encoding($s, 'Windows-1252', 'UTF-8'));
 }
 
 /** ¿Alguna cadena del PDF es exactamente $s? Distingue la celda «26.5» de un «126.50» o de una nota que la nombra. */
 function rv_pdf_linea(string $textos, string $s): bool
 {
-    return in_array(mb_convert_encoding($s, 'ISO-8859-1', 'UTF-8'), explode("\n", $textos), true);
+    return in_array(mb_convert_encoding($s, 'Windows-1252', 'UTF-8'), explode("\n", $textos), true);
 }
 
 // ---------------------------------------------------------------------------
@@ -466,7 +466,7 @@ if (!extension_loaded('pdo_sqlite')) {
         && rv_pdf_dice($textos, 'Incluye facturas de venta (E31') && rv_pdf_dice($textos, 'Los descuentos se suman tal como'),
         $textos
     );
-    $orden = array_map(static fn(string $s): int|false => strpos($textos, mb_convert_encoding($s, 'ISO-8859-1', 'UTF-8')), [
+    $orden = array_map(static fn(string $s): int|false => strpos($textos, mb_convert_encoding($s, 'Windows-1252', 'UTF-8')), [
         'TOTAL (12 doc.)', 'Devoluciones (ya restadas del total)', 'Descuentos (ya descontados)', '1 documento(s) sin líneas', 'Incluye facturas de venta (E31',
     ]);
     wa_chk('pdf: en el orden TOTAL, líneas informativas, advertencias y notas', !in_array(false, $orden, true) && $orden === array_values(array_unique($orden)) && $orden === (static function (array $o): array { sort($o); return $o; })($orden), $orden);
@@ -695,6 +695,25 @@ if (!extension_loaded('pdo_sqlite')) {
         $rarosBien[$vista] = $errorRaro === null && in_array($nombreRaro, array_column(rv_hoja($salidaRara[0]), 0), true) && str_starts_with($salidaRara[1], '%PDF');
     }
     wa_chk('producto y categoría con comillas, &, <, € y emoji: el xlsx se lee como XML con el nombre tal cual y el PDF sale', !in_array(false, $rarosBien, true), $rarosBien);
+
+    // -- Revisión final: FPDF escribe sus fuentes en WinAnsi (Windows-1252): el guion largo de «14:00–14:59», las comillas
+    //    curvas, el euro y los puntos suspensivos tienen su lugar ahí y no pueden salir como «?» (en ISO-8859-1 no caben).
+    $horaPdf = rv_pdf_textos($pdfDe($modelo()->reporte(RV_DESDE, RV_HASTA, 'hora'), 'hora'));
+    wa_chk(
+        'hora pdf: cada franja lleva su guion largo («14:00–14:59») y no un signo de interrogación',
+        rv_pdf_linea($horaPdf, '14:00–14:59') && rv_pdf_linea($horaPdf, '23:00–23:59') && rv_pdf_linea($horaPdf, '00:00–00:59')
+        && !str_contains($horaPdf, '14:00?14:59'),
+        $horaPdf
+    );
+    $nombreTipografico = 'Té “Verde” – 5 € …';
+    $pdoTipografico = reporteVentasSqlite();
+    $pdoTipografico->prepare('UPDATE products SET nombre = ? WHERE id = 1')->execute([$nombreTipografico]);
+    $tipograficoPdf = rv_pdf_textos($pdfDe($modelo($pdoTipografico)->reporte(RV_DESDE, RV_HASTA, 'producto'), 'producto'));
+    wa_chk(
+        'producto con comillas curvas, guion largo, euro y puntos suspensivos: el PDF los imprime tal cual',
+        rv_pdf_linea($tipograficoPdf, $nombreTipografico),
+        $tipograficoPdf
+    );
 }
 
 // ---------------------------------------------------------------------------
