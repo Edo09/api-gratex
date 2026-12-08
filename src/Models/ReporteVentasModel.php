@@ -107,7 +107,7 @@ class ReporteVentasModel
 
         $detalle = [];
         $grupos = [];
-        $totales = ['cantidad' => 0, 'base' => 0.0, 'itbis' => 0.0, 'total' => 0.0];
+        $totales = ['cantidad' => 0, 'base' => 0.0, 'itbis' => 0.0, 'total' => 0.0, 'devoluciones' => 0.0, 'descuentos' => 0.0];
         $sinLineas = 0;
 
         foreach ($this->fetchDocumentos($desde, $hasta) as $w) {
@@ -116,6 +116,11 @@ class ReporteVentasModel
             $totales['base']  += $d['base'];
             $totales['itbis'] += $d['itbis'];
             $totales['total'] += $d['total'];
+            // Informativos: lo devuelto ya está restado de `total` y lo descontado ya salió de `base`.
+            if ($d['es_devolucion']) {
+                $totales['devoluciones'] -= $d['total']; // la nota de crédito va en negativo; aquí sale positiva
+            }
+            $totales['descuentos'] += $w['descuento'];
             if ($d['sin_lineas']) {
                 $sinLineas++;
             }
@@ -126,7 +131,7 @@ class ReporteVentasModel
                 $this->sumarAlGrupo($grupos, $w, $agrupar);
             }
         }
-        foreach (['base', 'itbis', 'total'] as $k) {
+        foreach (['base', 'itbis', 'total', 'devoluciones', 'descuentos'] as $k) {
             $totales[$k] = round($totales[$k], 2);
         }
 
@@ -159,10 +164,10 @@ class ReporteVentasModel
      * de usuario se piden antes de abrir la consulta principal: en un solo tenant salen
      * de la misma conexion y no deben compartirla con una consulta en curso.
      *
-     * Cada elemento trae `fila` (la fila del detalle, con vendedor y caja) y las claves de
-     * vendedor y caja con las que las vistas agrupan.
+     * Cada elemento trae `fila` (la fila del detalle, con vendedor y caja), las claves de
+     * vendedor y caja con las que las vistas agrupan y el `descuento` de sus líneas.
      *
-     * @return Generator<int, array{fila: array, vendedor_clave: string, caja_clave: string}>
+     * @return Generator<int, array{fila: array, vendedor_clave: string, caja_clave: string, descuento: float}>
      */
     private function fetchDocumentos(string $desde, string $hasta): Generator
     {
@@ -177,9 +182,10 @@ class ReporteVentasModel
                        t.caja_id, pc.nombre AS caja_nombre,
                        pe.nombre AS empleado_nombre, pe.user_id AS empleado_user_id,
                        c.company_name, c.rnc AS cliente_rnc,
-                       COALESCE(it.base, 0)  AS base,
-                       COALESCE(it.itbis, 0) AS itbis,
-                       it.factura_id         AS tiene_lineas
+                       COALESCE(it.base, 0)      AS base,
+                       COALESCE(it.itbis, 0)     AS itbis,
+                       COALESCE(it.descuento, 0) AS descuento,
+                       it.factura_id             AS tiene_lineas
                 FROM facturas f
                 LEFT JOIN clients c ON c.id = f.client_id
                 LEFT JOIN pos_turnos t ON t.id = f.turno_id
@@ -187,8 +193,9 @@ class ReporteVentasModel
                 LEFT JOIN pos_empleados pe ON pe.id = f.pos_empleado_id
                 LEFT JOIN (
                     SELECT fi.factura_id,
-                           SUM(fi.subtotal)     AS base,
-                           SUM(fi.itbis_amount) AS itbis
+                           SUM(fi.subtotal)        AS base,
+                           SUM(fi.itbis_amount)    AS itbis,
+                           SUM(fi.descuento_monto) AS descuento
                     FROM factura_items fi
                     INNER JOIN facturas ff ON ff.id = fi.factura_id
                     WHERE ff.date >= ? AND ff.date < ?
@@ -233,6 +240,9 @@ class ReporteVentasModel
                 $base = $total;
                 $itbis = 0.0;
             }
+            // El descuento de las líneas, tal como lo muestra el documento (sin signo). Una nota de
+            // crédito no "descuenta": lo suyo ya va en las devoluciones. Sin líneas aporta 0.
+            $descuento = $signo === -1 ? 0.0 : round((float) $f['descuento'], 2);
 
             $uid = $f['user_id'] !== null ? (int) $f['user_id'] : null;
             [$vendedorClave, $vendedor] = $this->vendedorDe($f, $uid, $usuarios);
@@ -258,7 +268,7 @@ class ReporteVentasModel
                 'vendedor'      => $vendedor,
                 'caja'          => $caja,
             ];
-            yield ['fila' => $fila, 'vendedor_clave' => $vendedorClave, 'caja_clave' => $cajaClave];
+            yield ['fila' => $fila, 'vendedor_clave' => $vendedorClave, 'caja_clave' => $cajaClave, 'descuento' => $descuento];
         }
     }
 

@@ -291,4 +291,35 @@ wa_chk('hora desde antes del 2026-11-05: avisa del reloj del hosting', in_array(
 wa_chk('hora desde el 2026-11-05: sin aviso del reloj', !in_array($textoReloj, rv_modelo()->reporte('2026-11-05', RV_HASTA, 'hora')['advertencias'], true));
 wa_chk('dia desde antes del 2026-11-05: sin aviso del reloj (solo afecta a la vista por hora)', !in_array($textoReloj, rv_modelo()->reporte('2026-11-04', RV_HASTA, 'dia')['advertencias'], true));
 
+// ---------------------------------------------------------------------------
+echo "\n== Totales: devoluciones y descuentos ==\n";
+
+$r = rv_modelo()->reporte(RV_DESDE, RV_HASTA, 'documento');
+wa_chk('totales: seis claves, en orden', array_keys($r['totales']) === ['cantidad', 'base', 'itbis', 'total', 'devoluciones', 'descuentos'], array_keys($r['totales']));
+wa_chk(
+    'devoluciones 413.00 y descuentos 150.00 (el 20.00 de la nota de credito no suma; el documento sin lineas aporta 0)',
+    [$r['totales']['devoluciones'], $r['totales']['descuentos']] === [413.0, 150.0],
+    $r['totales']
+);
+
+$distintos = [];
+foreach (ReporteVentasModel::AGRUPACIONES as $vista) {
+    $distintos[$vista] = rv_modelo()->reporte(RV_DESDE, RV_HASTA, $vista)['totales'];
+}
+wa_chk('los totales son los mismos en cada vista', count(array_unique(array_map('json_encode', $distintos))) === 1, $distintos);
+
+$soloNotas = rv_modelo()->reporte('2026-12-03', '2026-12-03', 'documento')['totales'];
+wa_chk(
+    'solo notas de credito (2026-12-03): devoluciones 413.00, descuentos 0.00 y total -413.00',
+    [$soloNotas['cantidad'], $soloNotas['total'], $soloNotas['devoluciones'], $soloNotas['descuentos']] === [2, -413.0, 413.0, 0.0],
+    $soloNotas
+);
+
+// Nada que reportar: cada vista devuelve sin filas y con los seis totales en 0.
+$ceros = ['cantidad' => 0, 'base' => 0.0, 'itbis' => 0.0, 'total' => 0.0, 'devoluciones' => 0.0, 'descuentos' => 0.0];
+foreach (ReporteVentasModel::AGRUPACIONES as $vista) {
+    $vacio = rv_modelo()->reporte('2027-01-01', '2027-01-31', $vista);
+    wa_chk("sin ventas, vista {$vista}: sin filas y los seis totales en 0", $vacio['filas'] === [] && $vacio['totales'] === $ceros, $vacio);
+}
+
 wa_fin();
