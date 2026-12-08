@@ -221,7 +221,7 @@ Columnas base + tracking e-CF (migraciones 001/003/005/006).
 |---|---|---|
 | `id` | int PK AI | |
 | `no_factura` | varchar(50) | |
-| `date` | datetime | default CURRENT_TIMESTAMP |
+| `date` | datetime | default CURRENT_TIMESTAMP — INDEX `idx_facturas_date` (migración 043: el reporte de ventas lee por rango de fechas; no es puerta de despliegue) |
 | `client_id` | int | nullable |
 | `client_name` | varchar(100) | |
 | `total` | decimal(18,2) | (025; antes 10,2) |

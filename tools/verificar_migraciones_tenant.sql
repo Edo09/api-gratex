@@ -1,7 +1,7 @@
 -- =============================================================================
 -- verificar_migraciones_tenant.sql — SOLO LECTURA. No cambia nada.
 --
--- Dice que migraciones de db/migrations/ (012 a 035, la 038, la 039 y la 040; la 036 y
+-- Dice que migraciones de db/migrations/ (012 a 035, la 038, la 039, la 040, la 042 y la 043; la 036 y
 -- la 037 estan reservadas y no tienen archivo ni fila; la 041, "Caja 1" por defecto, es
 -- solo datos y tampoco tiene fila: este verificador solo lee information_schema y contar
 -- filas de pos_cajas lo romperia en una base sin la 030) ya estan aplicadas en la
@@ -15,7 +15,8 @@
 --
 -- Cada fila dice APLICADA o FALTA. Corre SOLO las que dicen FALTA, en orden de
 -- numero: varias (014, 016, 019, 020, 021, 023) fallan si se corren dos veces.
--- La 025, la 026, la 027, la 028, la 029, la 030, la 031, la 032, la 033, la 034, la 035, la 038, la 039 y la 040 si se pueden repetir sin dano.
+-- La 025, la 026, la 027, la 028, la 029, la 030, la 031, la 032, la 033, la 034, la 035, la 038, la 039, la 040, la 042 y la 043 si se pueden repetir sin dano.
+-- La 043 (un indice) no es puerta de despliegue: si dice FALTA el reporte de ventas funciona igual, solo mas lento.
 --
 -- Las de db/migrations/deprecated/ no hacen falta: son anteriores al snapshot.
 -- Solo mira information_schema: funciona aunque falte una tabla entera.
@@ -221,5 +222,10 @@ FROM (
          'columna cotizaciones.notas',
          (SELECT COUNT(*) FROM information_schema.COLUMNS
           WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'cotizaciones' AND COLUMN_NAME = 'notas') = 1
+  UNION ALL
+  SELECT '043', '043_facturas_date_index.sql',
+         'indice idx_facturas_date sobre facturas(date) (no es puerta de despliegue)',
+         (SELECT COUNT(*) FROM information_schema.STATISTICS
+          WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'facturas' AND INDEX_NAME = 'idx_facturas_date') > 0
 ) m
 ORDER BY m.migracion;

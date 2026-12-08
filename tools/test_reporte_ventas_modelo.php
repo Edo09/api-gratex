@@ -462,6 +462,47 @@ try {
 }
 wa_chk('reporte() tambien rechaza un filtro mal formado', $rechazaFiltroMalo);
 
+// ---------------------------------------------------------------------------
+echo "\n== Migración 043 y sus registros ==\n";
+
+// El indice por fecha de las facturas (spec 4.8): el reporte lee un rango de fechas. No es puerta de despliegue.
+$leer = static fn(string $ruta): string => (string) file_get_contents(__DIR__ . '/../' . $ruta);
+$m043 = $leer('db/migrations/043_facturas_date_index.sql');
+$sc043 = preg_replace('/--.*$/m', '', $m043);
+wa_chk('043: agrega idx_facturas_date sobre date', preg_match('/ADD KEY idx_facturas_date \(`?date`?\)/i', $m043) === 1);
+wa_chk(
+    '043: idempotente (information_schema.STATISTICS, PREPARE, EXECUTE, DEALLOCATE, DO 0)',
+    str_contains($m043, 'information_schema.STATISTICS') && str_contains($m043, 'PREPARE') && str_contains($m043, 'EXECUTE')
+    && str_contains($m043, 'DEALLOCATE') && str_contains($m043, 'DO 0')
+);
+wa_chk('043: lleva la guardia de base del README', str_contains($m043, 'ALTO_elige_la_base_de_la_empresa_en_el_panel'));
+wa_chk('043: no toca datos', $m043 !== '' && preg_match('/\b(UPDATE|DELETE|DROP|TRUNCATE|INSERT)\b/i', $sc043) !== 1);
+wa_chk('043: el encabezado dice que no es puerta de despliegue', str_contains($m043, 'NO es puerta'));
+
+$esquemaTenant = $leer('db/tenant_schema.sql');
+preg_match('/CREATE TABLE IF NOT EXISTS facturas \(.*?\) ENGINE/s', $esquemaTenant, $tablaFacturas);
+wa_chk(
+    'snapshot: encabezado 012..043 y KEY idx_facturas_date (date) en la tabla facturas',
+    str_contains($esquemaTenant, '012..043') && str_contains($tablaFacturas[0] ?? '', 'KEY idx_facturas_date (date)'),
+    $tablaFacturas[0] ?? null
+);
+$verificadorTenant = $leer('tools/verificar_migraciones_tenant.sql');
+wa_chk(
+    'verificador de tenant: fila 043, sobre information_schema.STATISTICS',
+    str_contains($verificadorTenant, "SELECT '043', '043_facturas_date_index.sql'")
+    && preg_match("/'043', '043_facturas_date_index\.sql',.*?information_schema\.STATISTICS.*?idx_facturas_date/s", $verificadorTenant) === 1
+);
+$readmeMigraciones = $leer('db/migrations/README.md');
+wa_chk(
+    'README de migraciones: nombra la 043, la cuenta en los encabezados y dice que no es compuerta',
+    str_contains($readmeMigraciones, '043_facturas_date_index.sql') && str_contains($readmeMigraciones, 'No es compuerta de despliegue')
+    && str_contains($readmeMigraciones, 'hasta la 043') && !str_contains($readmeMigraciones, 'hasta la 042')
+    && str_contains($readmeMigraciones, '039, 040, 042 y 043;') && str_contains($readmeMigraciones, '012–035, 038, 039, 040, 041, 042 y 043')
+);
+wa_chk('schema.md: facturas.date lleva idx_facturas_date (migración 043)', str_contains($leer('docs/database/schema.md'), 'idx_facturas_date'));
+$runbook = $leer('docs/integrations/alta-tenant-runbook.md');
+wa_chk('runbook de alta: dice que un FALTA en la 043 no impide emitir', str_contains($runbook, '043') && str_contains($runbook, 'no impide emitir'));
+
 // Nada que reportar y filtros: cada vista sale vacia con los seis totales en 0; y con un filtro el invariante se mantiene.
 foreach (ReporteVentasModel::AGRUPACIONES as $vista) {
     $sinNada = $conFiltros(['caja' => '99'], $vista);

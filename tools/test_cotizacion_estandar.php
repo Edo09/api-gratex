@@ -83,7 +83,7 @@ $chk('042: lleva la guardia de base del README', str_contains($m042, 'ALTO_elige
 $chk('042: no toca datos', !preg_match('/\b(UPDATE|DELETE|DROP|TRUNCATE|INSERT)\b/i', $sc042));
 $chk('snapshot: cotizaciones tiene notas TEXT',
     (bool) preg_match('/CREATE TABLE IF NOT EXISTS cotizaciones \(.*?\bnotas\s+TEXT\b.*?\) ENGINE/s', $leer('db/tenant_schema.sql')));
-$chk('snapshot: el encabezado dice 012..042', str_contains($leer('db/tenant_schema.sql'), '012..042'));
+$chk('snapshot: el encabezado dice 012..043', str_contains($leer('db/tenant_schema.sql'), '012..043'));
 $chk('verificador de tenant: fila 042', str_contains($leer('tools/verificar_migraciones_tenant.sql'), "SELECT '042', '042_cotizacion_notas.sql'"));
 $chk('README de migraciones nombra la 042', str_contains($leer('db/migrations/README.md'), '042'));
 $chk('schema.md nombra cotizaciones.notas', str_contains($leer('docs/database/schema.md'), '`notas`'));

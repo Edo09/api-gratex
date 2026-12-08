@@ -211,7 +211,9 @@ curl -X POST https://<server>/api/auth/login -H "Content-Type: application/json"
    long") y la fila queda `ENVIO_INCIERTO`; sin la 027, toda emisión responde "No se pudo
    asignar el número de comprobante…"; sin la 030, la respuesta de la DGII no se anota y la
    factura queda `PENDIENTE_ENVIO` aunque la DGII ya la recibió. Si falta alguna migración, aplícala y repite el
-   verificador antes de seguir con la emisión de prueba.
+   verificador antes de seguir con la emisión de prueba. La 043 es la excepción: solo agrega el índice
+   `idx_facturas_date` que acelera el reporte de ventas, así que un `FALTA` ahí no impide emitir (aplícala
+   cuando puedas; en un tenant nuevo ya viene en el snapshot).
 4. **Emisión:** crear una factura de prueba y confirmar que el PDF trae los datos del
    cliente (no los de Gratex) y que DGII la acepta.
 5. **Cotización:** `GET /api/branding` devuelve el `cotizacion_formato` esperado.

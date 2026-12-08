@@ -5,7 +5,7 @@
 -- migraciones ya aplicadas:
 --   - 001..011  hoy en db/migrations/deprecated/ (solo historial de los DBs que
 --               se actualizaron incrementalmente, ej. Gratex).
---   - 012..042  en db/migrations/ (activas solo para DBs de tenant ya desplegados;
+--   - 012..043  en db/migrations/ (activas solo para DBs de tenant ya desplegados;
 --               la 036 y la 037 estan reservadas y no tienen archivo: ver el README).
 --
 -- Un tenant nuevo corre SOLO este archivo (tools/create_tenant.php lo aplica);
@@ -330,7 +330,9 @@ CREATE TABLE IF NOT EXISTS facturas (
   KEY idx_track_id (track_id),
   KEY idx_estado_dgii (estado_dgii),
   KEY idx_rfce_track_id (rfce_track_id),
-  KEY idx_facturas_turno (turno_id)
+  KEY idx_facturas_turno (turno_id),
+  -- El reporte de ventas lee por rango de fechas (migracion 043).
+  KEY idx_facturas_date (date)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS factura_items (
