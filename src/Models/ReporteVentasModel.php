@@ -190,17 +190,46 @@ class ReporteVentasModel
      */
     public function reporte(string $desde, string $hasta, string $agrupar, array $filtros = []): array
     {
-        // Una sola pasada: solo 'documento' guarda la lista de documentos. Cada otra vista suma el
-        // documento en su grupo al leerlo, así que la memoria no crece con el número de documentos.
-        // Producto y categoría suman las líneas, no los documentos: las trae fetchLineas() ya sumadas, y
-        // de la pasada de documentos solo salen los totales y lo que las líneas no pueden atribuir a un producto.
-        // La vista se valida antes de leer nada: una que no existe falla aunque no haya ventas.
+        // La vista y los filtros se validan antes de abrir la transacción o leer nada: una agrupación que no
+        // existe falla aunque no haya ventas.
         if ($agrupar !== 'documento' && !in_array($agrupar, self::AGRUPACIONES, true)) {
             throw new InvalidArgumentException("La agrupación '{$agrupar}' no existe.");
         }
         // Se validan aunque el llamador ya los haya normalizado: un valor que no cuadra no llega al SQL.
         $filtros = self::filtrosDesdeConsulta($filtros);
 
+        // Una sola foto de la base: los documentos (uno o varios meses) y las líneas se leen dentro de la misma
+        // transacción. InnoDB, con su nivel de siempre (REPEATABLE READ), le da a todas las lecturas de una
+        // transacción los mismos datos: una venta que entra a la mitad no cuenta en una lectura y falta en la otra,
+        // y la vista sigue cuadrando con el detalle. Si quien llama ya abrió una transacción, se lee dentro de la suya.
+        $propia = !$this->conexion->inTransaction() && $this->conexion->beginTransaction();
+        try {
+            $reporte = $this->armarReporte($desde, $hasta, $agrupar, $filtros);
+            if ($propia) {
+                $this->conexion->commit();
+            }
+            return $reporte;
+        } catch (Throwable $e) {
+            if ($propia && $this->conexion->inTransaction()) {
+                $this->conexion->rollBack();
+            }
+            throw $e;
+        }
+    }
+
+    /**
+     * El reporte ya validado, leído dentro de su transacción.
+     *
+     * @param array<string,string> $filtros Los de filtrosDesdeConsulta(), ya validados.
+     */
+    private function armarReporte(string $desde, string $hasta, string $agrupar, array $filtros): array
+    {
+        // Una sola pasada por los documentos: solo 'documento' guarda la lista. Cada otra vista suma el documento
+        // en su grupo al leerlo y lo suelta. Los lee mes a mes (documentosDelRango): el driver de MySQL trae
+        // completo el resultado de cada consulta antes de entregar la primera fila, así que lo que pesa en
+        // memoria es el resultado de UN mes, no el del rango entero ni el número de documentos.
+        // Producto y categoría suman las líneas, no los documentos: las trae fetchLineas() ya sumadas en SQL, y
+        // de la pasada de documentos solo salen los totales y lo que las líneas no pueden atribuir a un producto.
         $detalle = [];
         $grupos = [];
         $porLinea = in_array($agrupar, self::VISTAS_DE_LINEA, true);
@@ -208,7 +237,7 @@ class ReporteVentasModel
         $totales = ['cantidad' => 0, 'base' => 0.0, 'itbis' => 0.0, 'total' => 0.0, 'devoluciones' => 0.0, 'descuentos' => 0.0];
         $sinLineas = 0;
 
-        foreach ($this->fetchDocumentos($desde, $hasta, $filtros) as $w) {
+        foreach ($this->documentosDelRango($desde, $hasta, $filtros, $agrupar !== 'documento') as $w) {
             $d = $w['fila'];
             $totales['cantidad']++;
             $totales['base']  += $d['base'];
@@ -263,6 +292,49 @@ class ReporteVentasModel
     }
 
     /**
+     * Los documentos del rango, de uno en uno y en el orden de siempre (fecha, id). Con $porMeses el rango se lee en
+     * una consulta por mes calendario: las lecturas se empalman en la medianoche del día 1, sin hueco ni traslape, y
+     * el orden entre ellas es el de una sola consulta. Sin $porMeses es una sola lectura: el detalle guarda todas
+     * las filas de todos modos.
+     *
+     * @param array<string,string> $filtros Los de filtrosDesdeConsulta(), ya validados.
+     * @return Generator<int, array{fila: array, vendedor_clave: string, caja_clave: string, descuento: float}>
+     */
+    private function documentosDelRango(string $desde, string $hasta, array $filtros, bool $porMeses): Generator
+    {
+        $tramos = $porMeses ? self::tramosDelRango($desde, $hasta) : [[$desde, $hasta]];
+        foreach ($tramos as [$tramoDesde, $tramoHasta]) {
+            yield from $this->fetchDocumentos($tramoDesde, $tramoHasta, $filtros);
+        }
+    }
+
+    /**
+     * El rango partido por mes calendario: [[desde, hasta], ...] con las fechas como AAAA-MM-DD (hasta inclusive).
+     * Un rango que cabe en un mes sale tal cual. Una fecha que no se entiende viaja sin partir (una sola lectura,
+     * como siempre): la valida el controlador, aquí no se inventa un error nuevo.
+     *
+     * @return array<int, array{0: string, 1: string}>
+     */
+    private static function tramosDelRango(string $desde, string $hasta): array
+    {
+        try {
+            $utc = new DateTimeZone('UTC'); // solo se cuentan días: sin horario de verano que mueva la medianoche
+            $cursor = new DateTimeImmutable($desde, $utc);
+            $fin = new DateTimeImmutable($hasta, $utc);
+        } catch (Exception $e) {
+            return [[$desde, $hasta]];
+        }
+        $tramos = [];
+        while ($cursor <= $fin) {
+            $finDeMes = $cursor->modify('last day of this month');
+            $tramoFin = $finDeMes < $fin ? $finDeMes : $fin;
+            $tramos[] = [$cursor->format('Y-m-d'), $tramoFin->format('Y-m-d')];
+            $cursor = $finDeMes->modify('+1 day');
+        }
+        return $tramos;
+    }
+
+    /**
      * Documentos del rango, ya normalizados con su signo, de uno en uno.
      *
      * El desglose base/ITBIS sale de factura_items en un solo LEFT JOIN agregado
@@ -270,9 +342,11 @@ class ReporteVentasModel
      * facturas del rango, no toda la tabla. El total manda `facturas.total`, que es
      * el MontoTotal firmado; las lineas solo reparten ese total entre base e ITBIS.
      *
-     * Es un generador: quien lo recorre procesa cada documento al leerlo. Los nombres
-     * de usuario se piden antes de abrir la consulta principal: en un solo tenant salen
-     * de la misma conexion y no deben compartirla con una consulta en curso.
+     * Es un generador: quien lo recorre procesa cada documento al leerlo, sin armar otra lista
+     * en PHP. No acota lo que el driver ya trajo de MySQL (la consulta es con buffer): para eso
+     * esta documentosDelRango(), que la pide de a un mes. Los nombres de usuario se piden antes
+     * de abrir la consulta principal: en un solo tenant salen de la misma conexion y no deben
+     * compartirla con una consulta en curso.
      *
      * Cada elemento trae `fila` (la fila del detalle, con vendedor y caja), las claves de
      * vendedor y caja con las que las vistas agrupan y el `descuento` de sus líneas.

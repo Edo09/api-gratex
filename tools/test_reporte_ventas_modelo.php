@@ -688,4 +688,237 @@ foreach (['producto', 'categoria'] as $vista) {
     wa_chk("{$vista}, caja=99 (no existe) sobre un rango con ventas: sin filas y los seis totales en 0", !isset($cajaInexistente['error']) && $cajaInexistente['filas'] === [] && $cajaInexistente['totales'] === $ceros, $cajaInexistente);
 }
 
+// ---------------------------------------------------------------------------
+echo "== Una sola foto de la base y lecturas mes a mes (revision final) ==\n";
+
+// Un PDO que anota lo que se le pide: begin, commit, rollback y cada consulta preparada que se ejecuta; todo lo demas
+// lo hace el PDO de verdad. SQLite en memoria no puede mostrar el aislamiento de una transaccion (eso lo da InnoDB),
+// pero si muestra que el modelo la pidio y que las consultas corrieron dentro de ella.
+class RvPdoGrabador extends PDO
+{
+    /** @var array<int, array> ['begin'] | ['commit'] | ['rollback'] | ['consulta', $sql, $parametros] */
+    public array $bitacora = [];
+
+    public function beginTransaction(): bool
+    {
+        $this->bitacora[] = ['begin'];
+        return parent::beginTransaction();
+    }
+
+    public function commit(): bool
+    {
+        $this->bitacora[] = ['commit'];
+        return parent::commit();
+    }
+
+    public function rollBack(): bool
+    {
+        $this->bitacora[] = ['rollback'];
+        return parent::rollBack();
+    }
+}
+
+class RvStmtGrabador extends PDOStatement
+{
+    private RvPdoGrabador $pdo;
+
+    protected function __construct(RvPdoGrabador $pdo)
+    {
+        $this->pdo = $pdo;
+    }
+
+    public function execute(?array $params = null): bool
+    {
+        $this->pdo->bitacora[] = ['consulta', $this->queryString, $params ?? []];
+        return parent::execute($params);
+    }
+}
+
+/** Un modelo sobre una base de mentira que anota lo que se le pide: [modelo, pdo]. */
+function rv_modelo_grabado(): array
+{
+    $pdo = reporteVentasSqlite(RvPdoGrabador::class);
+    $pdo->setAttribute(PDO::ATTR_STATEMENT_CLASS, [RvStmtGrabador::class, [$pdo]]);
+    $pdo->bitacora = []; // lo que hizo el armado de los datos de prueba no cuenta
+    return [new ReporteVentasModel($pdo), $pdo];
+}
+
+/** Lo que pasa al correr $f: ['valor' => lo que devuelve] o ['error' => 'Clase: mensaje'] (un fallo de la prueba, no un fatal). */
+function rv_intenta(callable $f): array
+{
+    try {
+        return ['valor' => $f()];
+    } catch (Throwable $e) {
+        return ['error' => get_class($e) . ': ' . $e->getMessage()];
+    }
+}
+
+/** Las consultas de la bitacora cuyo SQL contiene $patron: [[sql, parametros], ...]. */
+function rv_consultas(array $bitacora, string $patron): array
+{
+    $salida = [];
+    foreach ($bitacora as $evento) {
+        if ($evento[0] === 'consulta' && str_contains($evento[1], $patron)) {
+            $salida[] = [$evento[1], $evento[2]];
+        }
+    }
+    return $salida;
+}
+
+/** El rango de cada lectura de documentos, en el orden en que se hicieron: 'inicio / fin exclusivo'. */
+function rv_lecturas(array $bitacora): array
+{
+    return array_map(
+        static fn(array $c): string => $c[1][0] . ' / ' . $c[1][1],
+        rv_consultas($bitacora, 'ORDER BY f.date, f.id')
+    );
+}
+
+// Una sola foto: los documentos y las lineas de un reporte se leen dentro de la misma transaccion. Sin ella, una venta
+// que entra entre las dos lecturas deja una vista que ya no cuadra con el detalle.
+foreach (ReporteVentasModel::AGRUPACIONES as $vista) {
+    [$modelo, $pdo] = rv_modelo_grabado();
+    $res = rv_intenta(fn() => $modelo->reporte(RV_DESDE, RV_HASTA, $vista));
+    $orden = array_column($pdo->bitacora, 0);
+    $dentro = max(0, count($orden) - 2);
+    wa_chk(
+        "{$vista}: pide una sola transaccion y todas sus consultas corren dentro",
+        !isset($res['error']) && $dentro >= 1 && $orden === array_merge(['begin'], array_fill(0, $dentro, 'consulta'), ['commit']),
+        $res['error'] ?? $orden
+    );
+}
+foreach (['producto', 'categoria'] as $vista) {
+    [$modelo, $pdo] = rv_modelo_grabado();
+    $res = rv_intenta(fn() => $modelo->reporte(RV_DESDE, RV_HASTA, $vista));
+    $orden = array_column($pdo->bitacora, 0);
+    $posLineas = null;
+    foreach ($pdo->bitacora as $pos => $evento) {
+        if ($evento[0] === 'consulta' && str_contains($evento[1], 'COUNT(DISTINCT f.id)')) {
+            $posLineas = $pos;
+        }
+    }
+    $primeraDocumentos = array_key_first(array_filter($pdo->bitacora, static fn(array $e): bool => $e[0] === 'consulta' && str_contains($e[1], 'ORDER BY f.date, f.id')));
+    wa_chk(
+        "{$vista}: las lineas se leen en la misma transaccion que los documentos, despues de ellos",
+        !isset($res['error']) && $orden[0] === 'begin' && end($orden) === 'commit' && $posLineas !== null && $primeraDocumentos !== null && $primeraDocumentos < $posLineas,
+        $res['error'] ?? $orden
+    );
+}
+[$modelo, $pdo] = rv_modelo_grabado();
+$modelo->reporte(RV_DESDE, RV_HASTA, 'dia');
+$modelo->reporte(RV_DESDE, RV_HASTA, 'cliente');
+$orden = array_column($pdo->bitacora, 0);
+wa_chk(
+    'dos reportes seguidos con el mismo modelo: cada uno abre y cierra la suya',
+    count(array_keys($orden, 'begin', true)) === 2 && count(array_keys($orden, 'commit', true)) === 2 && !in_array('rollback', $orden, true)
+        && $orden[0] === 'begin' && end($orden) === 'commit',
+    $orden
+);
+
+// Si quien llama ya abrio una transaccion, el modelo lee dentro de ella: abrir otra falla en MySQL y en SQLite.
+[$modelo, $pdo] = rv_modelo_grabado();
+$pdo->beginTransaction();
+$res = rv_intenta(fn() => $modelo->reporte(RV_DESDE, RV_HASTA, 'producto'));
+$sigueAbierta = $pdo->inTransaction();
+$orden = array_column($pdo->bitacora, 0);
+if ($pdo->inTransaction()) {
+    $pdo->commit();
+}
+wa_chk(
+    'si quien llama ya abrio una transaccion, el modelo lee dentro de ella: no abre otra ni la cierra',
+    !isset($res['error']) && $res['valor']['totales']['cantidad'] === 12 && $sigueAbierta
+        && count(array_keys($orden, 'begin', true)) === 1 && !in_array('commit', $orden, true) && !in_array('rollback', $orden, true),
+    $res['error'] ?? $orden
+);
+
+// Un fallo a la mitad (los documentos se leen bien y las lineas no) no deja la transaccion abierta, y la excepcion sale tal cual.
+[$modelo, $pdo] = rv_modelo_grabado();
+$pdo->exec('DROP TABLE products');
+$res = rv_intenta(fn() => $modelo->reporte(RV_DESDE, RV_HASTA, 'producto'));
+$orden = array_column($pdo->bitacora, 0);
+wa_chk(
+    'si el reporte falla a la mitad, deshace la transaccion que abrio y la excepcion sale tal cual',
+    isset($res['error']) && str_starts_with($res['error'], 'PDOException') && ($orden[0] ?? null) === 'begin' && end($orden) === 'rollback'
+        && !in_array('commit', $orden, true) && !$pdo->inTransaction() && rv_lecturas($pdo->bitacora) !== [],
+    $res['error'] ?? $orden
+);
+
+// Una agrupacion o un filtro que no existe falla antes de tocar la base: ni transaccion ni consultas.
+foreach ([['nope', [], 'la agrupacion'], ['dia', ['cliente' => 'abc'], 'el filtro']] as [$vista, $filtros, $que]) {
+    [$modelo, $pdo] = rv_modelo_grabado();
+    $res = rv_intenta(fn() => $modelo->reporte(RV_DESDE, RV_HASTA, $vista, $filtros));
+    wa_chk(
+        "{$que} que no existe falla antes de abrir transaccion ni leer nada",
+        isset($res['error']) && str_starts_with($res['error'], 'InvalidArgumentException') && $pdo->bitacora === [],
+        $res['error'] ?? $pdo->bitacora
+    );
+}
+
+// Lecturas mes a mes: cada vista distinta del detalle lee los documentos de un mes por consulta, empalmadas sin hueco ni
+// traslape, para que lo que el driver guarda en memoria sea el resultado de un mes y no el del rango entero.
+$lecturas = static function (string $desde, string $hasta, string $vista): array {
+    [$modelo, $pdo] = rv_modelo_grabado();
+    $res = rv_intenta(fn() => $modelo->reporte($desde, $hasta, $vista));
+    return isset($res['error']) ? ['error: ' . $res['error']] : rv_lecturas($pdo->bitacora);
+};
+$casosDeLectura = [
+    ['dia, del 30/11 al 07/12: una lectura por mes, pegadas en la medianoche del 1/12', RV_DESDE, RV_HASTA, 'dia',
+        ['2026-11-30 00:00:00 / 2026-12-01 00:00:00', '2026-12-01 00:00:00 / 2026-12-08 00:00:00']],
+    ['documento, el mismo rango: una sola lectura (el detalle no cambia)', RV_DESDE, RV_HASTA, 'documento',
+        ['2026-11-30 00:00:00 / 2026-12-08 00:00:00']],
+    ['dia, dentro de un mes: una sola lectura', '2026-12-01', '2026-12-07', 'dia',
+        ['2026-12-01 00:00:00 / 2026-12-08 00:00:00']],
+    ['dia, un mes completo (1 al 31/12): una sola lectura, sin una vacia al final', '2026-12-01', '2026-12-31', 'dia',
+        ['2026-12-01 00:00:00 / 2027-01-01 00:00:00']],
+    ['dia, un solo dia: una sola lectura', '2026-12-07', '2026-12-07', 'dia',
+        ['2026-12-07 00:00:00 / 2026-12-08 00:00:00']],
+    ['mes, de mediados de noviembre a enero: tres lecturas y el cambio de año', '2026-11-15', '2027-01-10', 'mes',
+        ['2026-11-15 00:00:00 / 2026-12-01 00:00:00', '2026-12-01 00:00:00 / 2027-01-01 00:00:00', '2027-01-01 00:00:00 / 2027-01-11 00:00:00']],
+    ['mes, febrero de un año bisiesto (1/2 al 1/3/2028): el 29 queda en la primera lectura', '2028-02-01', '2028-03-01', 'mes',
+        ['2028-02-01 00:00:00 / 2028-03-01 00:00:00', '2028-03-01 00:00:00 / 2028-03-02 00:00:00']],
+];
+foreach ($casosDeLectura as [$nombre, $desde, $hasta, $vista, $esperado]) {
+    $obtenido = $lecturas($desde, $hasta, $vista);
+    wa_chk($nombre, $obtenido === $esperado, $obtenido);
+}
+[$modelo, $pdo] = rv_modelo_grabado();
+$modelo->reporte(RV_DESDE, RV_HASTA, 'producto');
+$sumaDeLineas = rv_consultas($pdo->bitacora, 'COUNT(DISTINCT f.id)');
+wa_chk(
+    'producto: los documentos se leen por mes y las lineas, ya sumadas en SQL, en una sola consulta del rango entero',
+    rv_lecturas($pdo->bitacora) === ['2026-11-30 00:00:00 / 2026-12-01 00:00:00', '2026-12-01 00:00:00 / 2026-12-08 00:00:00']
+        && count($sumaDeLineas) === 1 && array_slice($sumaDeLineas[0][1], 0, 2) === ['2026-11-30 00:00:00', '2026-12-08 00:00:00'],
+    [rv_lecturas($pdo->bitacora), array_map(static fn(array $c): array => array_slice($c[1], 0, 2), $sumaDeLineas)]
+);
+
+// Cuatro meses con enero vacio: ni un documento de mas ni de menos, en ninguna vista. Los totales de cada vista salen de
+// la pasada por meses y se comparan con los del detalle (una sola consulta): si una lectura se saltara o repitiera un
+// dia, la vista y el detalle dejarian de coincidir.
+$pdo = reporteVentasSqlite();
+$pdo->exec("UPDATE facturas SET date = '2027-02-05 23:59:59' WHERE id = 12"); // diciembre, enero (vacio) y febrero
+$pdo->exec("UPDATE facturas SET date = '2028-01-01 00:00:00' WHERE id = 18"); // sin esto entraria al rango largo
+$largoDesde = '2026-11-30';
+$largoHasta = '2027-02-05';
+$detalleLargo = rv_modelo($pdo)->reporte($largoDesde, $largoHasta, 'documento');
+$referencia = $detalleLargo['totales'];
+wa_chk(
+    'cuatro meses con enero vacio: el detalle trae los mismos 12 documentos (total 13143.40)',
+    [$referencia['cantidad'], $referencia['total']] === [12, 13143.4] && rv_ids($detalleLargo['filas']) === [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+    [$referencia, rv_ids($detalleLargo['filas'])]
+);
+foreach (ReporteVentasModel::AGRUPACIONES as $vista) {
+    $res = rv_intenta(fn() => rv_modelo($pdo)->reporte($largoDesde, $largoHasta, $vista));
+    wa_chk(
+        "{$vista}, cuatro meses con enero vacio: los totales son los del detalle y las filas los suman",
+        !isset($res['error']) && $res['valor']['totales'] === $referencia && rv_invariante($res['valor']),
+        $res['error'] ?? $res['valor']['totales']
+    );
+}
+$porMes = rv_modelo($pdo)->reporte($largoDesde, $largoHasta, 'mes');
+wa_chk(
+    'mes, cuatro meses con enero vacio: tres filas, noviembre, diciembre y febrero (enero no abre fila)',
+    array_column($porMes['filas'], 'clave') === ['2026-11', '2026-12', '2027-02'],
+    array_column($porMes['filas'], 'clave')
+);
+
 wa_fin();

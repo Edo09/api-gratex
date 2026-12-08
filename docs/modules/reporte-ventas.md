@@ -292,7 +292,7 @@ ventas no puede caerse porque falten los nombres.
 ## Rendimiento
 
 El servidor es compartido y las vistas nuevas invitan a rangos largos (por mes, por día del
-año). Tres cosas lo cuidan:
+año). Cuatro cosas lo cuidan:
 
 1. **El agregado de líneas va acotado al rango.** La tabla derivada de `factura_items` se
    une con `facturas` y solo suma las líneas de las facturas del rango pedido (el rango
@@ -303,9 +303,28 @@ año). Tres cosas lo cuidan:
 2. **Índice `facturas(date)`** (`idx_facturas_date`, migración de tenant **043**). El `EXPLAIN`
    de la consulta nueva lo usa en `facturas` y en el agregado de líneas. **No es una puerta
    de despliegue**: sin el índice el reporte funciona, solo más lento, y puede correrse
-   antes o después de subir el código. A diferencia de la 027, la 028 y la 030.
-3. **Memoria.** Las vistas distintas de `documento` suman cada fila en su grupo al leerla y
-   no guardan la lista de documentos. `documento` conserva su lista, como siempre.
+   antes o después de subir el código. A diferencia de la 027, la 028 y la 030. Importa más
+   cuanto más largo es el rango: con el punto 3 cada mes es su propia lectura, y sin el índice
+   cada una recorre `facturas` entera.
+3. **Memoria: los documentos se leen mes a mes.** Las vistas distintas de `documento` suman cada
+   fila en su grupo al leerla y no guardan la lista de documentos; pero el driver de MySQL
+   trae completo el resultado de cada consulta antes de entregar la primera fila (y eso cuenta
+   contra el `memory_limit`), así que sumar al leer no basta. Por eso leen los documentos con
+   **una consulta por mes calendario**: las lecturas se pegan en la medianoche del día 1, sin
+   hueco ni traslape y en el mismo orden (fecha, id) de una sola consulta, y en memoria vive el
+   resultado de un mes, no el del rango. Un rango que cabe en un mes sigue siendo una consulta.
+   `documento` conserva su lista y su única consulta, como siempre. El agregado de líneas de
+   `producto` y `categoria` no se parte: ya devuelve una fila por producto o categoría.
+4. **Una sola foto de la base.** Todas las lecturas de un reporte (los meses de documentos y,
+   en `producto` y `categoria`, el agregado de líneas) corren dentro de **una transacción**.
+   InnoDB, con su nivel por defecto (REPEATABLE READ), le da a todas los mismos datos: una venta
+   que se emite a la mitad no entra en una lectura y falta en la otra, y las vistas siguen
+   sumando lo mismo que el detalle, al centavo. Las lecturas no bloquean a quien está emitiendo.
+   Si quien llama ya abrió una transacción, el modelo lee dentro de la suya; si el reporte
+   falla a la mitad, deshace la que abrió. La garantía es de InnoDB en ese nivel (así está la
+   demo: MySQL 8.0, `REPEATABLE-READ`, `facturas`, `factura_items`, `products` y `categories` en
+   InnoDB); en un tenant con otro nivel (READ COMMITTED) o con otro motor las lecturas podrían ver
+   ventas distintas y una vista dejaría de cuadrar con el detalle.
 
 `producto` y `categoria` leen dos veces, una consulta después de la otra: los documentos de
 siempre (totales, `sin_lineas` y `ajustes`) y el agregado de `factura_items` con el mismo
@@ -422,7 +441,12 @@ Sin MySQL local: SQLite en memoria y conexiones que solo graban el SQL.
 - `tools/test_reporte_ventas_modelo.php`: vistas (también `producto` y `categoria`, con sus filas
   de cuadre y unidades decimales), identidad del vendedor y de la caja, cubetas de tiempo, los
   cinco filtros, totales, la regla de que toda vista suma lo mismo que el detalle con cualquier
-  combinación de filtros y la forma del SQL (agregado acotado, orden de los parámetros).
+  combinación de filtros y la forma del SQL (agregado acotado, orden de los parámetros). Un PDO
+  que anota lo que se le pide fija que cada reporte abre una sola transacción con todas sus
+  consultas dentro (y la deshace si falla, o usa la de quien llama), y que los documentos se leen
+  un mes por consulta, empalmados sin hueco ni traslape; sobre cuatro meses con uno vacío los
+  totales de cada vista son los del detalle. SQLite en memoria no muestra el aislamiento: eso lo
+  pone InnoDB.
 - `tools/test_reporte_ventas_salida.php`: columnas, rótulos, notas, cuerpo del JSON y los
   PDF y xlsx generados (se leen de vuelta: texto, posiciones, hoja de cálculo), con las
   unidades decimales, el rango vacío y los nombres con caracteres raros en todas las vistas.

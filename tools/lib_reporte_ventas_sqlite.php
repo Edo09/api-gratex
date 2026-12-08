@@ -28,9 +28,13 @@
 const RV_DESDE = '2026-11-30';
 const RV_HASTA = '2026-12-07';
 
-function reporteVentasSqlite(): PDO
+/**
+ * Una conexion nueva con los datos de arriba. $clase puede ser una subclase de PDO (las pruebas de la transaccion y de
+ * las lecturas por mes usan una que anota lo que se le pide); sin ella es un PDO normal.
+ */
+function reporteVentasSqlite(string $clase = PDO::class): PDO
 {
-    $pdo = new PDO('sqlite::memory:', null, null, [
+    $pdo = new $clase('sqlite::memory:', null, null, [
         PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
         PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
     ]);
