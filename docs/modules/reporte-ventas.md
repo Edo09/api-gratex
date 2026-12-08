@@ -26,7 +26,7 @@ GET /api/reportes/ventas?desde=AAAA-MM-DD&hasta=AAAA-MM-DD&agrupar=<a>&format=<f
 | Parámetro | Valores | Por defecto |
 |---|---|---|
 | `desde` / `hasta` | `AAAA-MM-DD`, ambos extremos incluidos | mes en curso |
-| `agrupar` | `documento` (detalle) · `cliente` · `forma_pago` · `usuario` · `vendedor` · `caja` · `tipo` · `dia` · `mes` · `hora` | `documento` |
+| `agrupar` | `documento` (detalle) · `cliente` · `forma_pago` · `usuario` · `vendedor` · `caja` · `tipo` · `dia` · `mes` · `hora` · `producto` · `categoria` | `documento` |
 | `format` | `json` · `pdf` · `xlsx` | `json` |
 | `cliente` | `clients.id`, o `sin` (documentos sin cliente: consumidor final) | todos |
 | `vendedor` | la `clave` de la vista `vendedor`: `pos:<id>`, `usr:<id>` o `sin` | todos |
@@ -61,7 +61,8 @@ sale `{}` (no `[]`).
 nombres) y no pierde ni cambia ningún campo.
 
 Las demás son agrupaciones. Fila: `{clave, etiqueta, cantidad, base, itbis, total}`, donde
-`cantidad` cuenta **documentos** (en `cliente` también viene `cliente_rnc`).
+`cantidad` cuenta **documentos** (en `cliente` también viene `cliente_rnc`). `producto` y
+`categoria` agrupan **líneas**, no documentos, y tienen su propia sección más abajo.
 
 | Vista | `clave` | `etiqueta` | Orden |
 |---|---|---|---|
@@ -74,6 +75,8 @@ Las demás son agrupaciones. Fila: `{clave, etiqueta, cantidad, base, itbis, tot
 | `dia` | `AAAA-MM-DD` | `DD/MM/AAAA` | fecha ↑ |
 | `mes` | `AAAA-MM` | «Dic 2026» | fecha ↑ |
 | `hora` | `00`…`23` · `sin` | «14:00–14:59» · «Sin hora registrada» | hora ↑, `sin` al final |
+| `producto` | `products.id` · `libre` · `nc_sin_producto` · `sin_lineas` · `ajustes` | nombre de hoy del producto (y su `sku`) · el rótulo de cada fila de cuadre | total ↓ |
+| `categoria` | `categories.id` · `sin` · las cuatro de cuadre | nombre de hoy de la categoría · «Sin categoría» · el rótulo de cada fila de cuadre | total ↓ |
 
 - Las `clave` de las vistas nuevas son **texto** y la cubeta sin dato es `sin`, nunca
   `null`. Las vistas de siempre (`cliente`, `forma_pago`, `usuario`) conservan las suyas.
@@ -89,6 +92,50 @@ Las demás son agrupaciones. Fila: `{clave, etiqueta, cantidad, base, itbis, tot
   que en República Dominicana con el horario de verano de EE. UU., 2 h fuera de él; ver
   `src/ZonaHoraria.php`). Si el rango de una vista `hora` empieza antes del 2026-11-05,
   `advertencias` lo dice.
+
+### Vistas por línea: `producto` y `categoria`
+
+Estas dos no agrupan documentos sino las **líneas** de los documentos (`factura_items`): una
+fila por producto del catálogo (`factura_items.product_id` → `products`) o por categoría
+(`products.category_id` → `categories`). Fila: `{clave, etiqueta, cantidad, unidades, base,
+itbis, total}`, más `sku` en `producto` (`null` en las filas de cuadre). Las `clave` son texto.
+
+- `base` es el `subtotal` de la línea (ya neto del descuento), `itbis` su `itbis_amount` y
+  `total` = base + ITBIS. Las líneas de una nota de crédito (E34) van en **negativo**, las de
+  una nota de débito en positivo.
+- `unidades` es la cantidad vendida (`factura_items.quantity`, con hasta tres decimales: 2.5
+  kg) y también lleva el signo de la nota de crédito.
+- `cantidad` cuenta **documentos distintos**: una factura con arroz y aceite cuenta en la fila
+  de cada uno, así que esa columna no suma `totales.cantidad`.
+- Los nombres son los **de hoy**, no los de la fecha de la venta: un producto que cambió de
+  nombre o de categoría arrastra toda su historia al nombre y a la categoría nuevos.
+  Dos productos con el mismo nombre siguen siendo dos filas (se agrupa por id). Los productos
+  sin categoría van a `sin`, «Sin categoría».
+- Los filtros acotan por el **documento** al que pertenece la línea (rango, cliente,
+  vendedor, forma de pago, tipo y caja).
+
+Para que la vista sume lo mismo que el detalle, lo que no es un producto del catálogo tiene
+fila propia, igual en las dos vistas, y solo aparece si su monto no es cero:
+
+| `clave` | `etiqueta` | Qué contiene |
+|---|---|---|
+| `libre` | Línea libre (sin producto) | líneas sin producto de ventas y notas de débito |
+| `nc_sin_producto` | Notas de crédito sin producto | líneas sin producto de notas de crédito (el caso normal de una E34 emitida desde la app: una línea de texto libre) |
+| `sin_lineas` | Documentos sin líneas guardadas | el total completo de los documentos que no tienen líneas (`base` = `total`, `itbis` 0, como en el detalle) |
+| `ajustes` | Ajustes y otros cargos | por documento con líneas, `total − (Σ subtotal + Σ itbis_amount)`: redondeos y todo lo que `facturas.total` lleva y las líneas no |
+
+`sin_lineas` y `ajustes` van con `unidades` 0 (`ajustes` también con `base` e `itbis` en 0).
+Todas se ordenan por total como las demás filas.
+
+**Invariante:** con cualquier combinación de filtros, Σ `base`, Σ `itbis` y Σ `total` de las
+filas son los de `totales` y los del detalle con esos mismos filtros (el modelo lo prueba con
+doce combinaciones en cada vista). `totales` sigue saliendo de los **documentos**, no de las
+líneas, igual que en las demás vistas.
+
+Una nota de crédito que lleva un producto del catálogo **resta unidades de ese producto**,
+como el inventario la trata (una devolución). Una E34 de «corrección de monto» con un
+producto de catálogo restaría unidades que no se devolvieron; el caso normal desde la app
+(línea libre) cae en «Notas de crédito sin producto».
 
 ## Filtros
 
@@ -223,6 +270,15 @@ sobre esas filas garantiza que **el detalle y los agrupados siempre cuadran**: l
 de `base`, `itbis` y `total` de las filas de cualquier vista es la de `totales` (se prueba
 en cada vista). Un `GROUP BY` en SQL tendría que repetir esas reglas y podría divergir.
 
+**La excepción son `producto` y `categoria`**, que agrupan líneas: llevar cada línea del
+rango a PHP sería lo que el agregado evita, así que un `GROUP BY` sobre `factura_items`
+—acotado con el mismo `WHERE` de los documentos, rango y filtros— devuelve una fila por
+producto o por categoría. Esa consulta repite el signo de las notas de crédito, y por eso el
+cuadre no se da por supuesto: lo que las líneas no pueden atribuir a un producto (los
+documentos sin líneas y la diferencia entre el total de un documento y sus líneas) sale de la
+pasada de documentos y va a las filas `sin_lineas` y `ajustes`. `totales` siempre sale de los
+documentos.
+
 Los clientes sin `client_id` (consumidor final) agrupan por nombre; si no, todos
 caerían en el mismo saco.
 
@@ -250,6 +306,11 @@ año). Tres cosas lo cuidan:
    antes o después de subir el código. A diferencia de la 027, la 028 y la 030.
 3. **Memoria.** Las vistas distintas de `documento` suman cada fila en su grupo al leerla y
    no guardan la lista de documentos. `documento` conserva su lista, como siempre.
+
+`producto` y `categoria` leen dos veces, una consulta después de la otra: los documentos de
+siempre (totales, `sin_lineas` y `ajustes`) y el agregado de `factura_items` con el mismo
+`WHERE` y el mismo índice por fecha. El agregado devuelve una fila por producto o categoría y
+no una por línea: su tamaño lo manda el catálogo, no el volumen de ventas.
 
 El detalle **no se pagina** (ya era así): sale entero, con el tope de 5 años. El detalle de
 un año de un POS concurrido puede ser enorme; las vistas agrupadas no lo empeoran.
@@ -290,6 +351,14 @@ Lo que traen las vistas nuevas:
   diseño vertical de las agrupadas (etiqueta, Docs., Base, ITBIS, Total, % total) con el
   rótulo de la vista («Ventas por vendedor», «Ventas por tipo de comprobante», «Ventas por
   día»…).
+- **Vistas por línea** (`producto` y `categoria`): la misma hoja vertical con una columna
+  **Unidades** antes de Docs. (a costa de la primera columna: Base, ITBIS, Total y % total no se
+  mueven) y las cuatro filas de cuadre como cualquier otra fila. Las unidades salen con hasta
+  tres decimales y sin ceros de más (`26.5`, `34`, `-2`) y son números en el Excel. La fila
+  TOTAL deja **Unidades en blanco** (sumar kilos con piezas no dice nada) y cuenta cada
+  documento una sola vez: la columna Docs. de las filas puede sumar más, porque una factura
+  con varios productos cuenta en cada uno. La nota al pie nombra las cuatro filas de cuadre y
+  avisa que producto y categoría son los de hoy.
 - **Un reporte filtrado dice que lo está.** El encabezado lleva una línea como «Filtros:
   Vendedor Ana Pérez · Caja Caja 2» (en el orden cliente, vendedor, forma de pago, tipo,
   caja): un papel filtrado que parece el negocio entero es un error de lectura.
@@ -308,8 +377,8 @@ saber qué columna es cuál. Los montos negativos (notas de crédito) salen en r
 
 **Excel** (`src/Utils/XlsxWriter.php`) — `.xlsx` nativo, no un CSV renombrado:
 Excel lo abre sin avisos de formato, los montos son **números de verdad** (se
-pueden sumar y filtrar) con formato `#,##0.00`, y el encabezado queda congelado
-al hacer scroll.
+pueden sumar y filtrar) con formato `#,##0.00` (las unidades también son números, en
+formato General), y el encabezado queda congelado al hacer scroll.
 
 Ese escritor es propio y son ~250 líneas. No hay Composer, así que no hay
 PhpSpreadsheet, y un `.xlsx` es un ZIP con unos cuantos XML dentro — mucho menos
@@ -340,15 +409,23 @@ Archivos de la entrega 1 (se suben enteros): `src/Models/ReporteVentasModel.php`
 `src/Controllers/reporteVentasController.php`, `src/Utils/ReporteVentasSalida.php` y
 `src/Utils/Pdf/ReporteVentasPdf.php`.
 
+Archivos de la entrega 2 (`producto` y `categoria`; **se suben juntos**): `src/Models/ReporteVentasModel.php`,
+`src/Utils/ReporteVentasSalida.php` y `src/Utils/Pdf/ReporteVentasPdf.php`. No lleva migración
+ni puerta nueva, y el controlador solo cambia un comentario. Subir el modelo sin
+los otros dos deja `agrupar=producto&format=pdf` (y `xlsx`) en error 500: el modelo ya acepta
+la vista y la salida todavía no la conoce.
+
 ## Pruebas
 
 Sin MySQL local: SQLite en memoria y conexiones que solo graban el SQL.
 
-- `tools/test_reporte_ventas_modelo.php`: vistas, identidad del vendedor y de la caja,
-  cubetas de tiempo, los cinco filtros, totales, la regla de que toda vista suma lo mismo que
-  el detalle y la forma del SQL (agregado acotado, orden de los parámetros).
+- `tools/test_reporte_ventas_modelo.php`: vistas (también `producto` y `categoria`, con sus filas
+  de cuadre y unidades decimales), identidad del vendedor y de la caja, cubetas de tiempo, los
+  cinco filtros, totales, la regla de que toda vista suma lo mismo que el detalle con cualquier
+  combinación de filtros y la forma del SQL (agregado acotado, orden de los parámetros).
 - `tools/test_reporte_ventas_salida.php`: columnas, rótulos, notas, cuerpo del JSON y los
-  PDF y xlsx generados (se leen de vuelta: texto, posiciones, hoja de cálculo).
+  PDF y xlsx generados (se leen de vuelta: texto, posiciones, hoja de cálculo), con las
+  unidades decimales, el rango vacío y los nombres con caracteres raros en todas las vistas.
 - `tools/test_write_ahead_puro.php` (sección 10) fija el fragmento del `WHERE` y la lista de
   parámetros de la consulta de documentos.
 
@@ -356,10 +433,8 @@ Los tres corren en CI (`.github/workflows/express-api.yml`).
 
 ## Pendiente
 
-- **Entrega 2:** las vistas `producto` y `categoria` (ventas por línea de factura, con las filas
-  `libre`, `nc_sin_producto`, `sin_lineas` y `ajustes` para que sigan cuadrando con el detalle).
-  Ver la spec, §4.4.
-- **La pantalla de `fiscalo`:** pestañas para las vistas nuevas y selectores para los filtros.
+- **La pantalla de `fiscalo`:** pestañas para las vistas nuevas (también `producto` y
+  `categoria`, que traen `unidades` y, en `producto`, `sku`) y selectores para los filtros.
 - Un vendedor *elegido* en cada factura (distinto de quien digitó o cobró) exige decidir el
   modelo (catálogo propio de vendedores, o elegido entre los usuarios) y agregar
   `facturas.vendedor_id` + el selector en el formulario. El histórico no se puede rellenar:

@@ -2,7 +2,7 @@
 // Reporte de ventas (gestion, no fiscal).
 //   GET /api/reportes/ventas?desde=AAAA-MM-DD&hasta=AAAA-MM-DD&agrupar=<a>&format=<f>[&<filtros>]
 //     agrupar: documento (detalle, por defecto) | cliente | forma_pago | usuario | vendedor | caja | tipo
-//              | dia | mes | hora
+//              | dia | mes | hora | producto | categoria
 //     filtros: cliente | vendedor | forma_pago | tipo | caja, todos opcionales y combinados con AND; valen
 //              para todas las vistas y formatos (ver ReporteVentasModel::filtrosDesdeConsulta)
 //     format:  json (por defecto) | pdf | xlsx

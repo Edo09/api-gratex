@@ -25,7 +25,12 @@ class ReporteVentasSalida
         'dia'        => 'Día',
         'mes'        => 'Mes',
         'hora'       => 'Hora',
+        'producto'   => 'Producto',
+        'categoria'  => 'Categoría',
     ];
+
+    /** Las vistas que agrupan líneas de documento y no documentos: llevan la columna Unidades y su propia nota al pie. */
+    private const VISTAS_DE_LINEA = ['producto', 'categoria'];
 
     /** Cómo se nombra cada filtro en el encabezado; el orden de esta lista es el del encabezado. */
     private const NOMBRE_FILTRO = [
@@ -49,6 +54,17 @@ class ReporteVentasSalida
     private const NOTA_HORA = 'Cada venta cuenta en la hora en que se guardó: la de República Dominicana desde el 05/11/2026 y, '
         . 'antes de esa fecha, la del hosting (1 o 2 horas menos). Los documentos que solo guardan la fecha, como las '
         . 'facturas simples, van a «Sin hora registrada».';
+
+    /**
+     * Solo en las vistas por línea. Los cuatro rótulos son los que ReporteVentasModel pone en las filas de cuadre (la
+     * prueba los ata). Las filas suman lo mismo que el detalle: lo que no es un producto del catálogo, y la diferencia
+     * entre el total de un documento y sus líneas, tienen fila propia para que nada quede fuera.
+     */
+    private const NOTA_LINEAS = 'Las filas suman lo mismo que el detalle. Lo que no es un producto del catálogo tiene su propia fila: '
+        . '«Línea libre (sin producto)» y «Notas de crédito sin producto»; los documentos que no guardaron líneas van completos a '
+        . '«Documentos sin líneas guardadas» y la diferencia entre el total de cada documento y la suma de sus líneas (redondeos y '
+        . 'otros cargos), a «Ajustes y otros cargos». Producto y categoría son los de hoy, no los de la fecha de la venta. Un '
+        . 'documento con varios productos o categorías cuenta en la fila de cada uno (Docs.); el TOTAL lo cuenta una sola vez.';
 
     /** Título de la primera columna de una vista agrupada. La vista por documento no tiene: no agrupa. */
     public static function etiquetaGrupo(string $agrupar): string
@@ -93,14 +109,19 @@ class ReporteVentasSalida
             ];
         }
 
-        // Vertical: 195 mm útiles. El RNC solo aporta en la vista por cliente.
+        // Vertical: 195 mm útiles. El RNC solo aporta en la vista por cliente y las Unidades en las de producto y
+        // categoría; las dos se pagan con el ancho de la primera columna, y Base, ITBIS, Total y % total no se mueven.
+        $deLinea = in_array($agrupar, self::VISTAS_DE_LINEA, true);
         $columnas = [[
-            'ancho'  => $agrupar === 'cliente' ? 55 : 77,
+            'ancho'  => $agrupar === 'cliente' ? 55 : ($deLinea ? 59 : 77),
             'titulo' => self::etiquetaGrupo($agrupar),
             'campo'  => 'etiqueta',
         ]];
         if ($agrupar === 'cliente') {
             $columnas[] = ['ancho' => 22, 'titulo' => 'RNC', 'campo' => 'cliente_rnc'];
+        }
+        if ($deLinea) {
+            $columnas[] = ['ancho' => 18, 'titulo' => 'Unidades', 'campo' => 'unidades', 'alin' => 'R'];
         }
         $columnas[] = ['ancho' => 18, 'titulo' => 'Docs.',   'campo' => 'cantidad',   'alin' => 'R'];
         $columnas[] = ['ancho' => 28, 'titulo' => 'Base',    'campo' => 'base',       'alin' => 'R', 'dinero' => true];
@@ -156,7 +177,8 @@ class ReporteVentasSalida
 
     /**
      * Los párrafos de la nota al pie de la vista, uno por línea de texto: qué entra y qué no, cómo se suman los
-     * descuentos y, en la vista por hora, la cubeta «Sin hora registrada» y el reloj.
+     * descuentos y, según la vista, la cubeta «Sin hora registrada» y el reloj (hora) o las filas de cuadre y los
+     * nombres de hoy (producto y categoría).
      *
      * @return string[]
      */
@@ -165,6 +187,9 @@ class ReporteVentasSalida
         $notas = [self::NOTA_BASE, self::NOTA_DESCUENTOS];
         if ($agrupar === 'hora') {
             $notas[] = self::NOTA_HORA;
+        }
+        if (in_array($agrupar, self::VISTAS_DE_LINEA, true)) {
+            $notas[] = self::NOTA_LINEAS;
         }
         return $notas;
     }
@@ -277,6 +302,9 @@ class ReporteVentasSalida
                     $celdas[] = [(float) $valor, XlsxWriter::DINERO];
                 } elseif ($c['campo'] === 'cantidad') {
                     $celdas[] = (int) $valor;
+                } elseif ($c['campo'] === 'unidades') {
+                    // Número de verdad y con sus decimales (la cantidad de una línea es DECIMAL(12,3)): 26.5, 34 o -2.
+                    $celdas[] = round((float) $valor, 3);
                 } elseif ($c['campo'] === 'fecha') {
                     $marca = strtotime((string) $valor);
                     $celdas[] = $marca ? date('d/m/Y', $marca) : (string) $valor;

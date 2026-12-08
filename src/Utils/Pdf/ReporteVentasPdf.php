@@ -289,6 +289,10 @@ class ReporteVentasPdf extends FPDF
         if ($col['dinero']) {
             return number_format((float) $v, 2);
         }
+        if ($col['campo'] === 'unidades') {
+            // Hasta tres decimales (la cantidad de una línea es DECIMAL(12,3)) y sin ceros de más: 26.5, 34, -2.
+            return rtrim(rtrim(number_format((float) $v, 3), '0'), '.');
+        }
         if ($col['campo'] === 'fecha') {
             $ts = strtotime((string) $v);
             return $ts ? date('d/m/Y', $ts) : (string) $v;

@@ -25,7 +25,7 @@ require_once __DIR__ . '/../src/Models/ReporteVentasModel.php';
 require_once __DIR__ . '/../src/Utils/ReporteVentasSalida.php';
 
 /** Las vistas agrupadas que tienen salida hoy (la vista por documento va aparte). */
-const RV_VISTAS_AGRUPADAS = ['cliente', 'forma_pago', 'usuario', 'vendedor', 'caja', 'tipo', 'dia', 'mes', 'hora'];
+const RV_VISTAS_AGRUPADAS = ['cliente', 'forma_pago', 'usuario', 'vendedor', 'caja', 'tipo', 'dia', 'mes', 'hora', 'producto', 'categoria'];
 
 /** @return array{0: mixed, 1: ?Throwable} lo que devuelve $fn y la excepcion que lanzo, si lanzo. */
 function rv_intenta(callable $fn): array
@@ -139,12 +139,29 @@ function rv_pdf_dice(string $textos, string $s): bool
     return str_contains($textos, mb_convert_encoding($s, 'ISO-8859-1', 'UTF-8'));
 }
 
+/** ¿Alguna cadena del PDF es exactamente $s? Distingue la celda «26.5» de un «126.50» o de una nota que la nombra. */
+function rv_pdf_linea(string $textos, string $s): bool
+{
+    return in_array(mb_convert_encoding($s, 'ISO-8859-1', 'UTF-8'), explode("\n", $textos), true);
+}
+
 // ---------------------------------------------------------------------------
 echo "== Rotulos y nombres ==\n";
 
-wa_chk('etiquetas de grupo: las nueve vistas agrupadas', array_map([ReporteVentasSalida::class, 'etiquetaGrupo'], RV_VISTAS_AGRUPADAS) === [
-    'Cliente', 'Forma de pago', 'Usuario', 'Vendedor', 'Caja', 'Tipo de comprobante', 'Día', 'Mes', 'Hora',
+wa_chk('etiquetas de grupo: las once vistas agrupadas', array_map([ReporteVentasSalida::class, 'etiquetaGrupo'], RV_VISTAS_AGRUPADAS) === [
+    'Cliente', 'Forma de pago', 'Usuario', 'Vendedor', 'Caja', 'Tipo de comprobante', 'Día', 'Mes', 'Hora', 'Producto', 'Categoría',
 ]);
+wa_chk(
+    'toda vista del modelo tiene salida: el detalle y las agrupadas de esta prueba son las AGRUPACIONES del modelo',
+    (static function (): bool {
+        $estas = array_merge(['documento'], RV_VISTAS_AGRUPADAS);
+        $delModelo = ReporteVentasModel::AGRUPACIONES;
+        sort($estas);
+        sort($delModelo);
+        return $estas === $delModelo;
+    })(),
+    [array_merge(['documento'], RV_VISTAS_AGRUPADAS), ReporteVentasModel::AGRUPACIONES]
+);
 foreach (['documento', 'nada', ''] as $sinEtiqueta) {
     [, $error] = rv_intenta(static fn() => ReporteVentasSalida::etiquetaGrupo($sinEtiqueta));
     wa_chk("etiquetaGrupo('{$sinEtiqueta}'): una vista sin etiqueta de grupo es un error, no un texto vacio", $error instanceof InvalidArgumentException);
@@ -158,7 +175,9 @@ wa_chk('rotulos', ReporteVentasSalida::rotulo('documento') === 'Ventas'
     && ReporteVentasSalida::rotulo('cliente') === 'Ventas por cliente'
     && ReporteVentasSalida::rotulo('caja') === 'Ventas por caja'
     && ReporteVentasSalida::rotulo('mes') === 'Ventas por mes'
-    && ReporteVentasSalida::rotulo('hora') === 'Ventas por hora');
+    && ReporteVentasSalida::rotulo('hora') === 'Ventas por hora'
+    && ReporteVentasSalida::rotulo('producto') === 'Ventas por producto'
+    && ReporteVentasSalida::rotulo('categoria') === 'Ventas por categoría');
 wa_chk(
     'nombre de archivo y rango',
     ReporteVentasSalida::nombreArchivo('vendedor', '2026-12-01', '2026-12-07') === 'ventas_vendedor_2026-12-01_a_2026-12-07'
@@ -208,6 +227,20 @@ wa_chk(
     && $cli['orientacion'] === 'P',
     $cli
 );
+foreach (['producto' => 'Producto', 'categoria' => 'Categoría'] as $vistaDeLinea => $tituloDeLinea) {
+    $porLinea = ReporteVentasSalida::columnas($vistaDeLinea);
+    wa_chk(
+        "{$vistaDeLinea}: etiqueta, Unidades antes de Docs., Base, ITBIS, Total, % total; el primer ancho cede 18 mm para Unidades; 195 mm; vertical",
+        array_column($porLinea['columnas'], 'titulo') === [$tituloDeLinea, 'Unidades', 'Docs.', 'Base', 'ITBIS', 'Total', '% total']
+        && array_column($porLinea['columnas'], 'campo') === ['etiqueta', 'unidades', 'cantidad', 'base', 'itbis', 'total', 'porcentaje']
+        && array_column($porLinea['columnas'], 'ancho') === [59, 18, 18, 28, 26, 30, 16]
+        && array_sum(array_column($porLinea['columnas'], 'ancho')) === 195
+        && $porLinea['orientacion'] === 'P'
+        // Unidades es un numero a la derecha, no dinero: no lleva dos decimales fijos.
+        && ($porLinea['columnas'][1]['alin'] ?? null) === 'R' && empty($porLinea['columnas'][1]['dinero']),
+        $porLinea
+    );
+}
 $todasBien = true;
 $detalle = [];
 foreach (RV_VISTAS_AGRUPADAS as $vista) {
@@ -220,7 +253,7 @@ foreach (RV_VISTAS_AGRUPADAS as $vista) {
     $detalle[$vista] = $bien;
     $todasBien = $todasBien && $bien;
 }
-wa_chk('las nueve vistas agrupadas: titulo de la primera columna, 195 mm, vertical y tres columnas de dinero', $todasBien, $detalle);
+wa_chk('las once vistas agrupadas: titulo de la primera columna, 195 mm, vertical y tres columnas de dinero', $todasBien, $detalle);
 [, $errorColumnas] = rv_intenta(static fn() => ReporteVentasSalida::columnas('nada'));
 wa_chk('columnas de una vista que no existe: error', $errorColumnas instanceof InvalidArgumentException);
 
@@ -293,6 +326,35 @@ wa_chk(
     && count($notasVendedor) === 2 && !str_contains(implode("\n", $notasVendedor), 'Sin hora registrada')
     && count(ReporteVentasSalida::notas('documento')) === 2,
     ReporteVentasSalida::notas('hora')
+);
+$notasProducto = ReporteVentasSalida::notas('producto');
+$notasCategoria = ReporteVentasSalida::notas('categoria');
+$filasDeCuadre = ['Línea libre (sin producto)', 'Notas de crédito sin producto', 'Documentos sin líneas guardadas', 'Ajustes y otros cargos'];
+wa_chk(
+    'notas: producto y categoría traen, después de las de siempre, un párrafo que nombra las cuatro filas de cuadre',
+    count($notasProducto) === 3 && $notasProducto === $notasCategoria
+    && $notasProducto[0] === $notaBase && $notasProducto[1] === $notasVendedor[1]
+    && count(array_filter($filasDeCuadre, static fn(string $fila): bool => str_contains($notasProducto[2] ?? '', $fila))) === 4,
+    $notasProducto
+);
+wa_chk(
+    'notas: ese párrafo dice que el producto y la categoría son los de hoy y que un documento con varios productos cuenta en la fila de cada uno',
+    str_contains($notasProducto[2] ?? '', 'son los de hoy') && str_contains($notasProducto[2] ?? '', 'varios productos o categorías')
+    && str_contains($notasProducto[2] ?? '', 'una sola vez'),
+    $notasProducto[2] ?? null
+);
+wa_chk(
+    'notas: las filas de cuadre solo se explican en las vistas por línea',
+    (static function () use ($filasDeCuadre): bool {
+        foreach (array_merge(['documento'], array_diff(RV_VISTAS_AGRUPADAS, ['producto', 'categoria'])) as $vista) {
+            foreach ($filasDeCuadre as $fila) {
+                if (str_contains(implode("\n", ReporteVentasSalida::notas($vista)), $fila)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    })()
 );
 
 // ---------------------------------------------------------------------------
@@ -467,6 +529,124 @@ if (!extension_loaded('pdo_sqlite')) {
         $iTotalDetalle === null ? null : array_slice($hojaDetalle, $iTotalDetalle, 3)
     );
 
+    // -- Las vistas por línea: Unidades antes de Docs., y las filas de cuadre salen como cualquier otra fila.
+    $producto = $modelo()->reporte(RV_DESDE, RV_HASTA, 'producto');
+    $xlsxProducto = $xlsxDe($producto, 'producto');
+    $hojaProducto = rv_hoja($xlsxProducto);
+    $iTotalProducto = rv_fila_que_empieza_con($hojaProducto, 'TOTAL');
+    $filasProducto = $iTotalProducto === null ? [] : array_slice($hojaProducto, 4, $iTotalProducto - 5);
+    wa_chk(
+        'producto xlsx: rótulo, rango y encabezado con Unidades antes de Docs.',
+        ($hojaProducto[0][0] ?? null) === 'Ventas por producto' && ($hojaProducto[1][0] ?? null) === 'Del 30/11/2026 al 07/12/2026'
+        && ($hojaProducto[3] ?? null) === ['Producto', 'Unidades', 'Docs.', 'Base', 'ITBIS', 'Total', '% total'],
+        array_slice($hojaProducto, 0, 5)
+    );
+    wa_chk(
+        'producto xlsx: una fila por producto y las cuatro de cuadre, en el orden del modelo, con las unidades como número',
+        array_column($filasProducto, 0) === [
+            'Documentos sin líneas guardadas', 'Arroz selecto', 'Aceite 1 L', 'Martillo', 'Servicio técnico',
+            'Línea libre (sin producto)', 'Ajustes y otros cargos', 'Notas de crédito sin producto',
+        ]
+        && array_map('floatval', array_column($filasProducto, 1)) === [0.0, 34.0, 24.0, 3.0, 1.0, 2.0, 0.0, -2.0]
+        && preg_match('/<c r="B6"><v>34<\/v><\/c>/', rv_hoja_xml($xlsxProducto)) === 1,
+        $filasProducto
+    );
+    $iNotaSinProducto = rv_fila_que_empieza_con($hojaProducto, 'Notas de crédito sin producto');
+    $filaNotaSinProducto = $iNotaSinProducto === null ? [] : $hojaProducto[$iNotaSinProducto];
+    wa_chk(
+        'producto xlsx: «Notas de crédito sin producto» lleva -2 en Unidades, 1 documento y su dinero en negativo',
+        $iNotaSinProducto !== null && (float) $filaNotaSinProducto[1] === -2.0 && (int) $filaNotaSinProducto[2] === 1
+        && (float) $filaNotaSinProducto[3] === -200.0 && (float) $filaNotaSinProducto[4] === -36.0 && (float) $filaNotaSinProducto[5] === -236.0,
+        $filaNotaSinProducto
+    );
+    wa_chk(
+        'producto xlsx: el TOTAL son los totales (Unidades en blanco: sumar kilos con piezas no dice nada) y las filas suman el TOTAL al centavo',
+        $iTotalProducto !== null
+        && $hojaProducto[$iTotalProducto][1] === '' && (int) $hojaProducto[$iTotalProducto][2] === 12
+        && (float) $hojaProducto[$iTotalProducto][3] === 12450.0 && (float) $hojaProducto[$iTotalProducto][4] === 693.0
+        && (float) $hojaProducto[$iTotalProducto][5] === 13143.4 && $hojaProducto[$iTotalProducto][6] === '100%'
+        && round(array_sum(array_map('floatval', array_column($filasProducto, 3))), 2) === 12450.0
+        && round(array_sum(array_map('floatval', array_column($filasProducto, 4))), 2) === 693.0
+        && round(array_sum(array_map('floatval', array_column($filasProducto, 5))), 2) === 13143.4,
+        $iTotalProducto === null ? $hojaProducto : [$hojaProducto[$iTotalProducto], $filasProducto]
+    );
+    wa_chk(
+        'producto xlsx: bajo el TOTAL, las líneas informativas con su monto en la columna Total (la sexta) y después, las advertencias y las notas con la de las filas de cuadre',
+        $iTotalProducto !== null
+        && ($hojaProducto[$iTotalProducto + 1][0] ?? null) === 'Devoluciones (ya restadas del total)' && (float) ($hojaProducto[$iTotalProducto + 1][5] ?? 0) === 413.0
+        && ($hojaProducto[$iTotalProducto + 2][0] ?? null) === 'Descuentos (ya descontados)' && (float) ($hojaProducto[$iTotalProducto + 2][5] ?? 0) === 150.0
+        && array_slice($hojaProducto, $iTotalProducto + 3) === array_merge(
+            [[]],
+            array_map(static fn(string $a): array => [$a], $producto['advertencias']),
+            array_map(static fn(string $n): array => [$n], ReporteVentasSalida::notas('producto'))
+        ),
+        $iTotalProducto === null ? $hojaProducto : array_slice($hojaProducto, $iTotalProducto)
+    );
+    // Los rótulos de las filas de cuadre que dice la nota son los que el modelo pone en sus filas (no se copian a ojo).
+    $etiquetasDelModelo = array_column(array_filter($producto['filas'], static fn(array $f): bool => in_array($f['clave'], ['libre', 'nc_sin_producto', 'sin_lineas', 'ajustes'], true)), 'etiqueta');
+    wa_chk(
+        'notas de producto: nombran las cuatro filas de cuadre con el rótulo que el modelo les pone',
+        count($etiquetasDelModelo) === 4 && count(array_filter($etiquetasDelModelo, static fn(string $e): bool => str_contains(ReporteVentasSalida::notas('producto')[2] ?? '', $e))) === 4,
+        [$etiquetasDelModelo, ReporteVentasSalida::notas('producto')[2] ?? null]
+    );
+
+    $pdfProducto = $pdfDe($producto, 'producto');
+    $textosProducto = rv_pdf_textos($pdfProducto);
+    wa_chk(
+        'producto pdf: el rótulo, la columna Unidades, las cuatro filas de cuadre, el TOTAL y el párrafo de las notas',
+        str_starts_with($pdfProducto, '%PDF') && rv_pdf_dice($textosProducto, 'Ventas por producto') && rv_pdf_linea($textosProducto, 'Unidades')
+        && rv_pdf_linea($textosProducto, 'Línea libre (sin producto)') && rv_pdf_linea($textosProducto, 'Notas de crédito sin producto')
+        && rv_pdf_linea($textosProducto, 'Documentos sin líneas guardadas') && rv_pdf_linea($textosProducto, 'Ajustes y otros cargos')
+        && rv_pdf_dice($textosProducto, 'TOTAL (12 doc.)') && rv_pdf_dice($textosProducto, '13,143.40')
+        && rv_pdf_dice($textosProducto, mb_substr(ReporteVentasSalida::notas('producto')[2] ?? '#', 0, 40)),
+        $textosProducto
+    );
+    wa_chk(
+        'producto pdf: las unidades salen sin ceros de más (34, 24 y -2), no 34.000 ni 34.00',
+        rv_pdf_linea($textosProducto, '34') && rv_pdf_linea($textosProducto, '24') && rv_pdf_linea($textosProducto, '-2')
+        && !rv_pdf_linea($textosProducto, '34.000') && !rv_pdf_linea($textosProducto, '34.00') && !rv_pdf_linea($textosProducto, '-2.000'),
+        $textosProducto
+    );
+
+    $categoria = $modelo()->reporte(RV_DESDE, RV_HASTA, 'categoria');
+    $hojaCategoria = rv_hoja($xlsxDe($categoria, 'categoria'));
+    $iTotalCategoria = rv_fila_que_empieza_con($hojaCategoria, 'TOTAL');
+    $iSinCategoria = rv_fila_que_empieza_con($hojaCategoria, 'Sin categoría');
+    wa_chk(
+        'categoria xlsx: rótulo, encabezado, la fila «Sin categoría» con su unidad y el TOTAL son los totales',
+        ($hojaCategoria[0][0] ?? null) === 'Ventas por categoría' && ($hojaCategoria[3] ?? null) === ['Categoría', 'Unidades', 'Docs.', 'Base', 'ITBIS', 'Total', '% total']
+        && $iSinCategoria !== null && (float) $hojaCategoria[$iSinCategoria][1] === 1.0 && (float) $hojaCategoria[$iSinCategoria][5] === 708.0
+        && $iTotalCategoria !== null && (int) $hojaCategoria[$iTotalCategoria][2] === 12 && (float) $hojaCategoria[$iTotalCategoria][3] === 12450.0
+        && (float) $hojaCategoria[$iTotalCategoria][4] === 693.0 && (float) $hojaCategoria[$iTotalCategoria][5] === 13143.4,
+        $iTotalCategoria === null ? $hojaCategoria : [$iSinCategoria === null ? null : $hojaCategoria[$iSinCategoria], $hojaCategoria[$iTotalCategoria]]
+    );
+    $textosCategoria = rv_pdf_textos($pdfDe($categoria, 'categoria'));
+    wa_chk(
+        'categoria pdf: el rótulo, la columna Unidades, «Sin categoría» y las filas de cuadre',
+        rv_pdf_dice($textosCategoria, 'Ventas por categoría') && rv_pdf_linea($textosCategoria, 'Unidades') && rv_pdf_linea($textosCategoria, 'Sin categoría')
+        && rv_pdf_linea($textosCategoria, 'Línea libre (sin producto)') && rv_pdf_linea($textosCategoria, 'Notas de crédito sin producto'),
+        $textosCategoria
+    );
+
+    // -- Review Focus 2: las unidades son decimales (factura_items.quantity es DECIMAL(12,3)) y salen igual en las dos salidas.
+    $pdoDecimal = reporteVentasSqlite();
+    $pdoDecimal->exec('UPDATE factura_items SET quantity = 2.5 WHERE factura_id = 1 AND product_id = 1');
+    $productoDecimal = $modelo($pdoDecimal)->reporte(RV_DESDE, RV_HASTA, 'producto');
+    $hojaDecimal = rv_hoja($xlsxDe($productoDecimal, 'producto'));
+    $iArroz = rv_fila_que_empieza_con($hojaDecimal, 'Arroz selecto');
+    $pdfDecimal = $pdfDe($productoDecimal, 'producto');
+    $textosDecimal = rv_pdf_textos($pdfDecimal);
+    $posUnidades = rv_pdf_pos($pdfDecimal, '26.5');
+    $inicioUnidades = (10 + 59) * 2.8346;       // la columna Unidades va despues de los 59 mm de la primera
+    $finUnidades = (10 + 59 + 18) * 2.8346;
+    wa_chk(
+        'producto con 2.5 unidades: 26.5 en el Excel (número) y en el PDF (dentro de la columna Unidades), no 26 ni 27',
+        $iArroz !== null && $hojaDecimal[$iArroz][1] === '26.5'
+        && rv_pdf_linea($textosDecimal, '26.5') && !rv_pdf_linea($textosDecimal, '26') && !rv_pdf_linea($textosDecimal, '27')
+        && $posUnidades !== null && $posUnidades[0] >= $inicioUnidades && $posUnidades[0] < $finUnidades,
+        [$iArroz === null ? null : $hojaDecimal[$iArroz], $posUnidades, $inicioUnidades, $finUnidades]
+    );
+
     // -- Todas las vistas se exportan, en las dos salidas.
     $exportan = [];
     foreach (array_merge(['documento'], RV_VISTAS_AGRUPADAS) as $vista) {
@@ -480,7 +660,7 @@ if (!extension_loaded('pdo_sqlite')) {
 
     // -- Review Focus 1: un rango sin ventas se exporta igual.
     $vaciosBien = [];
-    foreach (['documento', 'vendedor', 'hora'] as $vista) {
+    foreach (['documento', 'vendedor', 'hora', 'producto', 'categoria'] as $vista) {
         $reporteVacio = $modelo()->reporte('2027-01-01', '2027-01-31', $vista);
         [$salida, $error] = rv_intenta(static fn(): array => [$xlsxDe($reporteVacio, $vista, '2027-01-01', '2027-01-31'), $pdfDe($reporteVacio, $vista, '2027-01-01', '2027-01-31')]);
         $hojaVacia = $error === null ? rv_hoja($salida[0]) : [];
@@ -489,7 +669,7 @@ if (!extension_loaded('pdo_sqlite')) {
             && ($hojaVacia[3][0] ?? null) === ReporteVentasSalida::columnas($vista)['columnas'][0]['titulo']
             && $iV !== null && (float) $hojaVacia[$iV][count($hojaVacia[3]) - ($vista === 'documento' ? 1 : 2)] === 0.0;
     }
-    wa_chk('un rango sin ventas: PDF y Excel salen igual (documento, vendedor y hora), con el encabezado y un TOTAL en 0', !in_array(false, $vaciosBien, true), $vaciosBien);
+    wa_chk('un rango sin ventas: PDF y Excel salen igual (documento, vendedor, hora, producto y categoría), con el encabezado y un TOTAL en 0', !in_array(false, $vaciosBien, true), $vaciosBien);
 
     // -- Review Focus 3: nombres con comillas, &, <, € y emoji no rompen ni el Excel ni el PDF.
     $nombreRaro = 'Ferretería "Alfa" & Hijos <SRL> € 😀';
@@ -504,6 +684,17 @@ if (!extension_loaded('pdo_sqlite')) {
         $hojaRara !== [] && in_array($nombreRaro, array_column($hojaRara, 0), true) && $errorPdfRaro === null && str_starts_with((string) $pdfRaro, '%PDF'),
         [array_column($hojaRara, 0), $errorPdfRaro === null ? null : $errorPdfRaro->getMessage()]
     );
+    // Lo mismo con el nombre de un producto y el de una categoría, que ahora tambien son filas.
+    $pdoRaroLinea = reporteVentasSqlite();
+    $pdoRaroLinea->prepare('UPDATE products SET nombre = ? WHERE id = 1')->execute([$nombreRaro]);
+    $pdoRaroLinea->prepare('UPDATE categories SET nombre = ? WHERE id = 1')->execute([$nombreRaro]);
+    $rarosBien = [];
+    foreach (['producto', 'categoria'] as $vista) {
+        $reporteRaro = $modelo($pdoRaroLinea)->reporte(RV_DESDE, RV_HASTA, $vista);
+        [$salidaRara, $errorRaro] = rv_intenta(static fn(): array => [$xlsxDe($reporteRaro, $vista), $pdfDe($reporteRaro, $vista)]);
+        $rarosBien[$vista] = $errorRaro === null && in_array($nombreRaro, array_column(rv_hoja($salidaRara[0]), 0), true) && str_starts_with($salidaRara[1], '%PDF');
+    }
+    wa_chk('producto y categoría con comillas, &, <, € y emoji: el xlsx se lee como XML con el nombre tal cual y el PDF sale', !in_array(false, $rarosBien, true), $rarosBien);
 }
 
 // ---------------------------------------------------------------------------
@@ -524,6 +715,18 @@ wa_chk(
 wa_chk(
     'controlador: el comentario ya no dice que vendedor y usuario son lo mismo, y nombra los filtros',
     !str_contains($controlador, 'son la misma agrupacion') && str_contains($controlador, 'forma_pago') && str_contains($controlador, 'caja'),
+);
+wa_chk(
+    'controlador: el comentario lista todas las vistas del modelo, tambien producto y categoria',
+    (static function () use ($controlador): bool {
+        $cabecera = substr($controlador, 0, (int) strpos($controlador, "header('Access-Control-Allow-Origin"));
+        foreach (ReporteVentasModel::AGRUPACIONES as $vista) {
+            if (!str_contains($cabecera, $vista)) {
+                return false;
+            }
+        }
+        return true;
+    })(),
 );
 
 wa_fin();
