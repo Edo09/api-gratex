@@ -8,8 +8,9 @@
  * convierte a su unidad), los rótulos, el nombre del archivo, el encabezado de filtros, las líneas informativas
  * bajo el total, las notas al pie, el porcentaje y el cuerpo del JSON.
  *
- * No toca la base de datos, FPDF ni XlsxWriter: recibe lo que devuelve ReporteVentasModel::reporte() y entrega
- * datos, así que se prueba sin servidor (tools/test_reporte_ventas_salida.php).
+ * No toca la base de datos: recibe lo que devuelve ReporteVentasModel::reporte() y entrega datos o bytes, así que se
+ * prueba sin servidor (tools/test_reporte_ventas_salida.php). pdf() y xlsx() arman los archivos con ReporteVentasPdf
+ * (FPDF) y XlsxWriter, que se cargan al usarlos: pedir solo columnas o rótulos no los carga.
  */
 class ReporteVentasSalida
 {
@@ -203,5 +204,130 @@ class ReporteVentasSalida
             'advertencias' => $reporte['advertencias'],
             'filas'        => $reporte['filas'],
         ];
+    }
+
+    /**
+     * El reporte en PDF (bytes): el encabezado con el membrete, el rótulo, el rango y los filtros; la tabla; la fila
+     * TOTAL con sus dos líneas informativas debajo; las advertencias y las notas al pie.
+     *
+     * @param array{filas: array, totales: array, advertencias: array, filtros?: array} $reporte
+     * @param array{razon_social?: string, rnc?: string}|null $emisor El membrete; sin él se lee de la base del tenant.
+     */
+    public static function pdf(array $reporte, string $agrupar, string $desde, string $hasta, ?array $emisor = null): string
+    {
+        require_once __DIR__ . '/Pdf/ReporteVentasPdf.php';
+
+        ['columnas' => $columnas, 'orientacion' => $orientacion] = self::columnas($agrupar);
+        $pdf = new ReporteVentasPdf($orientacion, $emisor);
+        $pdf->configurar(
+            self::rotulo($agrupar),
+            self::rango($desde, $hasta),
+            $columnas,
+            self::encabezadoFiltros($reporte['filtros'] ?? [])
+        );
+        $pdf->AddPage();
+        $pdf->tabla(self::filasDeLaVista($reporte, $agrupar), $reporte['totales']);
+        $pdf->lineasInformativas(self::lineasInformativas($reporte['totales']));
+        foreach ($reporte['advertencias'] as $advertencia) {
+            $pdf->aviso($advertencia);
+        }
+        foreach (self::notas($agrupar) as $nota) {
+            $pdf->notaAlPie($nota);
+        }
+        return $pdf->contenido();
+    }
+
+    /**
+     * El reporte en Excel (bytes): título, rango, los filtros si los hay, una fila en blanco y el encabezado (todo
+     * eso queda congelado); las filas; una fila en blanco; TOTAL con sus dos líneas informativas (el texto en la
+     * primera columna y el monto en la columna Total); una fila en blanco; las advertencias y cada nota en su fila.
+     *
+     * @param array{filas: array, totales: array, advertencias: array, filtros?: array} $reporte
+     */
+    public static function xlsx(array $reporte, string $agrupar, string $desde, string $hasta): string
+    {
+        require_once __DIR__ . '/XlsxWriter.php';
+
+        $columnas = self::columnas($agrupar)['columnas'];
+        $totales = $reporte['totales'];
+        $rotulo = self::rotulo($agrupar);
+        $filtros = self::encabezadoFiltros($reporte['filtros'] ?? []);
+
+        $x = new XlsxWriter($rotulo);
+        // mm -> "caracteres" de Excel: ~1.9 mm por caracter a 11pt Calibri.
+        $x->anchos(array_map(static fn(array $c): float => round($c['ancho'] / 1.9, 1), $columnas));
+
+        $x->fila([[$rotulo, XlsxWriter::TITULO]]);
+        $x->fila([self::rango($desde, $hasta)]);
+        $filasFijas = 4; // título, rango, la fila en blanco y el encabezado
+        if ($filtros !== '') {
+            $x->fila([$filtros]);
+            $filasFijas++;
+        }
+        $x->filaVacia();
+        $x->fila(array_map(static fn(array $c): array => [$c['titulo'], XlsxWriter::ENCABEZADO], $columnas));
+        $x->congelarFilas($filasFijas);
+
+        foreach (self::filasDeLaVista($reporte, $agrupar) as $fila) {
+            $celdas = [];
+            foreach ($columnas as $c) {
+                $valor = $fila[$c['campo']] ?? '';
+                if (!empty($c['dinero'])) {
+                    // Número de verdad, no texto: así se puede sumar y filtrar en Excel.
+                    $celdas[] = [(float) $valor, XlsxWriter::DINERO];
+                } elseif ($c['campo'] === 'cantidad') {
+                    $celdas[] = (int) $valor;
+                } elseif ($c['campo'] === 'fecha') {
+                    $marca = strtotime((string) $valor);
+                    $celdas[] = $marca ? date('d/m/Y', $marca) : (string) $valor;
+                } else {
+                    $celdas[] = (string) $valor;
+                }
+            }
+            $x->fila($celdas);
+        }
+
+        $x->filaVacia();
+        $pie = [];
+        foreach ($columnas as $i => $c) {
+            if ($i === 0) {
+                $pie[] = ['TOTAL', XlsxWriter::NEGRITA];
+            } elseif ($c['campo'] === 'cantidad') {
+                $pie[] = [(int) $totales['cantidad'], XlsxWriter::NEGRITA];
+            } elseif (in_array($c['campo'], ['base', 'itbis', 'total'], true)) {
+                $pie[] = [(float) $totales[$c['campo']], XlsxWriter::DINERO_TOT];
+            } elseif ($c['campo'] === 'porcentaje') {
+                $pie[] = ['100%', XlsxWriter::NEGRITA];
+            } else {
+                $pie[] = '';
+            }
+        }
+        $x->fila($pie);
+
+        // Las líneas informativas: el texto en la primera columna y el monto en la columna Total.
+        $columnaTotal = array_search('total', array_column($columnas, 'campo'), true);
+        foreach (self::lineasInformativas($totales) as [$texto, $monto]) {
+            $celdas = array_fill(0, count($columnas), '');
+            $celdas[0] = $texto;
+            $celdas[$columnaTotal] = [$monto, XlsxWriter::DINERO];
+            $x->fila($celdas);
+        }
+
+        $x->filaVacia();
+        foreach ($reporte['advertencias'] as $advertencia) {
+            $x->fila([$advertencia]);
+        }
+        foreach (self::notas($agrupar) as $nota) {
+            $x->fila([$nota]);
+        }
+        return $x->generar();
+    }
+
+    /** Las filas que se imprimen: el detalle tal cual; las vistas agrupadas, con su % del total general. */
+    private static function filasDeLaVista(array $reporte, string $agrupar): array
+    {
+        return $agrupar === 'documento'
+            ? $reporte['filas']
+            : self::conPorcentaje($reporte['filas'], (float) $reporte['totales']['total']);
     }
 }

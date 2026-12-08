@@ -21,13 +21,23 @@ class ReporteVentasPdf extends FPDF
     private array $columnas = [];
     private string $titulo = '';
     private string $subtitulo = '';
+    /** Línea de filtros del encabezado («Filtros: Caja Caja 2»); '' si el reporte no está filtrado. */
+    private string $filtros = '';
     private array $emisor = [];
     private ?string $logo = null;
+    /** Ya se imprimió un párrafo de la nota al pie: los siguientes van más pegados. */
+    private bool $hayNota = false;
 
-    public function __construct(string $orientacion)
+    /**
+     * @param array{razon_social?: string, rnc?: string}|null $emisor El membrete. Sin él se lee de la base del
+     *                                                                tenant; con él no se toca la base (pruebas).
+     */
+    public function __construct(string $orientacion, ?array $emisor = null)
     {
         parent::__construct($orientacion, 'mm', 'Letter');
-        $this->emisor = $this->cargarEmisor();
+        $this->emisor = $emisor !== null
+            ? ['razon_social' => (string) ($emisor['razon_social'] ?? ''), 'rnc' => (string) ($emisor['rnc'] ?? '')]
+            : $this->cargarEmisor();
         $this->logo = BrandingResolver::logoPath();
         $this->SetAutoPageBreak(true, 18);
         $this->AliasNbPages();
@@ -35,11 +45,14 @@ class ReporteVentasPdf extends FPDF
 
     /**
      * @param array<int,array{ancho:float,titulo:string,campo:string,alin?:string,dinero?:bool}> $columnas
+     * @param string $filtros Los filtros del reporte en una línea; si no está vacío se imprime en el encabezado
+     *                        de cada página, bajo el rango.
      */
-    public function configurar(string $titulo, string $subtitulo, array $columnas): void
+    public function configurar(string $titulo, string $subtitulo, array $columnas, string $filtros = ''): void
     {
         $this->titulo = $titulo;
         $this->subtitulo = $subtitulo;
+        $this->filtros = $filtros;
         $this->columnas = array_map(static fn(array $c): array => [
             'ancho'  => (float) $c['ancho'],
             'titulo' => (string) $c['titulo'],
@@ -64,6 +77,7 @@ class ReporteVentasPdf extends FPDF
         $this->SetFont('Arial', '', 8.5);
         $this->SetTextColor(90, 90, 90);
         $this->Cell($anchoUtil, 4, $this->enc($this->subtitulo), 0, 1, 'R');
+        $yDerecha = $this->GetY();
 
         // Identificacion del emisor a la izquierda, bajo el logo.
         $this->SetY(8 + ($this->logo !== null ? 14 : 0));
@@ -76,8 +90,20 @@ class ReporteVentasPdf extends FPDF
             $this->Cell($anchoUtil * 0.6, 3.6, 'RNC: ' . $this->emisor['rnc'], 0, 1, 'L');
         }
 
+        // Los filtros son una línea más del encabezado, a la derecha: bajo el rango o, si el bloque del emisor
+        // llega más abajo (con logo), bajo ese bloque para no pisarlo. Se repite en cada página: un papel
+        // filtrado que parece el negocio entero es un error de lectura.
+        $yBloques = max($yDerecha, $this->GetY());
+        if ($this->filtros !== '') {
+            $this->SetY($yBloques);
+            $this->SetFont('Arial', '', 8);
+            $this->SetTextColor(90, 90, 90);
+            $this->MultiCell($anchoUtil, 3.8, $this->enc($this->filtros), 0, 'R');
+            $yBloques = $this->GetY();
+        }
+
         $this->SetTextColor(0, 0, 0);
-        $this->SetY(max($this->GetY() + 3, 28));
+        $this->SetY(max($yBloques + 3, 28));
         $this->bandaColumnas();
     }
 
@@ -188,10 +214,45 @@ class ReporteVentasPdf extends FPDF
         $this->SetXY($this->lMargin, $y + 6.5);
     }
 
-    /** Nota al pie con las reglas del reporte: sin esto los totales no se pueden auditar. */
+    /**
+     * Bajo el TOTAL, una línea pequeña por cada [texto, monto]: el texto alineado a la derecha hasta la columna
+     * Total y el monto dentro de ella. Son informativas (lo devuelto ya está restado del total y lo descontado ya
+     * salió de la base): se imprimen para leerlas, no para sumarlas. Se llama después de tabla().
+     *
+     * @param array<int, array{0: string, 1: float|int|string}> $lineas
+     */
+    public function lineasInformativas(array $lineas): void
+    {
+        $hasta = 0.0;      // lo que mide la tabla antes de la columna Total
+        $anchoTotal = 0.0;
+        foreach ($this->columnas as $c) {
+            if ($c['campo'] === 'total') {
+                $anchoTotal = $c['ancho'];
+                break;
+            }
+            $hasta += $c['ancho'];
+        }
+
+        $this->SetFont('Arial', 'I', 7.5);
+        $this->SetTextColor(90, 90, 90);
+        foreach ($lineas as [$texto, $monto]) {
+            if ($this->GetY() + 4.5 > $this->PageBreakTrigger) {
+                $this->AddPage($this->CurOrientation);
+                $this->SetFont('Arial', 'I', 7.5);
+                $this->SetTextColor(90, 90, 90);
+            }
+            $this->SetX($this->lMargin);
+            $this->Cell($hasta, 4.5, $this->enc($texto), 0, 0, 'R');
+            $this->Cell($anchoTotal, 4.5, number_format((float) $monto, 2), 0, 1, 'R');
+        }
+        $this->SetTextColor(0, 0, 0);
+    }
+
+    /** Un párrafo de la nota al pie con las reglas del reporte: sin esto los totales no se pueden auditar. */
     public function notaAlPie(string $texto): void
     {
-        $this->Ln(4);
+        $this->Ln($this->hayNota ? 1.2 : 4);
+        $this->hayNota = true;
         $this->SetFont('Arial', '', 6.5);
         $this->SetTextColor(120, 120, 120);
         $this->MultiCell($this->anchoTabla(), 3.2, $this->enc($texto), 0, 'L');

@@ -5,8 +5,10 @@
  * notas al pie, el porcentaje y el cuerpo del JSON, que el PDF, el Excel y el controlador comparten. Sin servidor, sin
  * MySQL y sin tocar la .env.
  *
- * Casi todo son comprobaciones puras. La del cuerpo del JSON arma su reporte con el modelo sobre SQLite en memoria
- * (tools/lib_reporte_ventas_sqlite.php): sin pdo_sqlite esa se salta y el resto corre.
+ * Las primeras secciones son comprobaciones puras. El cuerpo del JSON, el PDF y el Excel arman su reporte con el modelo
+ * sobre SQLite en memoria (tools/lib_reporte_ventas_sqlite.php): sin pdo_sqlite esas se saltan y el resto corre. El
+ * Excel se lee de vuelta (el ZIP del .xlsx y su hoja) y el PDF se lee por su texto, como en test_cotizacion_estandar.php;
+ * el controlador se lee como texto: solo debe despachar.
  *
  * Uso:
  *   php -d extension=pdo_sqlite tools/test_reporte_ventas_salida.php
@@ -33,6 +35,108 @@ function rv_intenta(callable $fn): array
     } catch (Throwable $e) {
         return [null, $e];
     }
+}
+
+/** El XML de la hoja (xl/worksheets/sheet1.xml) de un .xlsx: se recorren las cabeceras locales del ZIP. */
+function rv_hoja_xml(string $xlsx): string
+{
+    $pos = 0;
+    $largo = strlen($xlsx);
+    while ($pos + 30 <= $largo && substr($xlsx, $pos, 4) === "PK\x03\x04") {
+        $metodo = unpack('v', substr($xlsx, $pos + 8, 2))[1];
+        $comprimido = unpack('V', substr($xlsx, $pos + 18, 4))[1];
+        $largoNombre = unpack('v', substr($xlsx, $pos + 26, 2))[1];
+        $largoExtra = unpack('v', substr($xlsx, $pos + 28, 2))[1];
+        $nombre = substr($xlsx, $pos + 30, $largoNombre);
+        $inicio = $pos + 30 + $largoNombre + $largoExtra;
+        $datos = substr($xlsx, $inicio, $comprimido);
+        if ($nombre === 'xl/worksheets/sheet1.xml') {
+            return $metodo === 8 ? (string) gzinflate($datos) : $datos;
+        }
+        $pos = $inicio + $comprimido;
+    }
+    return '';
+}
+
+/**
+ * Las filas de la hoja de un .xlsx: cada fila es la lista de sus celdas como texto ('' si esta vacia) y una fila
+ * separadora es []. Un XML que no se puede leer da [].
+ *
+ * @return array<int, string[]>
+ */
+function rv_hoja(string $xlsx): array
+{
+    $previo = libxml_use_internal_errors(true);
+    $xml = simplexml_load_string(rv_hoja_xml($xlsx));
+    libxml_clear_errors();
+    libxml_use_internal_errors($previo);
+    if ($xml === false) {
+        return [];
+    }
+    $filas = [];
+    foreach ($xml->sheetData->row as $fila) {
+        $celdas = [];
+        foreach ($fila->c as $c) {
+            preg_match('/^[A-Z]+/', (string) $c['r'], $letras);
+            $indice = 0;
+            foreach (str_split($letras[0]) as $letra) {
+                $indice = $indice * 26 + (ord($letra) - 64);
+            }
+            $celdas[$indice - 1] = isset($c->is) ? (string) $c->is->t : (string) $c->v;
+        }
+        $completa = [];
+        for ($i = 0, $hasta = $celdas === [] ? -1 : max(array_keys($celdas)); $i <= $hasta; $i++) {
+            $completa[] = $celdas[$i] ?? '';
+        }
+        $filas[] = $completa;
+    }
+    return $filas;
+}
+
+/** Indice de la primera fila de la hoja cuya primera celda es $texto, o null. */
+function rv_fila_que_empieza_con(array $hoja, string $texto): ?int
+{
+    foreach ($hoja as $i => $fila) {
+        if (($fila[0] ?? null) === $texto) {
+            return $i;
+        }
+    }
+    return null;
+}
+
+/** Todo el texto que imprime un PDF de FPDF: cada «(...) Tj» de sus paginas, sin escapes, uno por linea. */
+function rv_pdf_textos(string $pdf): string
+{
+    preg_match_all('/stream\r?\n(.*?)\r?\nendstream/s', $pdf, $flujos);
+    $texto = '';
+    foreach ($flujos[1] as $flujo) {
+        $plano = @gzuncompress($flujo);
+        preg_match_all('/\(((?:\\\\.|[^\\\\)])*)\) Tj/s', $plano === false ? $flujo : $plano, $cadenas);
+        foreach ($cadenas[1] as $cadena) {
+            $texto .= stripcslashes($cadena) . "\n";
+        }
+    }
+    return $texto;
+}
+
+/** [x, y] en puntos (y crece hacia ARRIBA) del primer texto del PDF que contiene $s (UTF-8), o null. */
+function rv_pdf_pos(string $pdf, string $s): ?array
+{
+    $escapado = strtr(mb_convert_encoding($s, 'ISO-8859-1', 'UTF-8'), ['\\' => '\\\\', '(' => '\\(', ')' => '\\)']);
+    preg_match_all('/stream\r?\n(.*?)\r?\nendstream/s', $pdf, $flujos);
+    foreach ($flujos[1] as $flujo) {
+        $plano = @gzuncompress($flujo);
+        if ($plano !== false && preg_match('/BT (-?[\d.]+) (-?[\d.]+) Td \([^)]*?' . preg_quote($escapado, '/') . '/s', $plano, $m)) {
+            return [(float) $m[1], (float) $m[2]];
+        }
+    }
+    return null;
+}
+
+/** ¿El texto del PDF (va en ISO-8859-1) trae $s, escrito en UTF-8? */
+function rv_pdf_dice(string $textos, string $s): bool
+{
+    return str_contains($textos, mb_convert_encoding($s, 'ISO-8859-1', 'UTF-8'));
 }
 
 // ---------------------------------------------------------------------------
@@ -197,7 +301,7 @@ echo "\n== Cuerpo del JSON ==\n";
 if (!extension_loaded('pdo_sqlite')) {
     echo "  [SALTA] falta pdo_sqlite: el cuerpo del JSON se arma con un reporte del modelo (php -d extension=pdo_sqlite tools/test_reporte_ventas_salida.php)\n";
 } else {
-    $modelo = static fn(): ReporteVentasModel => new ReporteVentasModel(reporteVentasSqlite());
+    $modelo = static fn(?PDO $pdo = null): ReporteVentasModel => new ReporteVentasModel($pdo ?? reporteVentasSqlite());
 
     $sinFiltros = $modelo()->reporte(RV_DESDE, RV_HASTA, 'vendedor');
     $cuerpo = ReporteVentasSalida::cuerpoJson($sinFiltros, RV_DESDE, RV_HASTA, 'vendedor');
@@ -228,5 +332,198 @@ if (!extension_loaded('pdo_sqlite')) {
     $jsonVacio = (string) json_encode(ReporteVentasSalida::cuerpoJson($vacio, '2030-01-01', '2030-01-02', 'vendedor'), JSON_UNESCAPED_UNICODE);
     wa_chk('JSON: un rango sin ventas sale con "filas":[] y "filtros":{}', str_contains($jsonVacio, '"filas":[]') && str_contains($jsonVacio, '"filtros":{}'), $jsonVacio);
 }
+
+// ---------------------------------------------------------------------------
+echo "\n== PDF y Excel ==\n";
+
+if (!extension_loaded('pdo_sqlite')) {
+    echo "  [SALTA] falta pdo_sqlite: el PDF y el Excel se arman con un reporte del modelo (php -d extension=pdo_sqlite tools/test_reporte_ventas_salida.php)\n";
+} else {
+    $emisor = ['razon_social' => 'Empresa de Prueba SRL', 'rnc' => '101000000'];
+    $xlsxDe = static fn(array $reporte, string $vista, string $desde = RV_DESDE, string $hasta = RV_HASTA): string => ReporteVentasSalida::xlsx($reporte, $vista, $desde, $hasta);
+    $pdfDe = static fn(array $reporte, string $vista, string $desde = RV_DESDE, string $hasta = RV_HASTA): string => ReporteVentasSalida::pdf($reporte, $vista, $desde, $hasta, $emisor);
+
+    // -- La vista por vendedor, sin filtros.
+    $vendedor = $modelo()->reporte(RV_DESDE, RV_HASTA, 'vendedor');
+    $xlsx = $xlsxDe($vendedor, 'vendedor');
+    $hoja = rv_hoja($xlsx);
+    wa_chk(
+        'xlsx: empieza con PK y el título, el rango y el encabezado son los de la vista',
+        str_starts_with($xlsx, 'PK') && ($hoja[0][0] ?? null) === 'Ventas por vendedor' && ($hoja[1][0] ?? null) === 'Del 30/11/2026 al 07/12/2026'
+        && ($hoja[2] ?? null) === [] && ($hoja[3] ?? null) === ['Vendedor', 'Docs.', 'Base', 'ITBIS', 'Total', '% total'],
+        array_slice($hoja, 0, 5)
+    );
+    $iTotal = rv_fila_que_empieza_con($hoja, 'TOTAL');
+    wa_chk(
+        'xlsx: TOTAL y, justo debajo, las dos líneas informativas con su monto en la columna Total',
+        $iTotal !== null
+        && (int) $hoja[$iTotal][1] === 12 && (float) $hoja[$iTotal][2] === 12450.0 && (float) $hoja[$iTotal][3] === 693.0
+        && (float) $hoja[$iTotal][4] === 13143.4 && $hoja[$iTotal][5] === '100%'
+        && ($hoja[$iTotal + 1][0] ?? null) === 'Devoluciones (ya restadas del total)' && (float) ($hoja[$iTotal + 1][4] ?? 0) === 413.0
+        && ($hoja[$iTotal + 2][0] ?? null) === 'Descuentos (ya descontados)' && (float) ($hoja[$iTotal + 2][4] ?? 0) === 150.0,
+        $iTotal === null ? $hoja : array_slice($hoja, $iTotal, 3)
+    );
+    wa_chk(
+        'xlsx: después de las líneas informativas, una fila en blanco, las advertencias y cada nota en su fila',
+        $iTotal !== null && array_slice($hoja, $iTotal + 3) === array_merge(
+            [[]],
+            array_map(static fn(string $a): array => [$a], $vendedor['advertencias']),
+            array_map(static fn(string $n): array => [$n], ReporteVentasSalida::notas('vendedor'))
+        ) && $vendedor['advertencias'] !== [],
+        $iTotal === null ? $hoja : array_slice($hoja, $iTotal + 3)
+    );
+    wa_chk(
+        'xlsx: sin filtros no hay fila «Filtros:» y el encabezado queda congelado con las 4 filas de arriba',
+        rv_fila_que_empieza_con($hoja, 'Filtros: Caja Caja 2') === null && count(array_filter($hoja, static fn(array $f): bool => str_starts_with($f[0] ?? '', 'Filtros:'))) === 0
+        && str_contains(rv_hoja_xml($xlsx), 'ySplit="4"'),
+        array_slice($hoja, 0, 5)
+    );
+
+    $conFiltro = $modelo()->reporte(RV_DESDE, RV_HASTA, 'vendedor', ['caja' => '2']);
+    $xlsxFiltrado = $xlsxDe($conFiltro, 'vendedor');
+    $hojaFiltrada = rv_hoja($xlsxFiltrado);
+    wa_chk(
+        'xlsx: con ["caja"=>"2"] hay «Filtros: Caja Caja 2» entre el rango y el encabezado, y se congelan 5 filas',
+        ($hojaFiltrada[2][0] ?? null) === 'Filtros: Caja Caja 2' && ($hojaFiltrada[3] ?? null) === [] && ($hojaFiltrada[4][0] ?? null) === 'Vendedor'
+        && str_contains(rv_hoja_xml($xlsxFiltrado), 'ySplit="5"'),
+        array_slice($hojaFiltrada, 0, 6)
+    );
+
+    $textos = rv_pdf_textos($pdfDe($vendedor, 'vendedor'));
+    $pdf = $pdfDe($vendedor, 'vendedor');
+    wa_chk(
+        'pdf: empieza con %PDF y trae las dos líneas informativas con su monto',
+        str_starts_with($pdf, '%PDF') && rv_pdf_dice($textos, 'Devoluciones (ya restadas del total)') && rv_pdf_dice($textos, 'Descuentos (ya descontados)')
+        && rv_pdf_dice($textos, '413.00') && rv_pdf_dice($textos, '150.00'),
+        $textos
+    );
+    wa_chk(
+        'pdf: el membrete del emisor, el rótulo, el rango, el total y las notas',
+        rv_pdf_dice($textos, 'Empresa de Prueba SRL') && rv_pdf_dice($textos, 'RNC: 101000000') && rv_pdf_dice($textos, 'Ventas por vendedor')
+        && rv_pdf_dice($textos, 'Del 30/11/2026 al 07/12/2026') && rv_pdf_dice($textos, 'TOTAL (12 doc.)') && rv_pdf_dice($textos, '13,143.40')
+        && rv_pdf_dice($textos, 'Incluye facturas de venta (E31') && rv_pdf_dice($textos, 'Los descuentos se suman tal como'),
+        $textos
+    );
+    $orden = array_map(static fn(string $s): int|false => strpos($textos, mb_convert_encoding($s, 'ISO-8859-1', 'UTF-8')), [
+        'TOTAL (12 doc.)', 'Devoluciones (ya restadas del total)', 'Descuentos (ya descontados)', '1 documento(s) sin líneas', 'Incluye facturas de venta (E31',
+    ]);
+    wa_chk('pdf: en el orden TOTAL, líneas informativas, advertencias y notas', !in_array(false, $orden, true) && $orden === array_values(array_unique($orden)) && $orden === (static function (array $o): array { sort($o); return $o; })($orden), $orden);
+    wa_chk('pdf: sin filtros no dice «Filtros:»', !rv_pdf_dice($textos, 'Filtros:'));
+    $pdfFiltrado = $pdfDe($modelo()->reporte(RV_DESDE, RV_HASTA, 'vendedor', ['vendedor' => 'usr:2']), 'vendedor');
+    wa_chk('pdf: filtrado, el encabezado dice «Filtros: Vendedor Ana Pérez»', rv_pdf_dice(rv_pdf_textos($pdfFiltrado), 'Filtros: Vendedor Ana Pérez'), rv_pdf_textos($pdfFiltrado));
+
+    // La posicion (en puntos; 1 mm = 2.8346 pt; y crece hacia arriba): no hay visor de PDF aqui, asi que el diseno se
+    // comprueba sobre el flujo. La tabla de vendedor mide 77+18+28+26 = 149 mm antes de la columna Total y esta mide 30.
+    $yFiltros = rv_pdf_pos($pdfFiltrado, 'Filtros: Vendedor Ana Pérez')[1] ?? null;
+    $yBanda = rv_pdf_pos($pdfFiltrado, 'Docs.')[1] ?? null;
+    wa_chk('pdf: la línea de filtros queda sobre la banda de columnas', $yFiltros !== null && $yBanda !== null && $yFiltros > $yBanda, [$yFiltros, $yBanda]);
+    $inicioTotal = (10 + 149) * 2.8346;
+    $finTotal = (10 + 149 + 30) * 2.8346;
+    $posTotal = rv_pdf_pos($pdf, 'TOTAL (12 doc.)');
+    $posDevoluciones = rv_pdf_pos($pdf, '413.00');
+    $posDescuentos = rv_pdf_pos($pdf, '150.00');
+    $posTextoDevoluciones = rv_pdf_pos($pdf, 'Devoluciones (ya restadas del total)');
+    wa_chk(
+        'pdf: los montos informativos caen dentro de la columna Total, cada uno debajo del anterior, y su texto queda a la izquierda',
+        $posTotal !== null && $posDevoluciones !== null && $posDescuentos !== null && $posTextoDevoluciones !== null
+        && $posDevoluciones[0] >= $inicioTotal && $posDevoluciones[0] < $finTotal && $posDescuentos[0] >= $inicioTotal && $posDescuentos[0] < $finTotal
+        && $posDevoluciones[1] < $posTotal[1] && $posDescuentos[1] < $posDevoluciones[1]
+        && $posTextoDevoluciones[0] < $inicioTotal && abs($posTextoDevoluciones[1] - $posDevoluciones[1]) < 0.01,
+        [$posTotal, $posDevoluciones, $posDescuentos, $posTextoDevoluciones, $inicioTotal, $finTotal]
+    );
+
+    // -- El detalle.
+    $detalle = $modelo()->reporte(RV_DESDE, RV_HASTA, 'documento');
+    $xlsxDetalle = $xlsxDe($detalle, 'documento');
+    $hojaDetalle = rv_hoja($xlsxDetalle);
+    $textosDetalle = rv_pdf_textos($pdfDe($detalle, 'documento'));
+    wa_chk(
+        'detalle: el PDF y el Excel dicen Vendedor y no Usuario',
+        ($hojaDetalle[3] ?? null) === ['Fecha', 'Documento', 'Tipo', 'Cliente', 'Forma de pago', 'Vendedor', 'Estado', 'Base', 'ITBIS', 'Total']
+        && rv_pdf_dice($textosDetalle, 'Vendedor') && !rv_pdf_dice($textosDetalle, 'Usuario')
+        && rv_pdf_dice($textosDetalle, 'Carla Cajera') && rv_pdf_dice($textosDetalle, 'Luis Gómez'),
+        [$hojaDetalle[3] ?? null, $textosDetalle]
+    );
+    wa_chk(
+        'detalle xlsx: la fecha como DD/MM/AAAA, el vendedor en su columna y el dinero como número',
+        array_slice($hojaDetalle[4] ?? [], 0, 7) === ['30/11/2026', 'E310000000001', 'E31', 'Ferretería Alfa SRL', 'Contado', 'Luis Gómez', 'ACEPTADO']
+        && array_map('floatval', array_slice($hojaDetalle[4] ?? [], 7)) === [1500.0, 90.0, 1590.0]
+        && preg_match('/<c r="H5" s="2"><v>1500<\/v><\/c>/', rv_hoja_xml($xlsxDetalle)) === 1,
+        $hojaDetalle[4] ?? null
+    );
+    $filaNota = null;
+    foreach ($hojaDetalle as $fila) {
+        if (($fila[1] ?? null) === 'E340000000006') {
+            $filaNota = $fila;
+        }
+    }
+    wa_chk('detalle xlsx: una nota de crédito sale como número negativo', $filaNota !== null && (float) $filaNota[9] === -236.0 && $filaNota[2] === 'E34', $filaNota);
+    $iTotalDetalle = rv_fila_que_empieza_con($hojaDetalle, 'TOTAL');
+    wa_chk(
+        'detalle xlsx: sus líneas informativas llevan el monto en la columna Total (la décima)',
+        $iTotalDetalle !== null && (float) $hojaDetalle[$iTotalDetalle][9] === 13143.4
+        && ($hojaDetalle[$iTotalDetalle + 1][0] ?? null) === 'Devoluciones (ya restadas del total)' && (float) ($hojaDetalle[$iTotalDetalle + 1][9] ?? 0) === 413.0
+        && ($hojaDetalle[$iTotalDetalle + 2][0] ?? null) === 'Descuentos (ya descontados)' && (float) ($hojaDetalle[$iTotalDetalle + 2][9] ?? 0) === 150.0,
+        $iTotalDetalle === null ? null : array_slice($hojaDetalle, $iTotalDetalle, 3)
+    );
+
+    // -- Todas las vistas se exportan, en las dos salidas.
+    $exportan = [];
+    foreach (array_merge(['documento'], RV_VISTAS_AGRUPADAS) as $vista) {
+        $reporte = $modelo()->reporte(RV_DESDE, RV_HASTA, $vista);
+        $hojaVista = rv_hoja($xlsxDe($reporte, $vista));
+        $iT = rv_fila_que_empieza_con($hojaVista, 'TOTAL');
+        $exportan[$vista] = str_starts_with($pdfDe($reporte, $vista), '%PDF') && $iT !== null
+            && ($hojaVista[0][0] ?? null) === ReporteVentasSalida::rotulo($vista) && (float) $hojaVista[$iT][count($hojaVista[3]) - ($vista === 'documento' ? 1 : 2)] === 13143.4;
+    }
+    wa_chk('todas las vistas: PDF y Excel salen, con su rótulo y el total de la columna Total', !in_array(false, $exportan, true), $exportan);
+
+    // -- Review Focus 1: un rango sin ventas se exporta igual.
+    $vaciosBien = [];
+    foreach (['documento', 'vendedor', 'hora'] as $vista) {
+        $reporteVacio = $modelo()->reporte('2027-01-01', '2027-01-31', $vista);
+        [$salida, $error] = rv_intenta(static fn(): array => [$xlsxDe($reporteVacio, $vista, '2027-01-01', '2027-01-31'), $pdfDe($reporteVacio, $vista, '2027-01-01', '2027-01-31')]);
+        $hojaVacia = $error === null ? rv_hoja($salida[0]) : [];
+        $iV = rv_fila_que_empieza_con($hojaVacia, 'TOTAL');
+        $vaciosBien[$vista] = $error === null && str_starts_with($salida[0], 'PK') && str_starts_with($salida[1], '%PDF')
+            && ($hojaVacia[3][0] ?? null) === ReporteVentasSalida::columnas($vista)['columnas'][0]['titulo']
+            && $iV !== null && (float) $hojaVacia[$iV][count($hojaVacia[3]) - ($vista === 'documento' ? 1 : 2)] === 0.0;
+    }
+    wa_chk('un rango sin ventas: PDF y Excel salen igual (documento, vendedor y hora), con el encabezado y un TOTAL en 0', !in_array(false, $vaciosBien, true), $vaciosBien);
+
+    // -- Review Focus 3: nombres con comillas, &, <, € y emoji no rompen ni el Excel ni el PDF.
+    $nombreRaro = 'Ferretería "Alfa" & Hijos <SRL> € 😀';
+    $pdoRaro = reporteVentasSqlite();
+    $pdoRaro->prepare('UPDATE clients SET company_name = ? WHERE id = 1')->execute([$nombreRaro]);
+    $porCliente = $modelo($pdoRaro)->reporte(RV_DESDE, RV_HASTA, 'cliente');
+    $xlsxRaro = $xlsxDe($porCliente, 'cliente');
+    $hojaRara = rv_hoja($xlsxRaro);
+    [$pdfRaro, $errorPdfRaro] = rv_intenta(static fn(): string => $pdfDe($porCliente, 'cliente'));
+    wa_chk(
+        'nombre con comillas, &, <, € y emoji: el xlsx se lee como XML y la celda dice el nombre tal cual; el PDF sale',
+        $hojaRara !== [] && in_array($nombreRaro, array_column($hojaRara, 0), true) && $errorPdfRaro === null && str_starts_with((string) $pdfRaro, '%PDF'),
+        [array_column($hojaRara, 0), $errorPdfRaro === null ? null : $errorPdfRaro->getMessage()]
+    );
+}
+
+// ---------------------------------------------------------------------------
+echo "\n== El controlador solo despacha ==\n";
+
+$controlador = (string) file_get_contents(__DIR__ . '/../src/Controllers/reporteVentasController.php');
+wa_chk(
+    'controlador: lee los filtros con filtrosDesdeConsulta y entrega con ReporteVentasSalida',
+    str_contains($controlador, 'ReporteVentasModel::filtrosDesdeConsulta(') && str_contains($controlador, 'ReporteVentasSalida::cuerpoJson(')
+    && str_contains($controlador, 'ReporteVentasSalida::pdf(') && str_contains($controlador, 'ReporteVentasSalida::xlsx(')
+    && str_contains($controlador, 'ReporteVentasSalida::nombreArchivo(')
+);
+wa_chk(
+    'controlador: ya no define columnas, notas ni «Usuario / vendedor», ni arma el PDF o el Excel',
+    !str_contains($controlador, "'ancho'") && !str_contains($controlador, "'campo'") && !str_contains($controlador, 'Usuario / vendedor')
+    && !str_contains($controlador, 'new XlsxWriter') && !str_contains($controlador, 'new ReporteVentasPdf') && !str_contains($controlador, 'No es un formato de envío'),
+);
+wa_chk(
+    'controlador: el comentario ya no dice que vendedor y usuario son lo mismo, y nombra los filtros',
+    !str_contains($controlador, 'son la misma agrupacion') && str_contains($controlador, 'forma_pago') && str_contains($controlador, 'caja'),
+);
 
 wa_fin();
