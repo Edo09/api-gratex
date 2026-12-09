@@ -353,15 +353,15 @@ Consume este endpoint completo:
 - Tocar una fila de las vistas cliente, vendedor, forma de pago, tipo o caja la aplica como filtro
   y salta al detalle. En cliente, una fila sin `clave` (consumidor final) aplica `cliente=sin`.
 - Las tarjetas de totales: base, ITBIS, total, **devoluciones** y **descuentos**.
-- `vendedor` y `caja` en el detalle (en lugar del usuario), y `unidades` y `sku` en `producto` y
-  `categoria`, con las filas de cuadre (`libre`, `nc_sin_producto`, `sin_lineas`, `ajustes`) en tono
-  tenue.
+- `vendedor` y `caja` en el detalle (en lugar del usuario); `unidades` en `producto` y `categoria`, y
+  `sku` solo en `producto`; las filas de cuadre (`libre`, `nc_sin_producto`, `sin_lineas`,
+  `ajustes`) en tono tenue.
 - Un gráfico de barras en `dia`, `mes` y `hora`, con 2 a 31 periodos y alguno con ventas.
 
-La tabla se elige por el `agrupar` **de la respuesta**, no por la pestaña: al cambiar de pestaña la
-respuesta anterior sigue a la vista hasta que llega la nueva, y mostrarla pondría filas de una vista
-bajo las columnas de otra. Al cambiar un filtro o una fecha, lo de antes se deja ver y se atenúa
-mientras llega lo nuevo.
+La tabla se elige por el `agrupar` **de la respuesta**, no por el de la pestaña: al cambiar de
+pestaña la respuesta anterior sigue en pantalla hasta que llega la nueva, y con la tabla de la
+pestaña nueva saldrían filas de una vista bajo las columnas de otra. Al cambiar un filtro o una
+fecha, lo de antes se deja ver y se atenúa mientras llega lo nuevo.
 
 **Orden de despliegue:** primero este API, con las migraciones 030 y 040 en cada base de tenant;
 después la pantalla. Con la pantalla antes, las pestañas nuevas reciben un 400 de un API viejo. De
