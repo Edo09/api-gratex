@@ -336,17 +336,37 @@ un año de un POS concurrido puede ser enorme; las vistas agrupadas no lo empeor
 
 ## Frontend
 
-`src/features/reports/VentasView.tsx` (repo `fiscalo`), colgado de **Reportes › Ventas**.
-Rango de fechas + pestañas para las cuatro vistas de siempre + tarjetas de totales +
-botones de descarga (PDF y Excel).
+`src/features/reports/VentasView.tsx` (repo `fiscalo`), colgado de **Reportes › Ventas**. Está en
+`main` desde el 2026-12-09 (`1bcf25e`). Cómo se arma, sus archivos y la lista de lo que hay que
+mirar al desplegar están en `docs/reporte-ventas-frontend.md` de ese repositorio.
 
-**La pantalla no se ha tocado.** La respuesta del API solo crece (`filtros`,
-`totales.devoluciones`, `totales.descuentos`, y `vendedor` y `caja` en el detalle), así que la
-pantalla actual sigue funcionando; pero las vistas y los filtros nuevos todavía no tienen
-pestaña ni selector. Las descargas sí traen todo lo nuevo (se piden con `agrupar` y los filtros
-en la URL). Antes de desplegar hay que abrir la pantalla de ventas contra el API nuevo y
-comprobar que se ve igual: ese contrato es aditivo para no romperla, pero no se ha probado
-contra ella.
+Consume este endpoint completo:
+
+- Las **doce vistas**: cinco pestañas (detalle, cliente, vendedor, producto y categoría) y «Más ▾»
+  con las otras siete (forma de pago, tipo de comprobante, caja, usuario, día, mes y hora).
+- Los **cinco filtros** (`cliente`, `vendedor`, `forma_pago`, `tipo`, `caja`), de uno por filtro, en
+  un panel «Filtrar» con chips bajo las fechas. Valen para todas las vistas y viajan igual en las
+  descargas, así que el PDF y el Excel traen lo mismo que la pantalla. Cambiar de pestaña o de
+  fechas no los quita. Las listas de cliente, vendedor y caja salen de las propias vistas agrupadas
+  del rango (la `clave` de cada fila es el valor del filtro, y no piden permisos de otros módulos);
+  las de forma de pago y tipo son las fijas de este API.
+- Tocar una fila de las vistas cliente, vendedor, forma de pago, tipo o caja la aplica como filtro
+  y salta al detalle. En cliente, una fila sin `clave` (consumidor final) aplica `cliente=sin`.
+- Las tarjetas de totales: base, ITBIS, total, **devoluciones** y **descuentos**.
+- `vendedor` y `caja` en el detalle (en lugar del usuario), y `unidades` y `sku` en `producto` y
+  `categoria`, con las filas de cuadre (`libre`, `nc_sin_producto`, `sin_lineas`, `ajustes`) en tono
+  tenue.
+- Un gráfico de barras en `dia`, `mes` y `hora`, con 2 a 31 periodos y alguno con ventas.
+
+La tabla se elige por el `agrupar` **de la respuesta**, no por la pestaña: al cambiar de pestaña la
+respuesta anterior sigue a la vista hasta que llega la nueva, y mostrarla pondría filas de una vista
+bajo las columnas de otra. Al cambiar un filtro o una fecha, lo de antes se deja ver y se atenúa
+mientras llega lo nuevo.
+
+**Orden de despliegue:** primero este API, con las migraciones 030 y 040 en cada base de tenant;
+después la pantalla. Con la pantalla antes, las pestañas nuevas reciben un 400 de un API viejo. De
+la pantalla se probó su lógica pura (pruebas de Node), `typecheck` y `eslint`; el recorrido contra
+el API nuevo es manual y está en la lista de `docs/reporte-ventas-frontend.md`.
 
 El rango no puede quedar invertido: mover un extremo más allá del otro lo
 arrastra, así que no hay estado de error que mostrar ni petición que el API vaya a
@@ -457,8 +477,10 @@ Los tres corren en CI (`.github/workflows/express-api.yml`).
 
 ## Pendiente
 
-- **La pantalla de `fiscalo`:** pestañas para las vistas nuevas (también `producto` y
-  `categoria`, que traen `unidades` y, en `producto`, `sku`) y selectores para los filtros.
+- **Ver la pantalla de `fiscalo` contra este API:** su lógica tiene pruebas de Node, pero no se
+  ha recorrido con el API nuevo. La lista de lo que hay que mirar (cada pestaña, los filtros, las
+  descargas con la línea «Filtros: …», la vista de teléfono) está en su
+  `docs/reporte-ventas-frontend.md`, sección «Antes de empujar».
 - Un vendedor *elegido* en cada factura (distinto de quien digitó o cobró) exige decidir el
   modelo (catálogo propio de vendedores, o elegido entre los usuarios) y agregar
   `facturas.vendedor_id` + el selector en el formulario. El histórico no se puede rellenar:
