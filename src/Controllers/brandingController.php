@@ -97,6 +97,11 @@ function brCurrent(int $tenantId): array
         // no puede mostrarla. No depende del tenant: es una capacidad del
         // codigo, no un ajuste; el front solo la mira en el formato 'ferreteria'.
         'cotizacion_descuento' => true,
+        // Este backend entiende `emitir: false` en el alta de gastos y compras (se guardan «Por emitir», sin enviarse a
+        // la DGII) y POST /api/gastos/{id}/emitir (enviarlos despues). El front solo ofrece el interruptor «Emitir a la
+        // DGII» y el boton «Enviar a la DGII» si lee esto en true: un backend anterior ignora `emitir` y enviaria a la
+        // DGII un comprobante que la persona quiso dejar sin enviar. Capacidad del codigo, no del tenant.
+        'gastos_envio_diferido' => true,
         // POS activo para la empresa (master.tenants.pos_enabled, migracion
         // master 012): con esto el front decide si muestra el boton POS (A1).
         // Solo lectura: se activa por SQL. Sin la columna, nadie tiene POS.

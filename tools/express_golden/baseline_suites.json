@@ -157,6 +157,27 @@
             "saltadas": 0,
             "pinned": false,
             "estado": "OK"
+        },
+        "test_gastos_envio_reglas.php": {
+            "total": 106,
+            "fallos": 0,
+            "saltadas": 0,
+            "pinned": false,
+            "estado": "OK"
+        },
+        "test_gastos_envio_diferido.php": {
+            "total": 77,
+            "fallos": 0,
+            "saltadas": 0,
+            "pinned": false,
+            "estado": "OK"
+        },
+        "test_gastos_envio_cableado.php": {
+            "total": 36,
+            "fallos": 0,
+            "saltadas": 0,
+            "pinned": false,
+            "estado": "OK"
         }
     }
 }

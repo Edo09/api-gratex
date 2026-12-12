@@ -70,6 +70,7 @@ asistentes IA ver `CLAUDE.md` en la raíz.
 |---|---|
 | [specs/pos.md](specs/pos.md) | POS en `pos.fiscalpoint.com.do`: requisitos con criterios de aceptación, registro de decisiones, diseño técnico, fase 0 y plan hasta el piloto (2026-11-05) |
 | [specs/reporte-ventas-ampliado.md](specs/reporte-ventas-ampliado.md) | Reporte de ventas ampliado (aprobada 2026-12-08): vistas por vendedor, caja, tipo, día, mes y hora (entrega 1) y por producto y categoría (entrega 2), cinco filtros, devoluciones y descuentos, rendimiento (migración 043), alternativas y decisiones |
+| [specs/compras-gastos-pagina.md](specs/compras-gastos-pagina.md) | Registrar gastos y compras en una página (ya no un modal), «solo el total» para un E31 recibido y envío diferido a la DGII (interruptor «Emitir a la DGII» + botón verde «Enviar a la DGII»; aprobada 2026-12-12): alternativas y decisiones |
 
 ### `integrations/`
 | Doc | Para qué |

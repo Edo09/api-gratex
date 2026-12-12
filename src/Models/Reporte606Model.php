@@ -169,10 +169,15 @@ class Reporte606Model
     private function fetchGastos(string $ini, string $fin, ?string $ambiente): array
     {
         // gastos.ambiente puede ser NULL en compras recibidas (sin emision) -> incluirlos.
+        // Un gasto guardado «Por emitir» (envio diferido, o con el guard apagado) todavia no tiene e-NCF: no hay
+        // comprobante que declarar y saldria como una fila sin NCF. Entra al 606 cuando se envia (ahi gastos.fecha pasa
+        // al dia del envio). ERROR si entra: es un envio dudoso y su advertencia («comprobante sin NCF») es el aviso
+        // para conciliarlo.
         $sql = "SELECT id, tipo_gasto, tipo_bienes_servicios, ncf, rnc_proveedor, nombre_proveedor,
                        fecha, subtotal, itbis, total, categoria, es_auto_emision
                 FROM gastos
-                WHERE fecha BETWEEN :ini AND :fin";
+                WHERE fecha BETWEEN :ini AND :fin
+                  AND (estado_dgii IS NULL OR estado_dgii <> 'PENDIENTE_EMISION')";
         if ($ambiente !== null) {
             $sql .= ' AND (ambiente = :ambiente OR ambiente IS NULL)';
         }

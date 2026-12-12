@@ -68,6 +68,9 @@ const BASELINE_SUITES = [
     ['archivo' => 'test_cobros_tenants.php', 'pinned' => false],
     ['archivo' => 'test_dgii_auth_reintento.php', 'pinned' => false],
     ['archivo' => 'test_dgii_token_cache.php', 'pinned' => false],
+    ['archivo' => 'test_gastos_envio_reglas.php', 'pinned' => false],
+    ['archivo' => 'test_gastos_envio_diferido.php', 'pinned' => false],
+    ['archivo' => 'test_gastos_envio_cableado.php', 'pinned' => false],
 ];
 
 /**

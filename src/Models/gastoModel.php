@@ -5,6 +5,8 @@ require_once(__DIR__ . '/tipoBienesServiciosModel.php');
 // Arriba y no junto a ECFEmissionService: el catch de createGasto tiene que
 // reconocer la clase aunque la emision falle antes de cargar el servicio.
 require_once(__DIR__ . '/../Utils/FacturacionElectronica/EcfUsuarioException.php');
+// Las decisiones del envio diferido (interruptor «emitir»): createGasto y gastosController las comparten.
+require_once(__DIR__ . '/../Utils/Gastos/GastoEnvioReglas.php');
 
 /**
  * Modulo de Gastos.
@@ -182,12 +184,19 @@ class gastoModel
      * auto-emision NO se envian a DGII ni consumen secuencia; se guardan como
      * PENDIENTE_EMISION. Protege el ambiente de produccion `ecf`.
      *
+     * Interruptor `emitir` (solo E41/E43/E47; true si no viene): con false el gasto se
+     * guarda PENDIENTE_EMISION porque asi lo pidio quien lo registra, sin llamar a la
+     * DGII, sin gastar numero y sin aviso (no es un fallo). Se envia despues con
+     * POST /api/gastos/{id}/emitir (GastoEnvioDiferido). Un valor que no se entiende NO
+     * envia: guardar sin enviar se corrige con el boton de enviar; un envio gasta un
+     * e-NCF y no se deshace.
+     *
      * Los mensajes de error llegan tal cual al formulario de gasto/compra: se
      * escriben para quien lo llena. Cuando hay un detalle tecnico (excepcion de
      * la DB) viaja aparte, como tercer elemento, para la bitacora.
      *
      * @param array $data {categoria, tipo_gasto, rnc_proveedor, nombre_proveedor,
-     *                     ncf?, fecha?, subtotal?, itbis?, total?, user_id?, items[]}
+     *                     ncf?, fecha?, subtotal?, itbis?, total?, user_id?, emitir?, items[]}
      * @return array ['success', payload] | ['error', mensaje, detalle tecnico?]
      */
     public function createGasto(array $data): array
@@ -295,6 +304,17 @@ class gastoModel
 
         // Recibido: solo registrar.
         if (!$esAutoEmision) {
+            return $this->persistGasto($g, $items);
+        }
+
+        // Interruptor «Emitir a la DGII» apagado: se guarda «Por emitir» y se envia despues (GastoEnvioDiferido). Un valor
+        // que no se entiende NO envia: es el lado recuperable. El controlador ya lo rechaza con 422; esto cubre a quien
+        // llame al modelo directo.
+        $emitir = GastoEnvioReglas::leerEmitir($data) ?? false;
+        if (GastoEnvioReglas::guardarSinEnviar($tipoGasto, $emitir)) {
+            $g['estado_dgii'] = GastoEnvioReglas::PENDIENTE;
+            $g['ncf'] = null;
+            // Sin aviso: guardarlo asi fue lo que se pidio, a diferencia del guard apagado de abajo, que si es un fallo.
             return $this->persistGasto($g, $items);
         }
 
@@ -701,6 +721,15 @@ class gastoModel
     }
 
     /**
+     * ¿Esta encendido el envio de comprobantes a la DGII en este servidor? Lo consulta el envio diferido
+     * (gastosController::handleGastoEmitir): con el guard apagado no se envia nada, tampoco desde el boton.
+     */
+    public function envioHabilitado(): bool
+    {
+        return $this->emissionEnabled();
+    }
+
+    /**
      * Emite el gasto como e-CF a DGII reusando ECFEmissionService (mismo pipeline
      * de facturas: build XML -> firmar -> token -> enviar). El servicio dispensa la
      * secuencia y devuelve e_ncf/track_id/estado/codigo_seguridad/signed_xml.
@@ -730,6 +759,24 @@ class gastoModel
 
         $service = new ECFEmissionService();
         return $service->emitir($payload);
+    }
+
+    /**
+     * Emisor del envio diferido: emite a la DGII un gasto ya guardado «Por emitir» con el tipo, el proveedor y las
+     * lineas que tiene, y como FechaEmision el dia del envio ($hoy, 'Y-m-d') y no el de la captura. Devuelve lo mismo
+     * que emitirGastoDgii; las excepciones (EcfUsuarioException u otras) las clasifica GastoEnvioDiferido.
+     *
+     * @param array $gasto fila de gastos con 'items' (gasto_items tal como salen de la base; mapItemsForEcf los normaliza)
+     */
+    public function emitirGastoGuardado(array $gasto, string $hoy): array
+    {
+        return $this->emitirGastoDgii(
+            (string) ($gasto['tipo_gasto'] ?? ''),
+            (string) ($gasto['rnc_proveedor'] ?? ''),
+            (string) ($gasto['nombre_proveedor'] ?? ''),
+            is_array($gasto['items'] ?? null) ? $gasto['items'] : [],
+            ['fecha' => $hoy]
+        );
     }
 
     /**

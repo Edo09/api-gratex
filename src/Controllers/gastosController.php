@@ -7,7 +7,8 @@
 //   GET  /api/gastos/stats         -> estadisticas
 //   GET  /api/gastos/{id}/estado   -> consulta estado en DGII (e-CF emitido)
 //   GET  /api/gastos/{id}/xml      -> XML firmado (e-CF emitido)
-//   POST /api/gastos               -> crear
+//   POST /api/gastos               -> crear (emitir:false lo guarda «Por emitir», sin enviarlo a la DGII)
+//   POST /api/gastos/{id}/emitir   -> envia a la DGII un gasto guardado «Por emitir» (sin cuerpo)
 //
 // Dos categorias (campo `categoria`):
 //   - gastos_menores       -> E43 (peajes, suministros, pagos del personal).
@@ -52,6 +53,7 @@ $pathId = preg_match('#/gastos/(\d+)#', $path, $m) ? (int) $m[1] : null;
 $isStatsRequest = (bool) preg_match('#/gastos/stats#', $path);
 $isEstadoRequest = preg_match('#/gastos/(\d+)/estado#', $path, $estadoM);
 $isXmlRequest = preg_match('#/gastos/(\d+)/xml#', $path, $xmlM);
+$isEmitirRequest = preg_match('#/gastos/(\d+)/emitir#', $path, $emitirM);
 
 function gastoBody(): array
 {
@@ -259,6 +261,68 @@ function handleGastoXml(int $gastoId, gastoModel $gastoModel): void
 }
 
 /**
+ * POST /api/gastos/{id}/emitir
+ * Envia a la DGII un gasto guardado «Por emitir» (alta con emitir:false). Sin cuerpo. Un envio repetido gasta un
+ * e-NCF y no se deshace: GastoEnvioDiferido lo reclama con un UPDATE atomico antes de llamar a la DGII, y lo dudoso
+ * queda en ERROR sin reenviarse. Respuestas: 200 con el gasto (su estado_dgii es lo que contesto la DGII: tambien
+ * puede ser RECHAZADO o ERROR, y el front avisa segun ese estado); 404 (no existe); 409 (no se puede enviar: recibido,
+ * ya enviado, otro ambiente, envio apagado, otro envio en curso); 422 (falla que no llego a la DGII: sigue «Por
+ * emitir»); 502 (falla dudosa: queda en ERROR). Los textos son llanos; el detalle tecnico va a la bitacora y al
+ * error_log. El inventario ya se movio al registrar el gasto: enviar no lo toca.
+ */
+function handleGastoEmitir(int $gastoId, gastoModel $gastoModel, ?int $userId): void
+{
+    // Aqui y no arriba: si falta el archivo solo falla esta ruta, no todas las de /api/gastos.
+    require_once __DIR__ . '/../Utils/Gastos/GastoEnvioDiferido.php';
+
+    try {
+        $servicio = new GastoEnvioDiferido(
+            Database::getInstance()->getConnection(),
+            static fn (array $gasto, string $hoy): array => $gastoModel->emitirGastoGuardado($gasto, $hoy),
+            static fn (): string => date('Y-m-d H:i:s') // hora RD: ZonaHoraria.php fija la zona de PHP
+        );
+        $r = $servicio->enviar($gastoId, $gastoModel->getActiveAmbiente(), $gastoModel->envioHabilitado());
+    } catch (Throwable $e) {
+        error_log('[ECF GASTO] emitir gasto_id=' . $gastoId . ': ' . $e->getMessage());
+        gastoRespond(false, 'No se pudo enviar el comprobante. Inténtalo de nuevo y, si sigue pasando, avisa a soporte.', 500);
+        return;
+    }
+
+    // Solo hay evento si se envio o si el emisor llego a correr: un 404 o un 409 no cambian nada.
+    if ($r['ok'] || $r['intento']) {
+        $g = $r['ok'] ? $r['gasto'] : [];
+        // El 200 tambien sale cuando la DGII contesto «rechazado» o no dio un veredicto: el e-NCF ya esta gastado, pero la
+        // bitacora no puede anotarlo como un envio que salio bien (la pantalla lo avisa segun este mismo estado).
+        $estadoFinal = (string) ($g['estado_dgii'] ?? '');
+        $conforme = $r['ok'] && GastoEnvioReglas::envioConforme($estadoFinal);
+        $veredicto = $estadoFinal !== '' ? $estadoFinal : 'sin un veredicto';
+        AuditLogger::log([
+            'module' => 'gastos', 'action' => 'EMIT', 'entity_type' => 'gasto', 'entity_id' => $gastoId,
+            'user_id' => $userId,
+            'old_values' => ['estado_dgii' => GastoEnvioReglas::PENDIENTE],
+            'new_values' => $r['ok'] ? [
+                'ncf' => $g['ncf'] ?? null, 'track_id' => $g['track_id'] ?? null,
+                'estado_dgii' => $g['estado_dgii'] ?? null, 'fecha' => $g['fecha'] ?? null,
+            ] : null,
+            'success' => $conforme,
+            'error_message' => $conforme ? null : ($r['ok']
+                ? 'La DGII respondió ' . $veredicto . ' al comprobante ' . (string) ($g['ncf'] ?? '') . '.'
+                : (string) ($r['detalle'] ?? $r['mensaje'])),
+            'description' => $r['ok']
+                ? 'Gasto ' . (string) ($g['tipo_gasto'] ?? '') . ' enviado a la DGII (' . (string) ($g['ncf'] ?? '') . ')'
+                    . ($conforme ? '.' : ' pero la DGII respondió ' . $veredicto . '.')
+                : 'Fallo enviando a la DGII el gasto ' . $gastoId . '.',
+        ]);
+    }
+
+    if ($r['ok']) {
+        gastoRespond(true, $r['gasto'], 200);
+        return;
+    }
+    gastoRespond(false, $r['mensaje'], $r['http']);
+}
+
+/**
  * Mueve el inventario de la compra recien guardada (ver
  * inventoryModel::registrarCompra). Va DESPUES de guardar: el gasto ya existe,
  * asi que un problema de inventario no puede tumbar la respuesta; queda en el
@@ -330,6 +394,12 @@ switch ($_SERVER['REQUEST_METHOD']) {
         break;
 
     case 'POST':
+        // POST /api/gastos/{id}/emitir: envia un gasto guardado «Por emitir». Va ANTES del alta: la ruta tambien empieza
+        // por /gastos y no trae cuerpo, asi que caeria en las validaciones del alta y se rechazaria.
+        if ($isEmitirRequest) {
+            handleGastoEmitir((int) $emitirM[1], $gastoModel, $authUserId !== null ? (int) $authUserId : null);
+            break;
+        }
         $body = gastoBody();
         // Los textos de estas validaciones llegan tal cual al formulario de
         // gasto/compra: hablan de lo que se elige en pantalla, no de los campos.
@@ -370,10 +440,22 @@ switch ($_SERVER['REQUEST_METHOD']) {
             gastoRespond(false, $problemaCantidad, 422);
             break;
         }
+        // «Emitir a la DGII» (solo cuenta en E41/E43/E47; true si no viene). Algo que no es un booleano claro es 422 y no
+        // «enviar de todos modos»: un envio gasta un e-NCF y no se deshace.
+        $emitir = GastoEnvioReglas::leerEmitir($body);
+        if ($emitir === null) {
+            gastoRespond(false, 'El valor de «emitir» no es válido: usa true o false.', 422);
+            break;
+        }
+        $body['emitir'] = $emitir;
         $body['user_id'] = $authUserId ?? ($body['user_id'] ?? null);
 
         $result = $gastoModel->createGasto($body);
-        $auto = in_array(strtoupper(trim((string) ($body['tipo_gasto'] ?? ''))), ['E41', 'E43', 'E47'], true);
+        $tipoAlta = strtoupper(trim((string) ($body['tipo_gasto'] ?? '')));
+        $auto = in_array($tipoAlta, ['E41', 'E43', 'E47'], true);
+        // Registrar sin enviar (interruptor apagado) no es una emision: en la bitacora es un CREATE.
+        $sinEnviar = GastoEnvioReglas::guardarSinEnviar($tipoAlta, $emitir);
+        $envia = $auto && !$sinEnviar;
         if ($result[0] !== 'success') {
             // Sin esto un gasto que la DGII rechaza (o que no pasa la validacion)
             // desaparece sin rastro: el usuario ve el error y la bitacora nada.
@@ -382,22 +464,23 @@ switch ($_SERVER['REQUEST_METHOD']) {
             // solo el texto llano de $result[1].
             $detalle = $result[2] ?? $result[1];
             AuditLogger::log([
-                'module' => 'gastos', 'action' => $auto ? 'EMIT' : 'CREATE',
+                'module' => 'gastos', 'action' => $envia ? 'EMIT' : 'CREATE',
                 'entity_type' => 'gasto',
                 'new_values' => $body,
                 'success' => false,
                 'error_message' => is_string($detalle) ? $detalle : json_encode($detalle),
-                'description' => ($auto ? 'Fallo emitiendo gasto como e-CF ' : 'Fallo registrando gasto ')
+                'description' => ($envia ? 'Fallo emitiendo gasto como e-CF ' : 'Fallo registrando gasto ')
                     . (string) ($body['tipo_gasto'] ?? '') . '.',
             ]);
         }
         if ($result[0] === 'success') {
             AuditLogger::log([
-                'module' => 'gastos', 'action' => $auto ? 'EMIT' : 'CREATE',
+                'module' => 'gastos', 'action' => $envia ? 'EMIT' : 'CREATE',
                 'entity_type' => 'gasto',
                 'entity_id' => is_array($result[1]) ? ($result[1]['id'] ?? null) : null,
                 'new_values' => is_array($result[1]) ? $result[1] : $body,
-                'description' => ($auto ? 'Gasto emitido como e-CF ' : 'Gasto registrado ')
+                'description' => ($envia ? 'Gasto emitido como e-CF '
+                    : ($sinEnviar ? 'Gasto registrado sin enviar a la DGII ' : 'Gasto registrado '))
                     . (string) ($body['tipo_gasto'] ?? '') . '.',
             ]);
             if (is_array($result[1])) {

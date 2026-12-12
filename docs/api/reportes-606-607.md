@@ -147,6 +147,21 @@ Array de strings legibles. Si no está vacío, **muéstralas antes de permitir l
 
 No bloquean la generación; son para revisión humana.
 
+### Gastos «Por emitir» y envíos dudosos
+
+De `gastos`, el 606 usa `estado_dgii` para decidir qué entra:
+
+- **`PENDIENTE_EMISION` no entra.** Es un comprobante que la empresa emite (`E41`/`E43`/`E47`) y todavía no se envió a la
+  DGII (se guardó con `emitir: false`, o el envío estaba apagado en el servidor): no tiene e-NCF y no hay comprobante que
+  declarar. Entra al 606 cuando se envía, y entonces `gastos.fecha` pasa al día del envío. Las filas «Por emitir» que ya
+  existían de antes (guardadas con el envío apagado) **dejan de aparecer** en el 606 desde este cambio.
+- **`ERROR` sí entra**, con la advertencia «Hay un comprobante sin NCF ni e-NCF…»: un envío dudoso (la DGII pudo haberlo
+  recibido) es justo lo que hay que conciliar antes de declarar.
+- Todo lo demás (`REGISTRADO`, `ACEPTADO`, `RECHAZADO`…) y las filas sin estado entran como antes; el filtro de ambiente
+  no cambió.
+
+Ver [Módulo de Gastos → Envío diferido](../modules/gastos.md#envío-diferido-a-la-dgii).
+
 ### Deduplicación
 
 Un comprobante es **uno**: un RNC de proveedor más un NCF. El 606 se arma de dos

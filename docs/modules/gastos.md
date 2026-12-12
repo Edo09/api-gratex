@@ -54,7 +54,8 @@ Base: `/api/gastos`. Todas las rutas requieren token vía `AuthMiddleware`
 | `GET` | `/api/gastos/stats` | Estadísticas de gastos |
 | `GET` | `/api/gastos/{id}/estado` | Consulta estado del e-CF en DGII (auto-emision) |
 | `GET` | `/api/gastos/{id}/xml` | XML firmado del e-CF emitido |
-| `POST` | `/api/gastos` | Crear un gasto |
+| `POST` | `/api/gastos` | Crear un gasto (con `emitir: false` se guarda «Por emitir», sin enviarlo a la DGII) |
+| `POST` | `/api/gastos/{id}/emitir` | Envía a la DGII un gasto guardado «Por emitir» (sin cuerpo) — ver [Envío diferido](#envío-diferido-a-la-dgii) |
 
 Otros métodos → `405`.
 
@@ -84,6 +85,7 @@ La lista también filtra por **ambiente activo** (`DGII_ECF_ENVIRONMENT`), igual
 | `itbis` | no | default: suma de `itbis_amount` de los items |
 | `total` | no | default: `subtotal + itbis` |
 | `user_id` | no | default: el del token |
+| `emitir` | no | **Solo cuenta en E41/E43/E47** (en E31/E33/E34 se ignora). `true` (default) envía a la DGII como siempre; `false` lo guarda «Por emitir» (`PENDIENTE_EMISION`, `ncf` nulo) sin llamar a la DGII ni gastar número, y **sin `aviso`**. Se entienden `true`/`false`, `1`/`0` y `"true"`/`"false"`/`"1"`/`"0"`; otra cosa → **422**. Ver [Envío diferido](#envío-diferido-a-la-dgii) |
 
 ### Línea (item)
 | Campo | Requerido | Notas |
@@ -201,9 +203,10 @@ La emisión real solo corre si la variable de entorno `DGII_ECF_EMISSION_ENABLED
 - **`true`**: emite de verdad (probar primero en `testecf`/`certecf`).
 
 ### Estados (`estado_dgii`)
-`REGISTRADO` (recibido) · `PENDIENTE_EMISION` (guard apagado) · `ENVIADO` ·
+`REGISTRADO` (recibido) · `PENDIENTE_EMISION` (guard apagado, o «Por emitir» a pedido con `emitir: false`) · `ENVIADO` ·
 `ACEPTADO` · `ACEPTADO_CONDICIONAL` · `RECHAZADO` · `EN_PROCESO` · `NO_ENCONTRADO` ·
-`ERROR` (falló la emisión; se guarda igual para trazabilidad). La respuesta `201` trae un
+`ERROR` (falló la emisión; se guarda igual para trazabilidad; también marca un envío diferido en curso o dudoso, ver
+[Envío diferido](#envío-diferido-a-la-dgii)). La respuesta `201` trae un
 `aviso` en español llano para el usuario (el caso que él puede resolver, como el rango
 e-NCF agotado, o un texto genérico); el detalle técnico queda en `respuesta_dgii` y en el log.
 
@@ -221,6 +224,132 @@ no se envía `itbis_amount`.
 `CantidadItem` y `PrecioUnitarioItem` salen de la misma normalización que las facturas
 (`EcfItemMapper::normalizarCantidadPrecio`: cantidad a 2 decimales, precio a 4), así que el
 XML firma exactamente lo que se guardó en `gasto_items`.
+
+## Envío diferido a la DGII
+
+Un comprobante de los que **emite la empresa** (`E41`/`E43`/`E47`) puede registrarse **sin enviarlo** y enviarse
+después con un botón: es el interruptor «Emitir a la DGII» de la página de registro (spec:
+[`specs/compras-gastos-pagina.md`](../specs/compras-gastos-pagina.md)). Un e-NCF gastado en la DGII no se deshace, así
+que el envío está pensado para que **dos clics den un solo envío** y para que **lo dudoso nunca se reenvíe a ciegas**.
+
+### Registrar sin enviar — `emitir: false`
+`POST /api/gastos` acepta `emitir` (booleano, `true` por defecto). **Solo cuenta en E41/E43/E47**: en E31/E33/E34 se
+ignora. Con `false` el gasto se guarda con `estado_dgii = PENDIENTE_EMISION` y `ncf` nulo, **sin llamar a la DGII, sin
+gastar número y sin exigir rango**, y la respuesta es `201` **sin** `aviso` (no es un fallo). Es lo que ya hacía el guard
+apagado, pero por documento. Se entienden `true`/`false`, `1`/`0` y los textos `"true"`/`"false"`/`"1"`/`"0"` (sin
+importar mayúsculas ni espacios); cualquier otra cosa (`"no"`, `""`, `2`, `[]`) es `422`: jamás se toma como «enviar de
+todos modos». La bitácora lo registra como `CREATE` («Gasto registrado sin enviar a la DGII»), no como `EMIT`.
+
+### Enviar — `POST /api/gastos/{id}/emitir`
+Sin cuerpo. Responde `200` con el gasto actualizado o uno de estos errores (el cuerpo es `{ "status": false, "error": "<texto llano>" }`):
+
+| Situación | Respuesta | Estado del gasto |
+|---|---|---|
+| No existe | `404` | — |
+| Recibido (E31/E33/E34) | `409`, «lo emitió el proveedor» | sin cambio |
+| No está «Por emitir» (ya enviado, `ERROR`…) o ya tiene número | `409` | sin cambio |
+| Se guardó en otro ambiente que el activo | `409` | sin cambio |
+| Envío apagado en el servidor (`DGII_ECF_EMISSION_ENABLED`) | `409`, texto llano | sin cambio |
+| Otro envío del mismo gasto en curso (o ya terminado) | `409` | — |
+| Falla antes de llegar a la DGII (`EcfUsuarioException`: rango agotado, emisor sin configurar) | `422`, texto llano | sigue «Por emitir» |
+| Falla dudosa (red, DGII, servidor; o enviado pero no se pudo guardar). También la que falló **antes de salir** por algo que no es `EcfUsuarioException` (el login de la DGII caído, la firma): hoy no se distingue y se trata igual | `502`, «no lo envíes de nuevo: avisa a soporte» | **`ERROR`** (ver «Conciliar un comprobante en `ERROR`») |
+| Enviado: la DGII contestó | `200` con el gasto (`ncf`, `track_id`, estado de la DGII). **Su `estado_dgii` es lo que contestó la DGII y puede ser `RECHAZADO` o `ERROR` (sin veredicto)**: el e-NCF ya está gastado y ya no se reenvía; el front avisa según ese estado | el que devuelve la DGII |
+
+Los textos no nombran campos, tablas ni variables; el detalle técnico va a `respuesta_dgii`, a la bitácora y al `error_log`.
+
+**Cómo se evita el doble envío** (`GastoEnvioDiferido`, `src/Utils/Gastos/`):
+
+1. Lee el gasto con sus líneas y le pregunta a `GastoEnvioReglas` si puede enviarse (las negativas de la tabla).
+2. Lee el reloj **una sola vez** (hora RD): de ahí salen el día del envío y la marca del reclamo.
+3. **Reclama** con un `UPDATE` atómico y **sin transacción abierta**, para que lo vea cualquier otro proceso antes de
+   llamar a la DGII: `UPDATE gastos SET estado_dgii = 'ERROR', respuesta_dgii = <marca> WHERE id = ? AND estado_dgii =
+   'PENDIENTE_EMISION' AND ncf IS NULL`. Cero filas = otro envío lo tomó → `409` y la DGII no se llama dos veces.
+   `ERROR` es a propósito el estado del envío en curso: si el proceso muere a mitad, el gasto queda marcado «no lo
+   reenvíes a ciegas» y se concilia a mano (no hay un estado nuevo que toque el 606, las estadísticas ni las etiquetas).
+4. Llama al emisor (`gastoModel::emitirGastoGuardado`, que reusa `ECFEmissionService` con la fecha del envío).
+5. **Cierra.** Éxito: en una transacción archiva el gasto `RECHAZADO`/`NO_ENCONTRADO` que tuviera el mismo proveedor y
+   número (`<estado>_ARCHIVADO`, como al registrar) y escribe `ncf`, `track_id`, `estado_dgii` (el de la DGII, o
+   `ENVIADO` si no trae), `codigo_seguridad`, `fecha_emision_dgii`, `xml_firmado`, `respuesta_dgii` y `fecha`, **solo si**
+   la fila sigue en `ERROR` con la marca de este envío. Falla que no llegó a la DGII: vuelve a `PENDIENTE_EMISION`
+   (también solo si sigue con la marca). Falla dudosa: queda en `ERROR` con el texto técnico en `respuesta_dgii`.
+
+**Fecha.** La `FechaEmision` del e-CF es el **día del envío** y `gastos.fecha` pasa a ese día, para que el 606 declare la
+fecha del comprobante que la DGII conoce. Como el reloj se lee una vez, si la DGII responde pasada la medianoche las dos
+fechas siguen siendo el día en que se pulsó enviar. El e-NCF también se asigna al enviar.
+
+**Inventario.** Ya se movió al registrar el gasto (como siempre con «Por emitir»); enviar no lo toca. Si el envío termina
+`RECHAZADO` o `ERROR`, el movimiento **no se revierte** (igual que un rechazo posterior, ver «Inventario»): como esa fila
+ya no se puede reenviar, quien registre la compra otra vez sumará las existencias dos veces; se corrige con un ajuste.
+Revertir al rechazar o mover el inventario al enviar (como en facturas) es una decisión de producto pendiente.
+
+**Bitácora.** `audit_logs`, módulo `gastos`, acción `EMIT`, con el id del gasto, cuando se envió o cuando el emisor llegó
+a correr. `success = 0` cuando falló (con el detalle técnico) y también cuando el envío se hizo pero la DGII respondió
+`RECHAZADO` o sin veredicto (`ERROR`): la descripción dice «…pero la DGII respondió <estado>» y `error_message` lo repite.
+Un `404` o un `409` no dejan evento.
+
+**606.** `Reporte606Model::fetchGastos` no incluye `PENDIENTE_EMISION` (sin e-NCF no hay comprobante que declarar); `ERROR`
+sí entra, con la advertencia «comprobante sin NCF», que es el aviso para conciliar. Ver
+[Reportes 606 y 607](../api/reportes-606-607.md).
+
+**Sin migración.** `PENDIENTE_EMISION` y `ERROR` ya son valores de `estado_dgii` (`VARCHAR(40)`, migración 028).
+
+**RBAC.** La ruta cuelga del segmento `gastos`, ya mapeado al módulo `gastos` en `config/permissions.php`: quien puede
+registrar un gasto puede enviarlo.
+
+### Bandera de capacidad — `gastos_envio_diferido`
+`GET /api/branding` devuelve `gastos_envio_diferido: true` (capacidad del código, no del tenant; mismo patrón que
+`cotizacion_descuento`). El front solo ofrece el interruptor «Emitir a la DGII» y el botón «Enviar a la DGII» si la lee
+en `true`: una API anterior ignoraría `emitir: false` y enviaría a la DGII un comprobante que la persona quiso dejar sin
+enviar. Por eso la API se sube **antes** que el front.
+
+### Subir a mano: orden, comprobación y reversa
+El servidor no tiene SSH y los archivos se suben a mano, y el orden importa: una API a medias **ignora `emitir: false` y
+envía a la DGII** un comprobante que la persona pidió dejar sin enviar (el formulario lo avisa si pasa, pero ya no se deshace).
+
+1. **Antes de subir**, contar en la base de cada tenant los «Por emitir» que ya existen (el guard apagado los dejaba así):
+   `SELECT COUNT(*) FROM gastos WHERE estado_dgii = 'PENDIENTE_EMISION' AND tipo_gasto IN ('E41','E43','E47');`. Con esta
+   función **dejan de salir en el 606** y reciben el botón verde (al enviarse, `fecha` pasa a ser el día del envío): si hay,
+   avisar a contabilidad.
+2. **Orden de subida:** (a) `src/Utils/Gastos/GastoEnvioReglas.php` y `GastoEnvioDiferido.php` (`gastoModel.php` carga el
+   primero arriba: si faltara, caería todo `/api/gastos`); (b) `src/Models/gastoModel.php`,
+   `src/Controllers/gastosController.php` y `src/Models/Reporte606Model.php`; (c) **al final**
+   `src/Controllers/brandingController.php`, que enciende la bandera.
+3. **Comprobar:** `GET /api/branding` trae `gastos_envio_diferido: true`.
+4. **Reversa, al revés:** primero se quita la bandera (se vuelve `brandingController.php`) y solo después el resto. Las
+   pestañas abiertas guardan la bandera hasta recargar (`staleTime: Infinity`): tras una reversa, pedir que recarguen.
+5. El front (Vercel) puede subir antes o después: sin la bandera no ofrece interruptor ni botón y se comporta como antes.
+
+### Conciliar un comprobante en `ERROR` (soporte)
+Un envío diferido que falla de forma dudosa deja el gasto en `ERROR` y **no vuelve solo a «Por emitir»**. Eso incluye una
+falla que seguro no salió hacia la DGII pero que no es una `EcfUsuarioException` (el login de la DGII, intermitente: mirar
+`audit_logs`, módulo `dgii-auth`; o un fallo de firma): `ECFEmissionService` devuelve el número a la secuencia (el
+`error_log` dice `[ECF] fallo antes de enviar a DGII (...): e-NCF … devuelto a la secuencia`), pero el gasto queda en `ERROR`.
+Para resolver una fila, en la base de ese tenant y **después de comprobar** en el `error_log` y en el portal de la DGII qué
+pasó con ese envío:
+
+- **No salió nada** (el log dice «devuelto a la secuencia» y el portal no tiene el comprobante): se libera para que se
+  envíe con el botón.
+  ```sql
+  UPDATE gastos SET estado_dgii = 'PENDIENTE_EMISION', respuesta_dgii = NULL
+  WHERE id = <id> AND estado_dgii = 'ERROR' AND ncf IS NULL;
+  ```
+- **Sí salió** (el portal lo tiene, o el log dice `emitido pero NO guardado: ncf=… track_id=…`): se cierra a mano con lo
+  que dice la DGII.
+  ```sql
+  UPDATE gastos SET ncf = '<e-NCF>', track_id = '<track id>', estado_dgii = '<estado de la DGII>', fecha = '<día del envío>'
+  WHERE id = <id> AND estado_dgii = 'ERROR' AND ncf IS NULL;
+  ```
+
+Jamás se libera una fila sin confirmar antes que el comprobante no está en la DGII: un segundo envío gasta otro e-NCF y no
+se deshace. Mejora pendiente (decisión de producto, toca `ECFEmissionService`): que el servicio diga si el envío llegó a
+salir, para devolver sola a «Por emitir» la falla que seguro no salió y guardar el e-NCF gastado en la fila cuando sí salió.
+
+### Límite conocido: «emitido pero no guardado»
+Si la DGII recibió el comprobante pero el cierre no se pudo guardar (el e-NCF choca con otro gasto vivo del mismo
+proveedor, la fila la tocó otro proceso o falló la base), la respuesta es `502` con el número a la vista («se envió a la
+DGII, pero no se pudo guardar… avisa a soporte con el número»), el gasto queda en `ERROR` con la marca y el `error_log`
+dice `[ECF GASTO] emitido pero NO guardado: ncf=… track_id=… detalle=…`. **El e-NCF y el `track_id` solo quedan en ese
+log**, no en la fila: hay que conciliarlo a mano contra la DGII antes de tocar nada.
 
 ## Estadísticas — `GET /api/gastos/stats`
 
@@ -309,8 +438,9 @@ más `track_id` y `codigo_seguridad`.
 | `401` | token ausente o inválido |
 | `404` | `GET /api/gastos/{id}` no existe |
 | `405` | método no soportado |
-| `422` | falta `categoria`, `tipo_gasto`, `rnc_proveedor`, `nombre_proveedor` o `items`, o la cantidad de una línea no es válida |
+| `422` | falta `categoria`, `tipo_gasto`, `rnc_proveedor`, `nombre_proveedor` o `items`, la cantidad de una línea no es válida, o `emitir` no es un booleano claro |
 | `400` | `tipo_gasto` no permitido para la categoría, falta `ncf` en recibido, NCF ya registrado para ese proveedor, o fallo al guardar (la bitácora guarda el detalle técnico; el `error` es texto para el usuario) |
+| `404`/`409`/`422`/`502` | solo en `POST /api/gastos/{id}/emitir`: ver la tabla de [Envío diferido](#envío-diferido-a-la-dgii) |
 
 Formato de error: `{ "status": false, "error": "<mensaje>" }`.
 
@@ -325,7 +455,10 @@ Formato de error: `{ "status": false, "error": "<mensaje>" }`.
 | `db/migrations/008_add_gastos_ecf_emission.sql` | columnas de tracking DGII + indicadores fiscales |
 | `db/migrations/024_add_gasto_items_product_id.sql` | `gasto_items.product_id` (vínculo con el catálogo / inventario) |
 | `src/Models/gastoModel.php` | CRUD + emisión e-CF + stats |
-| `src/Controllers/gastosController.php` | GET lista/id/stats/estado/xml, POST |
+| `src/Controllers/gastosController.php` | GET lista/id/stats/estado/xml, POST (alta) y POST `/{id}/emitir` |
+| `src/Utils/Gastos/GastoEnvioReglas.php` | decisiones puras del envío diferido: leer `emitir`, quién puede enviarse, qué hacer con un fallo y los textos |
+| `src/Utils/Gastos/GastoEnvioDiferido.php` | reclamo atómico, emisión y cierre del envío de un gasto «Por emitir» |
+| `tools/test_gastos_envio_reglas.php`, `tools/test_gastos_envio_diferido.php`, `tools/test_gastos_envio_cableado.php` | pruebas del envío diferido (en la línea base de suites; las dos últimas corren con `pdo_sqlite`) |
 | `src/Router.php` | case `gastos` |
 | `.env.example` | flag `DGII_ECF_EMISSION_ENABLED` |
 
@@ -336,7 +469,7 @@ Formato de error: `{ "status": false, "error": "<mensaje>" }`.
         require_once 'src/Controllers/gastosController.php';
         break;
 ```
-`/api/gastos/{id}/estado` y `/xml` caen en el mismo controlador (el router despacha
+`/api/gastos/{id}/estado`, `/xml` y `/emitir` caen en el mismo controlador (el router despacha
 por el primer segmento `gastos`).
 
 ### Esquema
