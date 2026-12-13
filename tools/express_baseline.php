@@ -71,6 +71,11 @@ const BASELINE_SUITES = [
     ['archivo' => 'test_gastos_envio_reglas.php', 'pinned' => false],
     ['archivo' => 'test_gastos_envio_diferido.php', 'pinned' => false],
     ['archivo' => 'test_gastos_envio_cableado.php', 'pinned' => false],
+    ['archivo' => 'test_lectura_factura.php', 'pinned' => false],
+    ['archivo' => 'test_probar_lectura_factura.php', 'pinned' => false],
+    ['archivo' => 'test_ia_lectura_uso.php', 'pinned' => false],
+    ['archivo' => 'test_lectura_factura_servicio.php', 'pinned' => false],
+    ['archivo' => 'test_lectura_factura_cableado.php', 'pinned' => false],
 ];
 
 /**

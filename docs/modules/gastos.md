@@ -56,6 +56,7 @@ Base: `/api/gastos`. Todas las rutas requieren token vía `AuthMiddleware`
 | `GET` | `/api/gastos/{id}/xml` | XML firmado del e-CF emitido |
 | `POST` | `/api/gastos` | Crear un gasto (con `emitir: false` se guarda «Por emitir», sin enviarlo a la DGII) |
 | `POST` | `/api/gastos/{id}/emitir` | Envía a la DGII un gasto guardado «Por emitir» (sin cuerpo) — ver [Envío diferido](#envío-diferido-a-la-dgii) |
+| `POST` | `/api/gastos/leer-factura` | Lee una factura de una foto o PDF con IA y devuelve los datos para rellenar la compra (no guarda nada) — ver [Lectura de factura por foto](#lectura-de-factura-por-foto-ia) |
 
 Otros métodos → `405`.
 
@@ -350,6 +351,85 @@ proveedor, la fila la tocó otro proceso o falló la base), la respuesta es `502
 DGII, pero no se pudo guardar… avisa a soporte con el número»), el gasto queda en `ERROR` con la marca y el `error_log`
 dice `[ECF GASTO] emitido pero NO guardado: ncf=… track_id=… detalle=…`. **El e-NCF y el `track_id` solo quedan en ese
 log**, no en la fila: hay que conciliarlo a mano contra la DGII antes de tocar nada.
+
+## Lectura de factura por foto (IA)
+
+`POST /api/gastos/leer-factura` lee la **foto o el PDF de una factura de proveedor** con IA (Claude, de Anthropic) y devuelve
+los datos para **rellenar** el formulario de compra. **No guarda nada**: la persona revisa y registra la compra como siempre
+(`POST /api/gastos`). Los permisos son los del módulo `gastos`: quien puede registrar compras puede leer facturas, y no hay
+mapeo nuevo en `config/permissions.php`. Guía de operación (llaves, tope, piloto, costo, privacidad, despliegue):
+[integrations/ia-anthropic.md](../integrations/ia-anthropic.md). Diseño y decisiones:
+[specs/lectura-factura-foto.md](../specs/lectura-factura-foto.md).
+
+### Pedido
+
+`multipart/form-data` con **un solo campo**, `archivo`: JPG, PNG, WebP o PDF. El tipo se decide por el **contenido** del
+archivo, no por la extensión ni por lo que declare el navegador. Máximo **3 MB** (menos, si `upload_max_filesize` o
+`post_max_size` del servidor son menores). Hay un **tope de lecturas por empresa y mes** (`IA_LECTURAS_MES_MAX`, 100 por
+defecto) y un piloto por lista de empresas (`IA_LECTURA_EMPRESAS`). Una lectura espera a Anthropic hasta 45 segundos.
+
+### Respuestas
+
+| HTTP | Cuándo | Texto (`error`) |
+|---|---|---|
+| 200 | Se leyó | `data`: ver [abajo](#respuesta-200) |
+| 400 | Sin archivo, o vacío | Elige una foto o un PDF de la factura. |
+| 403 | La empresa está fuera del piloto | Esta función no está activada para tu empresa. |
+| 413 | El archivo pasa el tope de bytes | El archivo pesa demasiado (máximo N MB). |
+| 422 | Un tipo que no se lee | Solo se leen fotos (JPG, PNG o WebP) y PDF. |
+| 422 | El modelo dice que no es un comprobante fiscal | No parece una factura con comprobante fiscal. {motivo} |
+| 429 | Sin lecturas este mes | Se acabaron las lecturas por foto de este mes (N). Registra la compra a mano. |
+| 502 | Negativa del modelo, `max_tokens` o JSON ilegible | No pude leer este documento. Prueba con una foto más clara o regístralo a mano. |
+| 503 | Sin llaves, sin empresa, sin contador o ninguna llave respondió | La lectura por foto no está disponible ahora. Registra la compra a mano. |
+
+Los textos son llanos y los ve la persona tal cual; el detalle técnico va a la bitácora y al `error_log`, sin el archivo
+ni lo que leyó el modelo. Un `{motivo}` lo escribió el modelo: se limpia y se acota antes de salir.
+
+### Respuesta 200
+
+```json
+{ "status": true, "data": {
+  "tipo_comprobante": "E31",
+  "moneda": "DOP",
+  "nombre_proveedor": "Acme Comercial S.R.L.",
+  "campos": {
+    "rnc_proveedor": { "valor": "131234567", "confianza": "alta",  "valido": true },
+    "ncf":           { "valor": "E310000000123", "confianza": "alta",  "valido": true },
+    "fecha":         { "valor": null, "posible": "2026-12-10", "confianza": "baja", "valido": true },
+    "total":         { "valor": 1180.00, "confianza": "alta",  "valido": true },
+    "itbis":         { "valor": 180.00, "confianza": "media", "valido": true },
+    "bien_servicio": { "valor": null, "confianza": "baja", "valido": false, "motivo": "No se pudo leer." }
+  },
+  "cuadre": { "estado": "cuadra", "subtotal": 1000.00, "otros_cargos": 0, "diferencia": 0.00 },
+  "avisos": [],
+  "uso": { "limite": 100, "restantes": 87 } } }
+```
+
+- `valido` dice si el valor pasó las reglas de validación (RNC, e-NCF, fecha, rango del monto); `confianza` (`alta`,
+  `media` o `baja`) es la que declara el modelo. Con confianza `baja` el valor sale como `posible` y `valor` queda en
+  `null`: es una sugerencia, no un dato para rellenar solo.
+- `cuadre.estado` dice si las cifras se pudieron comparar: `cuadra` o `no_cuadra` (subtotal + ITBIS + otros cargos contra el
+  total); `sin_subtotal` (no hay con qué comprobarlas: la factura no imprime un subtotal, o el total o el ITBIS no se
+  leyeron); y `cifra_invalida` (el total, o el ITBIS frente a un total válido, se leyeron pero no pasan las reglas: un ITBIS
+  mayor que el posible, un total en cero, una moneda que no es el peso). Con `cifra_invalida` no hay cuadre y el front no
+  rellena ninguno de los dos montos: una cifra imposible deja en duda a la otra, y un ITBIS en blanco vale 0 en el 606.
+- `avisos` son textos para la persona (por ejemplo, una factura en moneda extranjera).
+- `uso` son las lecturas que quedan este mes para la empresa.
+- **El servidor da los hechos; qué se rellena lo decide el front.** Lo que el modelo escriba fuera de este contrato, o el texto
+  de una imagen que pida hacer otra cosa, no llega a la respuesta ni cambia las reglas.
+
+### Bandera de capacidad — `lectura_factura_foto`
+
+`GET /api/branding` devuelve `lectura_factura_foto: boolean`: `true` si hay llaves de Anthropic en el servidor, la empresa
+está en el piloto y el tope del mes no es 0; **`false` ante cualquier duda**. A diferencia de `gastos_envio_diferido`, es
+capacidad del código **y** de la empresa. El front solo ofrece «Leer factura» si la lee en `true`, y la lee al cargar: un
+cambio de llaves, de piloto o de tope se ve al recargar la página.
+
+### Bitácora
+
+Una fila `LECTURA_FOTO` (módulo `gastos`) por cada lectura que llegó a reservar cupo, con el tipo y los bytes del archivo,
+los tokens, la llave que respondió y cuántos campos salieron válidos; si falla, el código del fallo. Ver
+[auditoria.md](auditoria.md#vocabulario-de-acciones).
 
 ## Estadísticas — `GET /api/gastos/stats`
 

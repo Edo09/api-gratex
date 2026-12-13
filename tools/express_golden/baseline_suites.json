@@ -178,6 +178,41 @@
             "saltadas": 0,
             "pinned": false,
             "estado": "OK"
+        },
+        "test_lectura_factura.php": {
+            "total": 230,
+            "fallos": 0,
+            "saltadas": 0,
+            "pinned": false,
+            "estado": "OK"
+        },
+        "test_probar_lectura_factura.php": {
+            "total": 51,
+            "fallos": 0,
+            "saltadas": 0,
+            "pinned": false,
+            "estado": "OK"
+        },
+        "test_ia_lectura_uso.php": {
+            "total": 52,
+            "fallos": 0,
+            "saltadas": 0,
+            "pinned": false,
+            "estado": "OK"
+        },
+        "test_lectura_factura_servicio.php": {
+            "total": 119,
+            "fallos": 0,
+            "saltadas": 0,
+            "pinned": false,
+            "estado": "OK"
+        },
+        "test_lectura_factura_cableado.php": {
+            "total": 85,
+            "fallos": 0,
+            "saltadas": 0,
+            "pinned": false,
+            "estado": "OK"
         }
     }
 }

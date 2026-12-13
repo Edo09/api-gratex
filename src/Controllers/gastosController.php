@@ -9,6 +9,8 @@
 //   GET  /api/gastos/{id}/xml      -> XML firmado (e-CF emitido)
 //   POST /api/gastos               -> crear (emitir:false lo guarda «Por emitir», sin enviarlo a la DGII)
 //   POST /api/gastos/{id}/emitir   -> envia a la DGII un gasto guardado «Por emitir» (sin cuerpo)
+//   POST /api/gastos/leer-factura  -> lee una factura de una foto o PDF con IA (multipart, campo «archivo») y devuelve los
+//                                     datos para rellenar la compra; no guarda nada (docs/integrations/ia-anthropic.md)
 //
 // Dos categorias (campo `categoria`):
 //   - gastos_menores       -> E43 (peajes, suministros, pagos del personal).
@@ -54,6 +56,7 @@ $isStatsRequest = (bool) preg_match('#/gastos/stats#', $path);
 $isEstadoRequest = preg_match('#/gastos/(\d+)/estado#', $path, $estadoM);
 $isXmlRequest = preg_match('#/gastos/(\d+)/xml#', $path, $xmlM);
 $isEmitirRequest = preg_match('#/gastos/(\d+)/emitir#', $path, $emitirM);
+$isLeerFacturaRequest = (bool) preg_match('#/gastos/leer-factura#', $path);
 
 function gastoBody(): array
 {
@@ -323,6 +326,59 @@ function handleGastoEmitir(int $gastoId, gastoModel $gastoModel, ?int $userId): 
 }
 
 /**
+ * POST /api/gastos/leer-factura (multipart, campo «archivo»): lee una factura de una foto o PDF con IA y devuelve los datos
+ * para rellenar la compra. No guarda nada: la persona revisa y registra la compra como siempre. Todo el flujo (puertas,
+ * archivo, tope mensual, llamada a Claude, validacion) vive en LecturaFacturaServicio; aqui solo se arma con lo del entorno
+ * y se responde. Spec: docs/specs/lectura-factura-foto.md; guia: docs/integrations/ia-anthropic.md.
+ *
+ * Respuestas: 200 {status, data}; 400 sin archivo; 403 la empresa esta fuera del piloto; 413 el archivo pesa demasiado;
+ * 422 un tipo que no se lee o no es un comprobante; 429 sin lecturas este mes; 502 el modelo no pudo leerlo; 503 la funcion
+ * no esta disponible. Los textos son llanos; el detalle tecnico va a la bitacora (LECTURA_FOTO) y al error_log, sin el
+ * archivo ni lo que leyo el modelo.
+ */
+function handleGastoLeerFactura(?int $userId): void
+{
+    try {
+        // Aqui y no arriba: si falta un archivo solo falla esta ruta, no todas las de /api/gastos.
+        require_once __DIR__ . '/../TenantResolver.php';
+        require_once __DIR__ . '/../AuditLogger.php';
+        require_once __DIR__ . '/../Utils/Ia/LecturaFactura.php';
+        require_once __DIR__ . '/../Utils/Ia/AnthropicClient.php';
+        require_once __DIR__ . '/../Utils/Ia/IaLecturaUso.php';
+        require_once __DIR__ . '/../Utils/Ia/LecturaFacturaServicio.php';
+
+        // La lectura espera a Anthropic hasta 45 s: sin esto el limite de PHP (30 s por defecto) cortaria el script a medias.
+        @set_time_limit(60);
+        $servicio = new LecturaFacturaServicio(
+            AnthropicClient::desdeEntorno(),
+            new IaLecturaUso(),
+            LecturaFactura::configuracionDeEntorno(),
+            LecturaFactura::limiteBytes((string) ini_get('upload_max_filesize'), (string) ini_get('post_max_size')),
+            LecturaFactura::presupuestoSeg((int) ini_get('max_execution_time')),
+            static function (array $fila) use ($userId): void {
+                AuditLogger::log($fila + ['user_id' => $userId]);
+            }
+        );
+        // Si el script muere antes de confirmar la lectura (error fatal, tiempo agotado), el cierre devuelve el cupo.
+        register_shutdown_function([$servicio, 'cerrarPendiente']);
+
+        $subida = isset($_FILES['archivo']) && is_array($_FILES['archivo']) ? $_FILES['archivo'] : null;
+        if ($subida === null && LecturaFactura::pasaPostMax((int) ($_SERVER['CONTENT_LENGTH'] ?? 0), (string) ini_get('post_max_size'))) {
+            // Si la peticion entera pasa post_max_size, PHP descarta $_FILES y $_POST: parece «sin archivo» y era muy pesada.
+            $subida = ['error' => UPLOAD_ERR_INI_SIZE, 'size' => 0, 'tmp_name' => ''];
+        }
+        $empresa = TenantResolver::current();
+        $r = $servicio->leer($subida, $empresa === null ? null : ['id' => (int) ($empresa['id'] ?? 0), 'rnc' => (string) ($empresa['rnc'] ?? '')]);
+    } catch (Throwable $e) {
+        // Solo la clase y el mensaje recortado: nunca el archivo, el pedido ni lo que leyo el modelo.
+        error_log('[LecturaFactura] ' . get_class($e) . ': ' . substr((string) preg_replace('/\s+/', ' ', $e->getMessage()), 0, 200));
+        gastoRespond(false, 'La lectura por foto no está disponible ahora. Registra la compra a mano.', 503);
+        return;
+    }
+    gastoRespond($r['ok'], $r['payload'], $r['http']);
+}
+
+/**
  * Mueve el inventario de la compra recien guardada (ver
  * inventoryModel::registrarCompra). Va DESPUES de guardar: el gasto ya existe,
  * asi que un problema de inventario no puede tumbar la respuesta; queda en el
@@ -398,6 +454,13 @@ switch ($_SERVER['REQUEST_METHOD']) {
         // por /gastos y no trae cuerpo, asi que caeria en las validaciones del alta y se rechazaria.
         if ($isEmitirRequest) {
             handleGastoEmitir((int) $emitirM[1], $gastoModel, $authUserId !== null ? (int) $authUserId : null);
+            break;
+        }
+        // POST /api/gastos/leer-factura: lee una factura de una foto o PDF (multipart, campo «archivo») y devuelve los datos
+        // para rellenar la compra; no guarda nada. Va ANTES del alta por lo mismo: no trae el cuerpo JSON de un gasto, asi
+        // que caeria en las validaciones del alta y se rechazaria.
+        if ($isLeerFacturaRequest) {
+            handleGastoLeerFactura($authUserId !== null ? (int) $authUserId : null);
             break;
         }
         $body = gastoBody();

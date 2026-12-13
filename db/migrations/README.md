@@ -17,7 +17,7 @@ Migraciones incrementales para DBs de **tenant** (tipo app) **ya desplegados**.
      MySQL.
 - Si la DDL de producción puede no ser la del repo, la migración se escribe
   idempotente: cada cambio se condiciona a `information_schema` y se ejecuta con
-  `PREPARE/EXECUTE` (ver 018, 026, 027, 028, 029, 030, 031, 032, 033, 034, 035, 038, 039, 040, 042 y 043; en el master, 007, 008, 010, 011, 012, 013, 014, 015, 017, 018, 019, 020, 021, 022, 023 y 024).
+  `PREPARE/EXECUTE` (ver 018, 026, 027, 028, 029, 030, 031, 032, 033, 034, 035, 038, 039, 040, 042 y 043; en el master, 007, 008, 010, 011, 012, 013, 014, 015, 017, 018, 019, 020, 021, 022, 023, 024 y 026).
 - En phpMyAdmin, un `SELECT` sobre `information_schema` cambia la base actual a
   `information_schema` para las sentencias que siguen (la 028 falló así el
   2026-10-05: "#1109 - Unknown table 'FACTURAS' in information_schema"). Una
@@ -109,6 +109,12 @@ que ningún otro plan los tome:
   estan en `gratex`, salvo Gratex (id 1): hoy los ids 5, 9, 17 y 20. Es **el interruptor** del formato
   `estandar`: va al FINAL, despues de la tenant 042 y de subir el API y el front. Son un `ALTER` y un
   `UPDATE` repetibles sin `PREPARE`, asi que no esta en la lista de las idempotentes con `PREPARE`.
+- **Master 026**: `db/master_migrations/026_ia_lectura_uso.sql` (2026-12-12). La tabla
+  `ia_lectura_uso`: el contador mensual, por empresa, de lecturas de facturas por foto (cada lectura la paga la
+  plataforma y tiene tope: `IA_LECTURAS_MES_MAX`, 100 por defecto). Va ANTES de subir el codigo que la usa y de
+  abrir la funcion: sin la tabla el contador queda apagado y no se lee nada (una sola linea `[IaLecturaUso]` en el
+  `error_log`), al reves del cache de tokens, que sigue sin cache. Sin FK a proposito. Reversa: `DROP TABLE
+  ia_lectura_uso`. No hay migracion de tenant.
 - **Tenant 039**: `db/migrations/039_clients_lista_precio.sql` (2026-11-18). Agrega la
   columna `clients.lista_precio` (la lista de precio por defecto del cliente, 1 a 4;
   NULL = preguntar cada vez). Toma la 039 porque la 036 es de Express, la 037 del plan

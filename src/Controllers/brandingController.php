@@ -102,6 +102,11 @@ function brCurrent(int $tenantId): array
         // DGII» y el boton «Enviar a la DGII» si lee esto en true: un backend anterior ignora `emitir` y enviaria a la
         // DGII un comprobante que la persona quiso dejar sin enviar. Capacidad del codigo, no del tenant.
         'gastos_envio_diferido' => true,
+        // Este backend lee una factura de una foto o PDF (POST /api/gastos/leer-factura). El front solo ofrece «Leer factura»
+        // en el formulario de compra si lee esto en true. Es capacidad del codigo Y de la empresa: hay llaves de Anthropic en
+        // el servidor, la empresa esta en el piloto (IA_LECTURA_EMPRESAS) y el tope del mes (IA_LECTURAS_MES_MAX) no es 0.
+        // Ante cualquier duda es false. El front la lee al cargar: un cambio de llaves, de piloto o de tope se ve al recargar.
+        'lectura_factura_foto' => brLecturaFacturaFoto($tenantId),
         // POS activo para la empresa (master.tenants.pos_enabled, migracion
         // master 012): con esto el front decide si muestra el boton POS (A1).
         // Solo lectura: se activa por SQL. Sin la columna, nadie tiene POS.
@@ -115,6 +120,36 @@ function brCurrent(int $tenantId): array
         'inventario_estricto' => ($tenant['tipo'] ?? 'app') === 'app'
             && (int) ($tenant['inventario_estricto'] ?? 0) === 1,
     ];
+}
+
+/**
+ * ¿Esta empresa puede leer facturas por foto? Es la bandera `lectura_factura_foto`: las mismas puertas de la ruta
+ * POST /api/gastos/leer-factura (LecturaFactura::disponibilidad: llaves de Anthropic en el servidor, empresa, tope del mes
+ * distinto de 0 y empresa dentro del piloto). Ante cualquier duda (un archivo que falta porque el servidor se sube a mano y
+ * por partes, un entorno ilegible, un error) es false: un boton que no aparece cuesta menos que uno que da error.
+ */
+function brLecturaFacturaFoto(int $tenantId): bool
+{
+    try {
+        $archivos = [
+            __DIR__ . '/../Utils/Ia/LecturaFactura.php',
+            __DIR__ . '/../Utils/Ia/AnthropicClient.php',
+            __DIR__ . '/../Utils/Ia/IaLecturaUso.php',
+            __DIR__ . '/../Utils/Ia/LecturaFacturaServicio.php',
+        ];
+        foreach ($archivos as $archivo) {
+            // is_file antes del require: uno fallido es fatal y el try no lo atrapa.
+            if (!is_file($archivo)) {
+                return false;
+            }
+        }
+        require_once $archivos[0];
+        require_once $archivos[1];
+        $puerta = LecturaFactura::disponibilidad(LecturaFactura::configuracionDeEntorno(), AnthropicClient::desdeEntorno()->tieneClaves(), $tenantId);
+        return $puerta['activa'] === true;
+    } catch (Throwable $e) {
+        return false;
+    }
 }
 
 /**

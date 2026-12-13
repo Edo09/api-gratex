@@ -27,6 +27,7 @@
 -- La 024 (el token de la DGII reutilizado entre emisiones) crea la tabla dgii_token_cache: su fila dice APLICADA con la tabla.
 -- La 025 (el formato de cotizacion estandar como default) cambia el DEFAULT de tenants.cotizacion_formato: su fila dice APLICADA
 -- cuando el default ya es estandar. Que los tenants app pasaran a estandar lo muestra el SELECT final de la propia 025.
+-- La 026 (el contador mensual de lecturas de facturas por foto) crea la tabla ia_lectura_uso: su fila dice APLICADA con la tabla y sus 6 columnas.
 --
 -- Solo mira information_schema: funciona aunque falte una tabla entera.
 -- =============================================================================
@@ -166,6 +167,10 @@ FROM (
          (SELECT COUNT(*) FROM information_schema.COLUMNS
           WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'tenants' AND COLUMN_NAME = 'cotizacion_formato'
             AND TRIM(BOTH '''' FROM COLUMN_DEFAULT) = 'estandar') = 1
+  UNION ALL
+  SELECT '026', '026_ia_lectura_uso.sql', 'tabla ia_lectura_uso (el contador mensual de lecturas de facturas por foto, 6 columnas)',
+         (SELECT COUNT(*) FROM information_schema.COLUMNS
+          WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'ia_lectura_uso') = 6
 ) m
 ORDER BY m.migracion;
 

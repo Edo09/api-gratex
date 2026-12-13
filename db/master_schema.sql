@@ -564,6 +564,20 @@ CREATE TABLE IF NOT EXISTS dgii_token_cache (
   KEY idx_dtc_vence (vence_en)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- ia_lectura_uso (master_migrations/026): el contador mensual de lecturas de facturas por foto, por empresa
+-- (src/Utils/Ia/IaLecturaUso.php). Cada lectura la paga la plataforma, asi que cada empresa tiene un tope por mes
+-- (IA_LECTURAS_MES_MAX). Una fila por (empresa, mes YYYY-MM en hora de RD). Sin FK a tenants a proposito: un
+-- contador nunca debe fallar por integridad. Sin esta tabla la funcion queda apagada (no se lee sin contador).
+CREATE TABLE IF NOT EXISTS ia_lectura_uso (
+  tenant_id       INT             NOT NULL COMMENT 'La empresa (tenants.id, sin FK)',
+  periodo         CHAR(7)         NOT NULL COMMENT 'El mes YYYY-MM en hora de RD',
+  usadas          INT UNSIGNED    NOT NULL DEFAULT 0 COMMENT 'Lecturas consumidas este mes (Anthropic respondio)',
+  tokens_entrada  BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Tokens de entrada gastados este mes (informativo)',
+  tokens_salida   BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Tokens de salida gastados este mes (informativo)',
+  actualizado     TIMESTAMP       NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (tenant_id, periodo)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- ============================================================================
 -- MIGRACION GRATEX = TENANT #1  (ejecutar tras crear el schema)
 -- ----------------------------------------------------------------------------
