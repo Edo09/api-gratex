@@ -16,6 +16,9 @@
  *     5xx, cuerpo que no es JSON) sigue con la siguiente; devuelve cual llave respondio y por que fallaron las anteriores.
  *   - ninguna llave completa llega al log ni al resultado (ni siquiera si Anthropic la repitiera en su mensaje).
  *   - el tiempo es el de TODAS las llaves juntas: un intento lento no le deja a la siguiente mas de lo que queda.
+ *   - cabeceras extra (la beta de los fallbacks de la lectura de facturas): llegan al transporte en cada intento; una que
+ *     no sea "Nombre: valor" en una linea, o que quiera reemplazar una de las propias (x-api-key, Content-Type,
+ *     anthropic-version, Expect, Host, Content-Length), es PEDIDO_INVALIDO sin llamar a nadie y sin repetirla en el texto.
  *
  * Uso:
  *   php tools/test_anthropic_client.php      (sale con 1 si algo falla)
@@ -55,8 +58,8 @@ function t_err(int $status, string $tipo = 'api_error', string $mensaje = 'algo 
 /** Transporte falso: contesta una respuesta del guion por llamada y anota cada llamada en $llamadas. */
 function t_transporte(array $guion, array &$llamadas): callable
 {
-    return static function (string $clave, string $json, int $timeoutSeg) use (&$guion, &$llamadas): array {
-        $llamadas[] = ['clave' => $clave, 'json' => $json, 'timeout' => $timeoutSeg];
+    return static function (string $clave, string $json, int $timeoutSeg, array $extra = []) use (&$guion, &$llamadas): array {
+        $llamadas[] = ['clave' => $clave, 'json' => $json, 'timeout' => $timeoutSeg, 'extra' => $extra];
         return array_shift($guion) ?? ['status' => 599, 'body' => '', 'error' => 'el guion de la prueba se acabo'];
     };
 }
@@ -282,6 +285,60 @@ $c = new AnthropicClient([K1, K2], t_transporte([t_err(500), t_ok()], $llamadas)
 wa_chk('con un presupuesto de 0 la primera llave se prueba igual (1 s) y no queda tiempo para la segunda',
     count($llamadas) === 1 && $llamadas[0]['timeout'] === 1 && $r['codigo'] === AnthropicClient::SIN_TIEMPO, [$llamadas, $r]);
 
+echo "\nCabeceras extra (la cabecera beta de los fallbacks de la lectura de facturas)\n";
+$beta = 'anthropic-beta: server-side-fallback-2026-07-01';
+wa_chk('cabeceras con una extra: las cuatro de siempre y la extra al final',
+    AnthropicClient::cabeceras('abc', [$beta]) === ['Content-Type: application/json', 'x-api-key: abc', 'anthropic-version: 2026-10-21', 'Expect:', $beta],
+    AnthropicClient::cabeceras('abc', [$beta]));
+wa_chk('cabeceras con una lista vacia de extras es igual que sin ella', AnthropicClient::cabeceras('abc', []) === AnthropicClient::cabeceras('abc'));
+
+$llamadas = [];
+$c = new AnthropicClient([K1, K2], t_transporte([t_err(500), t_ok('segunda')], $llamadas));
+[$r] = t_correr(fn () => $c->crearMensaje($CUERPO, 30, [$beta]));
+wa_chk('la cabecera extra llega al transporte en cada intento, tambien en el de la segunda llave',
+    $r['ok'] === true && $r['llave'] === 2 && count($llamadas) === 2 && $llamadas[0]['extra'] === [$beta] && $llamadas[1]['extra'] === [$beta], $llamadas);
+$llamadas = [];
+$c = new AnthropicClient([K1], t_transporte([t_ok()], $llamadas));
+t_correr(fn () => $c->crearMensaje($CUERPO));
+wa_chk('sin extras el transporte recibe una lista vacia', count($llamadas) === 1 && $llamadas[0]['extra'] === [], $llamadas);
+$llamadas = [];
+$c = new AnthropicClient([K1], t_transporte([t_ok()], $llamadas));
+t_correr(fn () => $c->crearMensaje($CUERPO, 30, [$beta]));
+wa_chk('las extras no cambian el cuerpo ni el presupuesto de tiempo', json_decode($llamadas[0]['json'] ?? '', true) === $CUERPO && ($llamadas[0]['timeout'] ?? null) === 30, $llamadas);
+$llamadas = [];
+$tresArgumentos = static function (string $clave, string $json, int $timeoutSeg) use (&$llamadas): array {
+    $llamadas[] = $clave;
+    return t_ok('con un transporte de tres argumentos');
+};
+$c = new AnthropicClient([K1], $tresArgumentos);
+[$r] = t_correr(fn () => $c->crearMensaje($CUERPO, 30, [$beta]));
+wa_chk('un transporte escrito con tres argumentos (como los de antes) sigue sirviendo', $r['ok'] === true && $llamadas === [K1], $r);
+
+$malas = [
+    'con un salto de linea en medio (inyeccion de cabeceras)' => "anthropic-beta: x\r\nX-Evil: 1",
+    'con un salto de linea al final' => "anthropic-beta: x\n",
+    'sin dos puntos' => 'anthropic-beta',
+    'sin espacio despues de los dos puntos' => 'anthropic-beta:x',
+    'sin nombre' => ': valor',
+    'con un nombre que no empieza por letra' => '1beta: x',
+    'sin valor' => 'anthropic-beta: ',
+    'que no es texto' => 123,
+    'que pisa x-api-key' => 'X-API-KEY: ' . K2,
+    'que pisa Content-Type' => 'content-type: text/plain',
+    'que pisa anthropic-version' => 'Anthropic-Version: 2020-01-01',
+    'que pisa Expect' => 'Expect: 100-continue',
+    'que pisa Host' => 'Host: otro.example',
+    'que pisa Content-Length' => 'Content-Length: 5',
+];
+foreach ($malas as $nombre => $mala) {
+    $llamadas = [];
+    $c = new AnthropicClient([K1, K2], t_transporte([t_ok()], $llamadas));
+    [$r, $log] = t_correr(fn () => $c->crearMensaje($CUERPO, 30, [$beta, $mala]));
+    wa_chk("cabecera extra $nombre: PEDIDO_INVALIDO, no se llama a nadie y el texto no repite la cabecera ni las llaves",
+        $r['ok'] === false && $r['codigo'] === AnthropicClient::PEDIDO_INVALIDO && $llamadas === []
+        && !str_contains($r['error'] . $log, K1) && !str_contains($r['error'] . $log, K2) && !str_contains($r['error'], 'X-Evil'), $r);
+}
+
 echo "\ntransporteCurl: una conexion que no se puede abrir\n";
 if (!function_exists('curl_init')) {
     echo "  [OMIT] curl no esta cargado en este php\n";
@@ -289,6 +346,8 @@ if (!function_exists('curl_init')) {
     $transporte = AnthropicClient::transporteCurl('http://127.0.0.1:9/v1/messages');
     $r = $transporte(K1, '{}', 3);
     wa_chk('sin nadie escuchando: status 0, cuerpo vacio y el motivo en error', $r['status'] === 0 && $r['body'] === '' && $r['error'] !== '', $r);
+    $r = $transporte(K1, '{}', 3, [$beta]);
+    wa_chk('el transporte de cURL acepta las cabeceras extra como cuarto argumento', $r['status'] === 0 && $r['error'] !== '', $r);
     $c = new AnthropicClient([K1, K2], $transporte);
     [$r] = t_correr(fn () => $c->crearMensaje($CUERPO, 6));
     wa_chk('con llaves que no logran conectar: se prueban las dos y falla todo con status 0',

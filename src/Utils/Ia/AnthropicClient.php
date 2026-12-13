@@ -33,7 +33,8 @@
  *   Cada intento fallido: ['llave' => n, 'termina_en' => ..., 'status' => int, 'tipo' => <error.type de Anthropic,
  *   'sin_respuesta' o 'respuesta_invalida'>, 'mensaje' => ..., 'request_id' => ...].
  * El cuerpo se manda tal cual (JSON, sin stream). Con la version 2026-10-21 de la API no puede llevar temperature, top_p
- * ni top_k.
+ * ni top_k. Quien llama puede sumar cabeceras propias del pedido (crearMensaje, tercer argumento: la lectura de facturas
+ * manda la beta de los fallbacks del servidor de Anthropic); se validan antes de gastar ninguna llamada.
  */
 class AnthropicClient
 {
@@ -46,6 +47,8 @@ class AnthropicClient
     public const MIN_INTENTO_SEG = 3;
     private const CONNECT_TIMEOUT_SEG = 5;
     private const MENSAJE_MAX = 300;
+    /** Cabeceras que el cliente pone solo y que una extra no puede reemplazar (en minusculas). */
+    private const CABECERAS_PROPIAS = ['x-api-key', 'content-type', 'anthropic-version', 'expect', 'host', 'content-length'];
 
     public const SIN_LLAVES = 'SIN_LLAVES';
     public const PEDIDO_INVALIDO = 'PEDIDO_INVALIDO';
@@ -61,7 +64,7 @@ class AnthropicClient
 
     /**
      * @param string[]      $claves     Cada elemento trae una llave o varias separadas por coma (asi salen del .env).
-     * @param callable|null $transporte function (string $clave, string $json, int $timeoutSeg): array{status:int, body:string, error:string}
+     * @param callable|null $transporte function (string $clave, string $json, int $timeoutSeg, array $cabecerasExtra = []): array{status:int, body:string, error:string}
      *                                  (status 0 = sin respuesta, con el motivo en error). Por defecto, cURL.
      * @param callable|null $reloj      function (): float, en segundos. Por defecto, microtime(true).
      */
@@ -115,10 +118,13 @@ class AnthropicClient
     /**
      * Manda un pedido a POST /v1/messages con la primera llave y, si no sirve, con las siguientes (ver el contrato arriba).
      *
-     * @param array $cuerpo         El cuerpo del pedido (model, max_tokens, messages...), tal como lo espera la API.
-     * @param int   $presupuestoSeg Segundos para todas las llaves juntas.
+     * @param array    $cuerpo          El cuerpo del pedido (model, max_tokens, messages...), tal como lo espera la API.
+     * @param int      $presupuestoSeg  Segundos para todas las llaves juntas.
+     * @param string[] $cabecerasExtra  Cabeceras que se suman a las propias, cada una "Nombre: valor" en una linea (por
+     *                                  ejemplo la beta "anthropic-beta: ..."). Una que no tenga esa forma, o que quiera
+     *                                  reemplazar una propia (llave, tipo, version, Expect, Host, largo), es PEDIDO_INVALIDO.
      */
-    public function crearMensaje(array $cuerpo, int $presupuestoSeg = self::PRESUPUESTO_SEG): array
+    public function crearMensaje(array $cuerpo, int $presupuestoSeg = self::PRESUPUESTO_SEG, array $cabecerasExtra = []): array
     {
         $total = count($this->claves);
         if ($total === 0) {
@@ -127,6 +133,16 @@ class AnthropicClient
         $json = json_encode($cuerpo, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
         if ($json === false) {
             return self::fallo(self::PEDIDO_INVALIDO, 0, 'El pedido a Anthropic no se pudo convertir a JSON: ' . json_last_error_msg() . '.', []);
+        }
+        $cabecerasExtra = array_values($cabecerasExtra);
+        if (!self::cabecerasExtraValidas($cabecerasExtra)) {
+            // No se repite la cabecera: podria traer una llave puesta a proposito para que salga en el log.
+            return self::fallo(
+                self::PEDIDO_INVALIDO,
+                0,
+                'Una cabecera extra del pedido a Anthropic no es válida (debe ser "Nombre: valor" en una línea y no puede reemplazar las propias).',
+                []
+            );
         }
 
         $presupuestoSeg = max(1, $presupuestoSeg);
@@ -145,7 +161,7 @@ class AnthropicClient
             }
 
             try {
-                $respuesta = ($this->transporte)($clave, $json, max(1, (int) ceil($restante)));
+                $respuesta = ($this->transporte)($clave, $json, max(1, (int) ceil($restante)), $cabecerasExtra);
             } catch (Throwable $e) {
                 $respuesta = ['status' => 0, 'body' => '', 'error' => get_class($e) . ': ' . $e->getMessage()];
             }
@@ -184,16 +200,21 @@ class AnthropicClient
         );
     }
 
-    /** Las cabeceras de cada pedido. Publica para que la prueba fije lo que se manda. */
-    public static function cabeceras(string $clave): array
+    /**
+     * Las cabeceras de cada pedido: las cuatro propias y, despues, las extra (ya validadas por crearMensaje). Publica para
+     * que la prueba fije lo que se manda.
+     *
+     * @param string[] $cabecerasExtra
+     */
+    public static function cabeceras(string $clave, array $cabecerasExtra = []): array
     {
-        return [
+        return array_merge([
             'Content-Type: application/json',
             'x-api-key: ' . $clave,
             'anthropic-version: ' . self::VERSION_API,
             // Con una imagen el cuerpo pasa de 1 MB y cURL pediria un 100-continue y esperaria la respuesta antes de enviar.
             'Expect:',
-        ];
+        ], array_values($cabecerasExtra));
     }
 
     /**
@@ -202,7 +223,7 @@ class AnthropicClient
      */
     public static function transporteCurl(string $endpoint = self::ENDPOINT): callable
     {
-        return static function (string $clave, string $json, int $timeoutSeg) use ($endpoint): array {
+        return static function (string $clave, string $json, int $timeoutSeg, array $cabecerasExtra = []) use ($endpoint): array {
             if (!function_exists('curl_init')) {
                 return ['status' => 0, 'body' => '', 'error' => 'curl no está disponible en este PHP'];
             }
@@ -211,7 +232,7 @@ class AnthropicClient
             curl_setopt_array($ch, [
                 CURLOPT_POST => true,
                 CURLOPT_POSTFIELDS => $json,
-                CURLOPT_HTTPHEADER => self::cabeceras($clave),
+                CURLOPT_HTTPHEADER => self::cabeceras($clave, $cabecerasExtra),
                 CURLOPT_RETURNTRANSFER => true,
                 CURLOPT_CONNECTTIMEOUT => min(self::CONNECT_TIMEOUT_SEG, $timeoutSeg),
                 CURLOPT_TIMEOUT => $timeoutSeg,
@@ -232,6 +253,18 @@ class AnthropicClient
     private static function entorno(string $nombre): string
     {
         return (string) (getenv($nombre) ?: ($_ENV[$nombre] ?? ''));
+    }
+
+    /** Cada extra es "Nombre: valor" en UNA linea (\z, no $: el $ deja pasar un salto de linea al final) y no pisa una propia. */
+    private static function cabecerasExtraValidas(array $cabecerasExtra): bool
+    {
+        foreach ($cabecerasExtra as $cabecera) {
+            if (!is_string($cabecera) || preg_match('/^([A-Za-z][A-Za-z0-9-]*): [^\r\n]+\z/', $cabecera, $m) !== 1
+                || in_array(strtolower($m[1]), self::CABECERAS_PROPIAS, true)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
