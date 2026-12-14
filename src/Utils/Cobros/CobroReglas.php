@@ -305,8 +305,8 @@ final class CobroReglas
         return null;
     }
 
-    /** Texto opcional: recortado, '' = null. ['ok', valor|null] o ['largo'] si pasa de $max. */
-    private static function texto255(mixed $v, int $max): array
+    /** Texto opcional: recortado, '' = null. ['ok', valor|null] o ['largo'] si pasa de $max. Publica: CobroPolitica la reusa. */
+    public static function texto255(mixed $v, int $max): array
     {
         if ($v === null) {
             return ['ok', null];
