@@ -319,8 +319,9 @@ cargos no se copian como líneas (sale un aviso) y la retención y el abono tamp
 pago se registra en la factura). Un conduce no lleva descuento: lo avisa al abrirlo.
 En factura simple, cada precio lleva su ITBIS dentro. Una cotización no revisa ni reserva
 existencia: con «Bloquear ventas sin existencia» encendido, la factura puede rechazarse con
-`422` `STOCK_INSUFICIENTE` al facturar
-([../api/inventario.md](../api/inventario.md#control-de-existencias-en-las-ventas)).
+`422` `STOCK_INSUFICIENTE` al facturar, o `LINEA_SIN_PRODUCTO` si una línea de la cotización
+está escrita a mano ([inventario.md](inventario.md#solo-productos-del-catálogo)); contrato de
+existencia en [../api/inventario.md](../api/inventario.md#control-de-existencias-en-las-ventas).
 
 ### Conduces de mercancía (Ferretería)
 

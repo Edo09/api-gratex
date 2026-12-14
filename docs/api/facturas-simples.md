@@ -190,9 +190,10 @@ por defecto (`GET /api/branding` → `inventario_estricto`; se cambia en
 descuento del inventario se hace después y la existencia puede quedar en negativo.
 **Encendido**, la factura y el descuento del inventario se guardan en **una sola
 transacción**: si alguna línea con `product_id` (un Bien, no un servicio) pide más de lo
-que hay, la factura **no se guarda** y no se mueve nada. Las líneas libres (sin
-`product_id`) y los servicios no se revisan. Si el mismo producto va en varias líneas, se
-suman antes de comparar, y una existencia vacía (`NULL`) cuenta como 0.
+que hay, la factura **no se guarda** y no se mueve nada. Los servicios no se revisan por
+existencia, y una línea libre (sin `product_id`) ya no se acepta con el interruptor
+encendido (ver «Solo productos del catálogo», abajo). Si el mismo producto va en varias
+líneas, se suman antes de comparar, y una existencia vacía (`NULL`) cuenta como 0.
 
 Respuesta de rechazo por existencia, solo con el interruptor encendido (**`422`**, nunca
 `409`):
@@ -225,6 +226,26 @@ detalle va al log del servidor). Es lo contrario del e-CF, donde un fallo de la 
 anota y la venta sigue: la factura simple descuenta dentro de su propia transacción, así que
 no puede quedar guardada sin descontar.
 
+**Solo productos del catálogo (`LINEA_SIN_PRODUCTO`).** Con el mismo interruptor
+**encendido**, cada línea tiene que ser de un producto del catálogo: una línea escrita a
+mano no mueve el inventario. Una línea sin `product_id` (ausente, `null`, vacío, `0` o algo
+que no es un entero positivo) hace que la factura **no se guarde**, antes de revisar nada
+más ni de resolver el usuario. **`422`**, con la misma forma que `STOCK_INSUFICIENTE`:
+
+```json
+{
+  "status": false,
+  "error": "La línea 2 («Tornillo») no tiene producto del catálogo. Con el bloqueo de ventas sin existencia activo, cada línea tiene que ser de un producto del catálogo.",
+  "codigo": "LINEA_SIN_PRODUCTO",
+  "data": { "lineas": [ { "linea": 2, "descripcion": "Tornillo" } ] }
+}
+```
+
+`linea` es la posición (desde 1) en `items`; con varias, el mensaje dice «Las líneas 1, 2 y 3
+…». Los cargos que no son mercancía (flete, instalación) se facturan como un **servicio del
+catálogo**. Apagado el interruptor nada cambia. Detalle en
+[../modules/inventario.md](../modules/inventario.md#solo-productos-del-catálogo).
+
 **Ejemplo**
 
 ```json
@@ -240,7 +261,7 @@ no puede quedar guardada sin descontar.
 ```
 
 **Respuesta `201`**: `{ "status": true, "data": { ...factura creada con items... } }`
-**Errores**: `422` (falta cliente o items, o la cantidad de una línea no es válida; con el interruptor de existencia encendido, también `codigo: "STOCK_INSUFICIENTE"` con `data.faltantes`, o un `422` llano si un `product_id` no existe o una cantidad es ≤ 0), `401` (sin usuario), `400` (fallo al crear; con el interruptor de existencia encendido, también un fallo del libro de inventario dentro de la transacción, y entonces no se guarda nada).
+**Errores**: `422` (falta cliente o items, o la cantidad de una línea no es válida; con el interruptor de existencia encendido, también `codigo: "STOCK_INSUFICIENTE"` con `data.faltantes`, o un `422` llano si un `product_id` no existe o una cantidad es ≤ 0, o `codigo: "LINEA_SIN_PRODUCTO"` con `data.lineas` si una línea no tiene producto del catálogo), `401` (sin usuario), `400` (fallo al crear; con el interruptor de existencia encendido, también un fallo del libro de inventario dentro de la transacción, y entonces no se guarda nada).
 
 ---
 
@@ -345,6 +366,14 @@ Si se envía `items`, **reemplaza todas las líneas** (debe traer ≥ 1).
 > `400` (ver el `POST`). Un `PUT` sin `items` no mueve existencia. Con el interruptor
 > apagado, la devolución y el descuento se hacen después de guardar, como siempre.
 >
+> **Solo productos del catálogo.** Con el mismo interruptor encendido y solo cuando el `PUT`
+> trae `items`, cada línea tiene que ser de un producto del catálogo (ver el `POST`); si no,
+> `422` con `codigo: "LINEA_SIN_PRODUCTO"` y `data.lineas`, y no se guarda nada. Una línea
+> escrita que la factura **ya tenía guardada** y llega igual (misma descripción, cantidad,
+> precio y descuento) se tolera, para poder corregir la fecha o el pago de una factura vieja;
+> tocarla la vuelve una línea nueva y se rechaza. Cada línea guardada tolera una sola
+> entrante. Un `PUT` sin `items` no revisa nada.
+>
 > **Crédito.** `tipo_pago = 2` exige que el cliente tenga `permitir_credito`. Si
 > el body no reenvía `client_id`, se valida contra el cliente ya guardado en la
 > factura.
@@ -353,7 +382,7 @@ Si se envía `items`, **reemplaza todas las líneas** (debe traer ≥ 1).
 { "no_factura": "0001-MOD", "items": [ { "description": "Ajuste", "quantity": 3, "amount": 1500 } ] }
 ```
 
-**Respuestas**: `200` (ok), `404` (no existe), `409` (la factura viene de una venta del POS: «Esta factura viene de una venta del POS y no se puede editar ni eliminar.»), `400` (fallo; con el interruptor de existencia encendido y `items`, también un fallo del libro de inventario dentro de la transacción: el `PUT` completo se deshace), `422` (id o items inválidos, o la cantidad de una línea no es válida; con el interruptor de existencia encendido, también `codigo: "STOCK_INSUFICIENTE"` con `data.faltantes`, o un `422` llano si un `product_id` no existe o una cantidad es ≤ 0).
+**Respuestas**: `200` (ok), `404` (no existe), `409` (la factura viene de una venta del POS: «Esta factura viene de una venta del POS y no se puede editar ni eliminar.»), `400` (fallo; con el interruptor de existencia encendido y `items`, también un fallo del libro de inventario dentro de la transacción: el `PUT` completo se deshace), `422` (id o items inválidos, o la cantidad de una línea no es válida; con el interruptor de existencia encendido, también `codigo: "STOCK_INSUFICIENTE"` con `data.faltantes`, o un `422` llano si un `product_id` no existe o una cantidad es ≤ 0, o `codigo: "LINEA_SIN_PRODUCTO"` con `data.lineas` si una línea nueva o tocada no tiene producto del catálogo).
 
 ---
 

@@ -22,6 +22,12 @@
 // y data.faltantes (spec 4.4). Apagado, todo sigue como siempre (descuento despues
 // de guardar, sin revision).
 //
+// Solo productos del catalogo: con el mismo bloqueo encendido, cada linea de POST y
+// PUT (cuando reemplaza las lineas) es de un producto del catalogo, porque una linea
+// escrita a mano no mueve el inventario (VentaSoloProductos). Una linea sin product_id
+// se rechaza con 422, codigo LINEA_SIN_PRODUCTO y data.lineas (cuales), antes de guardar
+// nada. El PUT tolera la linea escrita que la factura ya tenia y no se toco.
+//
 // ?formato=pos (o 80mm/tirilla) devuelve la tirilla termica de 80 mm en vez de
 // la hoja carta; pos76 y pos72, la de ese ancho. Mismo contenido, otro papel.
 // Con format=datos, en vez del PDF de la tirilla devuelve sus datos para
@@ -87,6 +93,56 @@ function fsRespondExistencia(array $res): void
 {
     http_response_code(422);
     echo json_encode(inventoryModel::respuestaExistencia($res));
+}
+
+/**
+ * Responde el rechazo de VentaSoloProductos: HTTP 422 y un cuerpo con `codigo` LINEA_SIN_PRODUCTO y
+ * `data.lineas` (las lineas sin producto, con su numero). Aparte de fsRespond por la misma razon que
+ * fsRespondExistencia: fsRespond no puede cargar `codigo` ni `data`.
+ *
+ * @param array $rechazo ['error', mensaje, 422, ['codigo' =>, 'lineas' =>]] (lo que da fsRevisarSoloProductos)
+ */
+function fsRespondSinProducto(array $rechazo): void
+{
+    http_response_code(422);
+    echo json_encode(VentaSoloProductos::cuerpo($rechazo));
+}
+
+/**
+ * Con "Bloquear ventas sin existencia" encendido, cada linea de la factura es de un producto del catalogo (ver
+ * VentaSoloProductos): una linea escrita a mano no mueve el inventario. Devuelve el rechazo o null (todo bien,
+ * bloqueo apagado o no se pudo revisar).
+ *
+ * $guardadas son las lineas guardadas de la factura que se edita (PUT, como las da getFacturaSimple): una linea
+ * escrita que sigue igual no se rechaza, tampoco la de una factura anterior a la migracion 025, que el formulario
+ * manda con la cantidad y el precio que muestra y no con los guardados (VentaSoloProductos::guardadasConVariantes).
+ *
+ * Es un resguardo y no una dependencia de la venta, como la existencia: si la clase no esta (subida incompleta) o
+ * la revision falla, se anota y la factura sigue. Con el bloqueo apagado no se carga nada.
+ */
+function fsRevisarSoloProductos(array $items, array $guardadas = []): ?array
+{
+    try {
+        if (!TenantResolver::inventarioEstricto()) {
+            return null;
+        }
+        $ruta = __DIR__ . '/../Utils/VentaSoloProductos.php';
+        if (!is_file($ruta)) {
+            throw new RuntimeException('falta ' . $ruta);
+        }
+        require_once $ruta;
+        if ($guardadas !== []) {
+            require_once __DIR__ . '/../Utils/Pdf/EcfDocumento.php';
+            $guardadas = VentaSoloProductos::guardadasConVariantes(
+                $guardadas,
+                EcfDocumento::cantidadesYPrecios($guardadas, '', EcfDocumento::MODO_SIMPLE)
+            );
+        }
+        return VentaSoloProductos::revisar(true, false, false, $items, $guardadas);
+    } catch (Throwable $e) {
+        error_log('[inventario] factura simple: no se pudo revisar las lineas sin producto: ' . $e->getMessage());
+        return null;
+    }
 }
 
 /**
@@ -483,6 +539,22 @@ switch ($_SERVER['REQUEST_METHOD']) {
             fsRespond(false, $errorCantidad, 422);
             break;
         }
+        // Con el bloqueo de ventas sin existencia encendido solo se vende lo que esta en el catalogo: una linea
+        // escrita no mueve el inventario (ver VentaSoloProductos). Antes de resolver el usuario y de guardar.
+        $sinProducto = fsRevisarSoloProductos($body['items']);
+        if ($sinProducto !== null) {
+            AuditLogger::log([
+                'module' => 'facturas-simples', 'action' => 'CREATE', 'entity_type' => 'factura_simple',
+                'new_values' => [
+                    'client_id' => $body['client_id'] ?? null, 'client_name' => $body['client_name'] ?? null,
+                    'lineas' => $sinProducto[3]['lineas'] ?? null,
+                ],
+                'success' => false, 'error_message' => $sinProducto[1],
+                'description' => 'Factura simple no guardada: tiene líneas sin producto del catálogo.',
+            ]);
+            fsRespondSinProducto($sinProducto);
+            break;
+        }
         $userId = $authUserId ?? ($body['user_id'] ?? null);
         if (!$userId) {
             // 401: el front cierra la sesion al recibirlo, asi que el texto
@@ -579,6 +651,21 @@ switch ($_SERVER['REQUEST_METHOD']) {
             : null;
         if ($errorCantidad !== null) {
             fsRespond(false, $errorCantidad, 422);
+            break;
+        }
+        // Solo productos del catalogo (ver VentaSoloProductos), cuando el PUT reemplaza las lineas: sin `items` no
+        // se revisa nada. La linea escrita que la factura ya tenia y sigue igual se tolera: corregir la fecha o el
+        // pago de una factura vieja no puede pedir cambiar lo que no se toco.
+        $sinProducto = isset($body['items']) ? fsRevisarSoloProductos($body['items'], $previa['items'] ?? []) : null;
+        if ($sinProducto !== null) {
+            AuditLogger::log([
+                'module' => 'facturas-simples', 'action' => 'UPDATE', 'entity_type' => 'factura_simple',
+                'entity_id' => $id,
+                'new_values' => ['lineas' => $sinProducto[3]['lineas'] ?? null],
+                'success' => false, 'error_message' => $sinProducto[1],
+                'description' => 'Factura simple ' . ($previa['no_factura'] ?? $id) . ' no actualizada: tiene líneas sin producto del catálogo.',
+            ]);
+            fsRespondSinProducto($sinProducto);
             break;
         }
 

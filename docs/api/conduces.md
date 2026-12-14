@@ -461,7 +461,9 @@ cuando la empresa bloquea las ventas sin existencia (último punto de esta lista
   entrega. La revisión llega recién al facturar: con la empresa en «Bloquear ventas sin
   existencia» (apagado por defecto), la factura o la factura simple que sale del conduce puede
   rechazarse con **`422`** `codigo: "STOCK_INSUFICIENTE"` y `data.faltantes` si la existencia ya
-  no alcanza (otra venta pudo llevársela). Con el bloqueo apagado no hay rechazo. Contrato en
+  no alcanza (otra venta pudo llevársela), y con **`422`** `codigo: "LINEA_SIN_PRODUCTO"` y
+  `data.lineas` si el conduce trae una línea escrita a mano (con el bloqueo encendido toda línea
+  que se factura es de un producto del catálogo). Con el bloqueo apagado no hay rechazo. Contrato en
   [inventario.md](inventario.md#control-de-existencias-en-las-ventas),
   [facturas.md](facturas.md#422-por-existencia-insuficiente-solo-con-el-bloqueo-encendido) y
   [facturas-simples.md](facturas-simples.md).

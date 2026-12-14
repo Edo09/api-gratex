@@ -213,6 +213,13 @@
             "saltadas": 0,
             "pinned": false,
             "estado": "OK"
+        },
+        "test_venta_solo_productos.php": {
+            "total": 83,
+            "fallos": 0,
+            "saltadas": 0,
+            "pinned": false,
+            "estado": "OK"
         }
     }
 }

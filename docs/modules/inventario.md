@@ -193,7 +193,8 @@ Lo mismo que descuenta el inventario (**revisa = descuenta**): las líneas con `
 **Bien**, en todo e-CF salvo **E34 y E41** (entradas: `inventoryModel::esEntrada`) y en la factura
 simple. Se suman las líneas del mismo producto antes de comparar y se compara en **milésimas
 enteras**; igual pasa, con existencia 0 se rechaza cualquier cantidad y una existencia vacía
-(`NULL`) cuenta como 0. Nunca se revisan los servicios, las líneas sin `product_id` ni el
+(`NULL`) cuenta como 0. Nunca se revisan los servicios, las líneas sin `product_id` (que, salvo en
+los casos exentos, ya las rechaza [la regla de solo productos](#solo-productos-del-catálogo)) ni el
 **reenvío** de un e-CF rechazado (`$reenvioDe !== null`: es una obligación fiscal por mercancía ya
 vendida). Un producto que no existe o una cantidad ≤ 0 dan su propio `422` llano, no un faltante.
 
@@ -207,6 +208,65 @@ que haya saldo por almacén hay que cambiarlas juntas:
 - `aplicarMovimientos`: el saldo que lee con la fila bloqueada (`$inicial` y `$saldos`), la
   comprobación final de la factura simple.
 - `contarSinExistencia`: el `WHERE stock IS NULL OR stock <= 0` del conteo de Configuración.
+
+### Solo productos del catálogo
+
+Con el interruptor encendido, **toda línea de una venta es de un producto del catálogo**. Una línea
+escrita a mano (sin `product_id`) no mueve el inventario: dejarla pasar deja el libro sin reflejar lo
+que se vendió (Ferretería Ventura, 2026-12-14: 155 líneas escritas). La pantalla ya no ofrece
+escribirlas (y si el producto no tiene existencia, la agrega ahí mismo con un ajuste de entrada); esta
+regla es la misma en el servidor, para que ningún otro cliente la salte. Vive en `VentaSoloProductos`
+(`src/Utils/VentaSoloProductos.php`, clase pura: el controlador le pasa los hechos) y corre junto a la
+revisión de existencia, **antes** de guardar nada y antes de reservar el e-NCF:
+
+| Punto de entrada | Qué revisa | Exentos |
+| --- | --- | --- |
+| `POST /api/facturas-simples` | todas las líneas | — |
+| `PUT /api/facturas-simples/{id}` | las líneas, solo si el cuerpo trae `items` (un `PUT` sin `items` no revisa nada) | la línea escrita que la factura ya tenía y sigue igual (abajo) |
+| `POST /api/facturas` (e-CF) | todas las líneas, también con `strict_input` | **E34** y **E41** (`inventoryModel::esEntrada`: la mercancía entra) y el reenvío de un rechazado (`$reenvioDe !== null`) |
+
+Sin producto es `product_id` ausente, `null`, vacío, `0` o cualquier cosa que no sea un entero positivo.
+Responde `422`, con la misma forma que `STOCK_INSUFICIENTE`:
+
+```json
+{
+  "status": false,
+  "error": "La línea 2 («Tornillo») no tiene producto del catálogo. Con el bloqueo de ventas sin existencia activo, cada línea tiene que ser de un producto del catálogo.",
+  "codigo": "LINEA_SIN_PRODUCTO",
+  "data": { "lineas": [ { "linea": 2, "descripcion": "Tornillo" } ] }
+}
+```
+
+`linea` es la posición (desde 1) en el `items` enviado; con varias, el mensaje dice «Las líneas 1, 2 y
+3 …» y un nombre largo se corta a 60 caracteres (`data.lineas` lo lleva entero). Queda una fila
+`success=0` en la bitácora (`facturas-simples` `CREATE` / `UPDATE`, `facturas` `EMIT`;
+[auditoria.md](auditoria.md)). Contrato por endpoint: [facturas-simples.md](../api/facturas-simples.md)
+y [facturas.md](../api/facturas.md#422-por-línea-sin-producto-solo-con-el-bloqueo-encendido).
+
+**Tolerancia en el `PUT`.** Una factura vieja con líneas escritas se tiene que poder seguir corrigiendo
+(la fecha, el pago). Una línea sin producto del `PUT` se acepta si es **igual a una línea sin producto que
+la factura ya tiene guardada**: misma descripción (recortada), misma cantidad (a 3 decimales), mismo precio
+(a 4) y mismo descuento (a 2), los mismos decimales con que se guardan. Cada línea guardada tolera una sola
+entrante (repetirla es una línea nueva) y tocar cualquiera de esos datos la vuelve una línea nueva, que se
+rechaza. Las filas guardadas antes de la migración 025 (1.5 × 100 quedó como 2 × 100, con subtotal 150)
+cuentan también con la cantidad y el precio que muestra el formulario (`EcfDocumento::cantidadesYPrecios`,
+igual que `facturaModel::cantidadesHeredadas`), porque es lo que el formulario reenvía:
+`VentaSoloProductos::guardadasConVariantes` arma esa lista. Una fila guardada con producto no tolera una línea
+escrita.
+
+**Es un resguardo, no una dependencia.** Como la existencia del e-CF: si la clase no está (subida
+incompleta) o la revisión falla, no se rechaza nada, se anota `[inventario] … no se pudo revisar las
+lineas sin producto …` en el log y la venta sigue. La clase solo se carga con el interruptor encendido
+(con `is_file` antes del `require`, dentro de `fsRevisarSoloProductos` y de `revisarSoloProductos`), así
+que un archivo ausente no afecta a quien no lo usa. Hay que subir `src/Utils/VentaSoloProductos.php`
+**junto con** los controladores: sin él la regla no se aplica y solo queda la línea del log.
+
+**Lo que no cambia.** Apagado el interruptor, nada cambia. Las empresas de integración y el POS no pasan
+por estos puntos de entrada (el POS escribe sus ventas por `src/Pos/PosVenta.php`). La vista previa
+(`POST /api/facturas-simples/preview`) no revisa. Un cargo que no es mercancía (flete, instalación) se
+factura como un **servicio del catálogo**: los servicios son líneas con producto y no se revisan por
+existencia. Cotizaciones y conduces pueden tener líneas escritas; al facturarlos pasan por estos mismos
+puntos de entrada.
 
 ### Cuándo se revisa y cuándo baja la existencia
 
@@ -338,8 +398,12 @@ Con el interruptor encendido la existencia solo se mueve por el libro: en `PUT /
   («existencia en 0: se vende y se avisa»). Una venta del POS puede dejar un producto en 0 o bajo 0 y
   sus facturas se rechazan hasta que un Ajuste lo reponga. Tampoco se revisan conduces, cotizaciones
   ni gastos: un conduce o una cotización **no reserva** existencia, y la factura que sale de ellos se
-  revisa recién al guardarla (puede recibir el `422`).
-- **Líneas sin `product_id`:** un cliente de la API puede omitirlo y vender sin revisión.
+  revisa recién al guardarla (puede recibir el `422`: `STOCK_INSUFICIENTE`, o `LINEA_SIN_PRODUCTO` si
+  trae una línea escrita a mano).
+- **Líneas sin `product_id`:** con el interruptor encendido ya no pasan ([Solo productos del
+  catálogo](#solo-productos-del-catálogo)); siguen pasando donde la regla no aplica: E34, E41 y el
+  reenvío, la línea escrita que un `PUT` ya tenía guardada y no se tocó, la vista previa, el POS y el
+  interruptor apagado.
 - **Un rol con el módulo `products` puede esquivar la revisión:** `PUT /api/products` acepta
   `indicador_bien_servicio`, así que reescribir un producto como Servicio lo saca de la revisión. El
   interruptor protege contra el error, no es una frontera de autorización.
@@ -408,6 +472,14 @@ Con el interruptor encendido la existencia solo se mueve por el libro: en `PUT /
   prueba, y la suite vacía facturas, movimientos y ajustes de esa base (de los productos solo toca los
   `INV-`), como todas las suites del write-ahead. Credenciales en `tools/.env`; ver
   `tools/write_ahead_test_lib.php`.
+- `php tools/test_venta_solo_productos.php` — sin base ni red: la regla pura de solo productos
+  (`VentaSoloProductos`: qué cuenta como sin producto, la tolerancia del `PUT` incluida la de las filas
+  de antes de la 025, el `422` y su cuerpo) y su cableado en los tres puntos de entrada: los
+  controladores se leen como texto (el orden de las llamadas: antes de gastar el e-NCF y de resolver
+  el usuario) y `fsRevisarSoloProductos`, `revisarSoloProductos` y los dos `…SinProducto` se sacan del
+  texto y se corren en otro proceso. Está en la línea base (`tools/express_baseline.php`). El `422` de
+  punta a punta contra una base lo prueba el dueño: con el bloqueo encendido, `POST /api/facturas-simples`
+  con una línea sin `product_id`.
 - Siguen verdes `tools/test_write_ahead_puro.php` (301 verificaciones; fija el descuento del e-CF)
   y `tools/check_tenant_schema_orden.php`.
 

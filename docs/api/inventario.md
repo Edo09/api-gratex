@@ -498,9 +498,17 @@ que hay:
 
 **Qué se revisa.** Lo mismo que descuenta el inventario: toda línea con `product_id` de un
 **Bien**, en todo tipo de e-CF **menos E34 y E41** (son entradas), y en la factura simple. Nunca
-se revisan los servicios (`indicador_bien_servicio = 2`), las líneas libres (sin `product_id`;
-un cliente de la API puede omitirlo y vender sin revisión) ni el **reenvío** de un e-CF
-rechazado (es una obligación fiscal por mercancía ya vendida).
+se revisan los servicios (`indicador_bien_servicio = 2`), las líneas libres (sin `product_id`:
+no se revisan por existencia, pero con el interruptor encendido tampoco se aceptan; ver abajo) ni
+el **reenvío** de un e-CF rechazado (es una obligación fiscal por mercancía ya vendida).
+
+**Solo productos del catálogo (`LINEA_SIN_PRODUCTO`).** Con el interruptor encendido, `POST` y `PUT`
+(con `items`) de facturas simples y `POST /api/facturas` rechazan con `422` una línea sin
+`product_id`: `{ "status": false, "error": "La línea 2 («Tornillo») no tiene producto del
+catálogo. …", "codigo": "LINEA_SIN_PRODUCTO", "data": { "lineas": [ { "linea": 2, "descripcion":
+"Tornillo" } ] } }`. Exentos: E34, E41 y el reenvío; el `PUT` tolera la línea escrita que la factura
+ya tenía y no se tocó. Detalle en
+[../modules/inventario.md](../modules/inventario.md#solo-productos-del-catálogo).
 
 **Cuándo.**
 - **e-CF:** la revisión corre **antes de reservar el e-NCF**, así un rechazo no deja un hueco en

@@ -76,6 +76,7 @@ const BASELINE_SUITES = [
     ['archivo' => 'test_ia_lectura_uso.php', 'pinned' => false],
     ['archivo' => 'test_lectura_factura_servicio.php', 'pinned' => false],
     ['archivo' => 'test_lectura_factura_cableado.php', 'pinned' => false],
+    ['archivo' => 'test_venta_solo_productos.php', 'pinned' => false],
 ];
 
 /**

@@ -315,6 +315,26 @@ function emitirFacturaEcf(array $input, facturaModel $facturaModel, clientModel 
         return;
     }
 
+    // Solo productos del catalogo (ver VentaSoloProductos): con el interruptor de la empresa encendido, cada
+    // linea de una venta es de un producto del catalogo, porque una linea escrita a mano no mueve el inventario.
+    // Se rechaza AQUI, junto a la existencia y por lo mismo: antes de que el servicio dispense el e-NCF. Exentos:
+    // E34, E41 y el reenvio de un rechazado. Tambien es un resguardo: si la revision falla, se anota y la venta sigue.
+    $sinProducto = revisarSoloProductos($items, $tipoEcf, $reenvioDe);
+    if ($sinProducto !== null) {
+        AuditLogger::log([
+            'module' => 'facturas', 'action' => 'EMIT', 'entity_type' => 'factura',
+            'entity_id' => $input['e_ncf'] ?? null,
+            'new_values' => [
+                'tipo_ecf' => $tipoEcf, 'client_id' => $clientId,
+                'lineas' => $sinProducto[3]['lineas'] ?? null,
+            ],
+            'success' => false, 'error_message' => $sinProducto[1],
+            'description' => 'e-CF no emitido: tiene líneas sin producto del catálogo.',
+        ]);
+        respondSinProducto($sinProducto);
+        return;
+    }
+
     // Existencia (spec 4.3): con el interruptor de la empresa encendido, un e-CF que
     // pide mas de lo que hay se rechaza AQUI, antes de armar el payload y de que el
     // servicio dispense el e-NCF: un rechazo despues de dispensarlo puede dejar un
@@ -757,6 +777,37 @@ function inventarioModelo(): inventoryModel
     }
     require_once $ruta;
     return new inventoryModel();
+}
+
+/**
+ * Con "Bloquear ventas sin existencia" encendido, cada linea de una venta e-CF es de un producto del catalogo
+ * (ver VentaSoloProductos): una linea escrita a mano no mueve el inventario. Devuelve el rechazo o null (todo
+ * bien, bloqueo apagado, comprobante exento o no se pudo revisar). Exentos, como en la existencia: los que ENTRAN
+ * mercancia (E34 y E41, inventoryModel::esEntrada) y el reenvio de un rechazado ($reenvioDe).
+ *
+ * Es un resguardo y no una dependencia fiscal, como la existencia: si una clase no esta (subida incompleta) o la
+ * revision falla, se anota y la venta sigue. Por eso los dos archivos se cargan aqui, con is_file antes del require
+ * (un require que falla es un fatal que ningun try/catch atrapa), y no al inicio del archivo.
+ *
+ * @return array|null ['error', mensaje, 422, ['codigo' =>, 'lineas' =>]] o null
+ */
+function revisarSoloProductos(array $items, string $tipoEcf, ?int $reenvioDe): ?array
+{
+    try {
+        if (!TenantResolver::inventarioEstricto()) {
+            return null;
+        }
+        foreach (['Utils/VentaSoloProductos.php', 'Models/inventoryModel.php'] as $archivo) {
+            if (!is_file(__DIR__ . '/../' . $archivo)) {
+                throw new RuntimeException('falta src/' . $archivo);
+            }
+            require_once __DIR__ . '/../' . $archivo;
+        }
+        return VentaSoloProductos::revisar(true, inventoryModel::esEntrada($tipoEcf), $reenvioDe !== null, $items);
+    } catch (Throwable $e) {
+        error_log('[inventario] no se pudo revisar las lineas sin producto del e-CF tipo ' . $tipoEcf . ': ' . $e->getMessage());
+        return null;
+    }
 }
 
 /**
@@ -1957,4 +2008,17 @@ function respondExistencia(array $res): void
 {
     http_response_code(422);
     echo json_encode(inventoryModel::respuestaExistencia($res));
+}
+
+/**
+ * Responde el rechazo de VentaSoloProductos: HTTP 422 y un cuerpo con `codigo` LINEA_SIN_PRODUCTO y `data.lineas`
+ * (las lineas sin producto, con su numero). Aparte de respond() por lo mismo que respondExistencia: respond() no
+ * puede cargar `codigo` ni `data`.
+ *
+ * @param array $rechazo ['error', mensaje, 422, ['codigo' =>, 'lineas' =>]] (lo que da revisarSoloProductos)
+ */
+function respondSinProducto(array $rechazo): void
+{
+    http_response_code(422);
+    echo json_encode(VentaSoloProductos::cuerpo($rechazo));
 }

@@ -360,8 +360,9 @@ Reemite una factura **rechazada** con el mismo e-NCF y los datos de la rechazada
 corregir un dato del cliente). Sin cuerpo. Sale por la misma emisión write-ahead que
 `POST /api/facturas` y responde igual: `200` con `data`, `422` si la DGII la rechaza otra vez, `502`
 con `data.factura_id` si queda sin confirmar. **La revisión de existencia no se aplica al reenvío**
-(con «Bloquear ventas sin existencia» encendido, el `422` `STOCK_INSUFICIENTE` de
-`POST /api/facturas` nunca sale aquí: es una obligación fiscal por mercancía ya vendida). Otros códigos: `404` (no existe); `409` (ya se está
+(con «Bloquear ventas sin existencia» encendido, el `422` `STOCK_INSUFICIENTE` y el `422`
+`LINEA_SIN_PRODUCTO` de `POST /api/facturas` nunca salen aquí: es una obligación fiscal por
+mercancía ya vendida). Otros códigos: `404` (no existe); `409` (ya se está
 reenviando, ya se reenvió, no está rechazada, **incluida toda factura sin confirmar**, la DGII consumió
 el e-NCF o se envió en otro ambiente); `422` (no es electrónica, no tiene líneas o no guarda su
 e-NCF). Cuando la nueva se guarda, la rechazada queda archivada (`..._ARCHIVADO`), su inventario se
@@ -1161,7 +1162,7 @@ pensado para mostrarse tal cual al usuario (español llano, sin nombres de campo
 { "status": false, "error": "Este cliente no tiene RNC ni cédula, y la factura de crédito fiscal los necesita. Agrégale el RNC o emite una factura de consumo." }
 ```
 
-Códigos comunes: `400` JSON inválido · `422` validación (tipo_ecf, client_id, items, unidad de medida, cantidad de una línea, RNC faltante, datos de la nota E33/E34, total que no se pudo calcular, rechazo de la DGII, y existencia insuficiente cuando la empresa bloquea las ventas sin existencia: `codigo` `STOCK_INSUFICIENTE` con `data.faltantes`, ver [más abajo](#422-por-existencia-insuficiente-solo-con-el-bloqueo-encendido)) · `404` cliente no encontrado · `502` fallo en emisión DGII: sin `data` no se guardó nada; con `data` la factura quedó guardada sin confirmación (ver abajo) · `500` error interno no manejado (`error_id`, sin `data`).
+Códigos comunes: `400` JSON inválido · `422` validación (tipo_ecf, client_id, items, unidad de medida, cantidad de una línea, RNC faltante, datos de la nota E33/E34, total que no se pudo calcular, rechazo de la DGII, y existencia insuficiente cuando la empresa bloquea las ventas sin existencia: `codigo` `STOCK_INSUFICIENTE` con `data.faltantes`, ver [más abajo](#422-por-existencia-insuficiente-solo-con-el-bloqueo-encendido); y una línea sin producto del catálogo cuando la empresa bloquea las ventas sin existencia: `codigo` `LINEA_SIN_PRODUCTO` con `data.lineas`, ver [más abajo](#422-por-línea-sin-producto-solo-con-el-bloqueo-encendido)) · `404` cliente no encontrado · `502` fallo en emisión DGII: sin `data` no se guardó nada; con `data` la factura quedó guardada sin confirmación (ver abajo) · `500` error interno no manejado (`error_id`, sin `data`).
 
 En un `502` el texto depende del caso: los que el usuario puede resolver o
 reportar (rango e-NCF agotado, emisor o certificado sin configurar) traen su
@@ -1224,7 +1225,9 @@ e-NCF (el contador de la serie no se mueve), no se guarda ninguna fila y no se m
   una cantidad ≤ 0 dan un `422` llano, sin `codigo` ni `data`.
 - Se revisan las líneas con `product_id` (el vínculo con el catálogo) de un **Bien**, en todos los
   tipos **menos E34 y E41**: son entradas de mercancía y nunca se revisan. Los servicios y las líneas
-  sin `product_id` tampoco. Corre también con `strict_input`.
+  sin `product_id` tampoco se revisan por existencia (las sin `product_id` las rechaza otra regla:
+  [`422` por línea sin producto](#422-por-línea-sin-producto-solo-con-el-bloqueo-encendido)).
+  Corre también con `strict_input`.
 - **El reenvío no se revisa:** `POST /api/facturas/{id}/reenviar` nunca responde este `422` (es una
   obligación fiscal por mercancía ya vendida).
 - La existencia **no baja al guardar** sino cuando la DGII responde (como siempre). Entre la revisión
@@ -1236,6 +1239,37 @@ e-NCF (el contador de la serie no se mueve), no se guarda ninguna fila y no se m
   ([../modules/auditoria.md](../modules/auditoria.md)).
 - Con el bloqueo **apagado**, nada de esto aplica: la factura se emite y la existencia puede quedar
   en negativo.
+
+#### `422` por línea sin producto (solo con el bloqueo encendido)
+
+Con el mismo bloqueo **encendido**, cada línea de la factura tiene que ser de un producto del
+catálogo (`product_id`): una línea escrita a mano no mueve el inventario. `POST /api/facturas` lo
+revisa junto a la existencia, **antes de armar el payload y de reservar el e-NCF**; si una línea no
+tiene producto responde `422` y **no emite nada** (no se consume un e-NCF, no se guarda ninguna fila
+y no se manda nada a la DGII). Misma forma que el de existencia:
+
+```json
+{
+  "status": false,
+  "error": "La línea 2 («Tornillo») no tiene producto del catálogo. Con el bloqueo de ventas sin existencia activo, cada línea tiene que ser de un producto del catálogo.",
+  "codigo": "LINEA_SIN_PRODUCTO",
+  "data": { "lineas": [ { "linea": 2, "descripcion": "Tornillo" } ] }
+}
+```
+
+- `linea` es la posición (desde 1) en `items`; con varias, el mensaje dice «Las líneas 1, 2 y 3 …».
+  Sin producto es `product_id` ausente, `null`, vacío, `0` o algo que no es un entero positivo. La
+  descripción sale de `nombre_item` (o `descripcion`).
+- **Exentos:** E34 y E41 (entradas de mercancía) y el reenvío de un rechazado. Corre también con
+  `strict_input`. Un cargo que no es mercancía (flete, instalación) se emite como un **servicio del
+  catálogo**.
+- Si la revisión misma falla (falta el archivo de la regla, error inesperado), no se rechaza: la
+  factura sigue y el fallo queda en el log (`[inventario] no se pudo revisar las lineas sin producto
+  del e-CF tipo …`).
+- El rechazo deja una fila `EMIT` con `success=0` y `lineas` en la bitácora
+  ([../modules/auditoria.md](../modules/auditoria.md)).
+- Con el bloqueo **apagado**, nada de esto aplica. Detalle y la regla equivalente de las facturas
+  simples: [../modules/inventario.md](../modules/inventario.md#solo-productos-del-catálogo).
 
 ---
 
