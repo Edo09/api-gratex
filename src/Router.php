@@ -151,6 +151,12 @@ switch ($route) {
         require_once 'src/Controllers/cobroController.php';
         break;
 
+    case 'aviso-pago':
+        // El banner de la mensualidad de la empresa de quien abre la app (solo GET, token de un usuario, sin montos).
+        // Ver docs/modules/cobros.md, "Aviso de vencimiento".
+        require_once 'src/Controllers/avisoPagoController.php';
+        break;
+
     case 'products':
         // Product catalog CRUD endpoints - token required
         require_once 'src/Controllers/productController.php';

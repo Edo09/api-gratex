@@ -400,6 +400,20 @@ Endpoints de soporte (solo en `/api/cobros-tenants`, con acceso global; en el á
 Un valor inválido es 422 con el texto que lo explica. Cada cambio **que cambia algo** deja `POLITICA` o `POLITICA_EMPRESA` en la bitácora (módulo
 `cobros-tenants`, `tenant_id` 0) con el valor anterior y el nuevo; guardar lo mismo que ya había no deja fila ni cambia quién lo tocó por última vez.
 
+**Lo que ve la empresa: `GET /api/aviso-pago`.** Su ruta es `'aviso-pago' => 'authenticated'` en `config/permissions.php` (cualquier usuario de la app, sea cual
+sea su rol; es obligatoria: con `PERMISSIONS_ENFORCE` una ruta sin entrada se niega) y **no** está en `config/editions.php`, así que una empresa Express no lo
+recibe. Es de solo lectura, la empresa sale **de la sesión** (nunca de un dato de la petición: nadie pregunta por otra empresa) y el ambiente es el de la
+petición, de la misma fuente que la emisión. Responde con `Cache-Control: no-store`:
+
+| Caso | `data` |
+|---|---|
+| Nada que mostrar: al día, sin cobro abierto, aviso apagado, una empresa que no se cobra o sin datos | `{ mostrar: false, nivel: "al_dia", hoy }` |
+| Por vencer o vencida con el aviso aplicando, o bloqueada | `{ mostrar: true, nivel, vence, dias_para_vencer, dias_atraso, bloqueo_desde, bloqueada, mensaje, hoy }` |
+
+`mostrar` dice si hay banner y `mensaje` es el texto ya armado (el de los ajustes o el de fábrica, con los marcadores sustituidos); la web lo pinta **como texto**. La respuesta **nunca** lleva
+montos ni `bloquearia_desde`. **Falla abierto:** si la migración 027 no está aplicada, la master no responde o pasa cualquier error, responde 200 con "nada que
+mostrar" y el error va al `error_log` (`[aviso-pago]`); lo único que no es 200 es lo de cualquier ruta (401 sin sesión, 405 con otro método que `GET`).
+
 ## Despliegue
 
 El orden importa (regla del proyecto: **las migraciones de tenant van primero**):
@@ -427,7 +441,9 @@ El orden importa (regla del proyecto: **las migraciones de tenant van primero**)
 10. `db/master_migrations/027_cobro_politica.sql` en la base **master**, una vez (idempotente), y después `tools/verificar_migraciones_master.sql`
     (fila `027`). A diferencia de las anteriores **no es un requisito para subir el código**: sin sus dos tablas no hay aviso y la pestaña *Avisos*
     dice que falta aplicarla, pero ninguna empresa deja de usar la app ni de emitir. Conviene aplicarla antes, para que la pestaña funcione desde el
-    primer momento (ver "Aviso de vencimiento").
+    primer momento (ver "Aviso de vencimiento"). El código del aviso son archivos de la API nuevos (`src/Controllers/avisoPagoController.php`,
+    `src/Models/cobroPoliticaModel.php` y `src/Utils/Cobros/CobroPolitica.php`) y cambiados (`src/Controllers/cobroController.php`,
+    `src/Models/cobroModel.php`, `src/Utils/Cobros/CobroReglas.php`, `src/Router.php` y `config/permissions.php`); la web va después de la API.
 
 Registro de aplicación en producción: ver el final de este archivo.
 
@@ -448,9 +464,11 @@ Registro de aplicación en producción: ver el final de este archivo.
   `tools/cobros_test_lib.php`. `--fixtures=<carpeta>` vuelca sus respuestas para `fiscalo-react/scripts/test-cobros-tenants.ts`.
 - `php tools/check_tenant_schema_orden.php` compara también la master 021 con `db/master_schema.sql`.
 - `php tools/test_cobros_politica.php`: el aviso de vencimiento (master 027): su migración y su registro; las reglas puras de `CobroPolitica` (la
-  tabla de días, los bordes de fin de mes, de año y del 29 de febrero, la prórroga, los textos); las rutas de soporte en el controlador, y el
-  modelo real contra SQLite con las tablas traducidas de `db/master_schema.sql` (el cobro abierto más antiguo, los grupos, la marca "No paga", las
-  unidades excluidas y "sin datos" cuando faltan las tablas). Los helpers de la base de pruebas viven en `tools/cobros_test_lib.php`.
+  tabla de días, los bordes de fin de mes, de año y del 29 de febrero, la prórroga, los textos); el cableado de las rutas de soporte y de
+  `GET /api/aviso-pago` (controladores, Router, permisos y Express, leídos como texto), y el modelo real contra SQLite con las tablas traducidas
+  de `db/master_schema.sql` (el cobro abierto más antiguo, los grupos, la marca "No paga", las unidades excluidas, "sin datos" cuando faltan las
+  tablas y `avisoDeEmpresa()`, lo que ve cada empresa). También está en la línea base. Los helpers de la base de pruebas viven en
+  `tools/cobros_test_lib.php`. `--fixtures=<carpeta>` vuelca las respuestas reales para `fiscalo/scripts/test-cobros-tenants.ts`.
 
 ## Límites conocidos
 

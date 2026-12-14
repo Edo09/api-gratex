@@ -228,11 +228,14 @@ class cobroPoliticaModel
      * cobro" (al_dia): no se les cobra, asi que no hay nada que avisar ni que bloquear. null = SIN DATOS: la empresa no existe o las
      * tablas no se pueden leer.
      *
+     * `$hoy` es la fecha de RD con la que se cuenta (null = la del reloj del modelo); avisoDeEmpresa() la pasa para que el estado y
+     * la respuesta cuenten el mismo dia.
+     *
      * @return array{estado: array, efectivo: array, general: array}|null
      */
-    public function estadoDeEmpresa(int $tenantId, string $ambiente): ?array
+    public function estadoDeEmpresa(int $tenantId, string $ambiente, ?string $hoy = null): ?array
     {
-        return $this->leer(function () use ($tenantId, $ambiente): ?array {
+        return $this->leer(function () use ($tenantId, $ambiente, $hoy): ?array {
             $general = $this->leerGeneral();
             $s = $this->db->prepare('SELECT cl.tipo_propio AS tipo, cl.cabeza_id AS cabeza_id, cl.marcado AS marcado, cl.marcas_aplican AS aplican
                                        FROM ' . cobroModel::ORIGEN_TENANTS . ' cl WHERE cl.id = :id');
@@ -245,7 +248,7 @@ class cobroPoliticaModel
             $x = $this->db->prepare('SELECT COUNT(*) FROM cobro_excluidos WHERE client_id IN (:a, :b)');
             $x->execute([':a' => $tenantId, ':b' => $cabeza]);
             $sinCobro = (string) $f['tipo'] !== 'app' || (int) $x->fetchColumn() > 0 || ((int) $f['marcado'] === 1 && (int) $f['aplican'] === 1);
-            $hoy = $this->hoy();
+            $hoy ??= $this->hoy();
             if ($sinCobro) {
                 $efectivo = CobroPolitica::efectivo($general, null);
                 return ['estado' => CobroPolitica::estado(null, $hoy, $ambiente, $efectivo), 'efectivo' => $efectivo, 'general' => $general];
@@ -260,6 +263,20 @@ class cobroPoliticaModel
                 'general' => $general,
             ];
         });
+    }
+
+    /**
+     * Exactamente la respuesta de GET /api/aviso-pago para una empresa: su estado de hoy en el ambiente de la peticion, hecho aviso
+     * (CobroPolitica::aviso). Sin datos (la empresa no existe, la migracion 027 sin aplicar, la master sin responder) es la de "nada que
+     * mostrar": quien usa la app nunca ve un error por esto. `hoy` se lee una sola vez, asi el estado y la respuesta cuentan el mismo dia.
+     *
+     * @return array<string, mixed>
+     */
+    public function avisoDeEmpresa(int $tenantId, string $ambiente): array
+    {
+        $hoy = $this->hoy();
+        $e = $this->estadoDeEmpresa($tenantId, $ambiente, $hoy);
+        return $e === null ? CobroPolitica::sinAviso($hoy) : CobroPolitica::aviso($e['estado'], $e['efectivo'], $e['general'], $hoy);
     }
 
     /**

@@ -17,10 +17,17 @@
  *             por empresa (con su bitacora de cambio), el cobro abierto mas antiguo de cada unidad (RF2), el estado de una
  *             empresa segun su grupo, su marca "No paga" y su exclusion (RF3), la vista de soporte, y que sin las tablas
  *             de la 027 todo es "sin datos" (RF5). Los helpers de la base viven en tools/cobros_test_lib.php.
+ *   Parte 4 — GET /api/aviso-pago: lo que ve la empresa (avisoDeEmpresa(), que el controlador solo envuelve) con el modelo real
+ *             sobre SQLite: por vencer, vencido, la hermana de un grupo, la marca "No paga", integracion y excluidas, el aviso
+ *             apagado y su excepcion, los bordes de dias y de hora, el candado en ecf y no en testecf, y que sin la 027 no hay
+ *             banner ni error (RF5). Su cableado (controlador, Router, permisos, Express) se lee como texto en la Parte 2.
  *
  * Uso:
  *   php -d extension=php_pdo_sqlite.dll tools/test_cobros_politica.php   (Windows)
  *   php -d extension=pdo_sqlite tools/test_cobros_politica.php           (Linux)
+ *   ... --fixtures=<carpeta>   ademas escribe ahi las respuestas REALES del modelo (JSON, con el sobre {status, data}) para la
+ *                              prueba de contrato de la web (fiscalo scripts/test-cobros-tenants.ts): politica, politica-general,
+ *                              politica-excepcion, aviso-pago-por-vencer, aviso-pago-vencido y aviso-pago-nada.
  *
  * Las partes con SQLite se saltan con aviso si falta pdo_sqlite. Las empresas de las pruebas son inventadas (este repo
  * es publico).
@@ -334,6 +341,9 @@ wa_chk('aviso: vencida con el aviso apagado no muestra nada', $respuesta('2026-1
 $r = $respuesta('2026-12-21', $ef(['aplica_aviso' => false]));
 wa_chk('aviso: bloqueada se muestra siempre, aunque el aviso este apagado', $trae($r, ['mostrar' => true, 'nivel' => 'bloqueada']), $r);
 wa_chk('aviso: al dia no muestra nada', $respuesta('2026-12-01', $ef()) === ['mostrar' => false, 'nivel' => 'al_dia', 'hoy' => '2026-12-01']);
+wa_chk('sinAviso: la respuesta de "nada que mostrar" se define una sola vez y es la que da aviso() cuando no hay nada',
+    method_exists('CobroPolitica', 'sinAviso') && CobroPolitica::sinAviso('2026-12-14') === ['mostrar' => false, 'nivel' => 'al_dia', 'hoy' => '2026-12-14']
+    && CobroPolitica::sinAviso('2026-12-01') === $respuesta('2026-12-01', $ef()));
 wa_chk('aviso: sin cobro abierto no muestra nada',
     CobroPolitica::aviso(CobroPolitica::estado(null, '2026-12-14', 'ecf', $ef()), $ef(), $general0, '2026-12-14') === ['mostrar' => false, 'nivel' => 'al_dia', 'hoy' => '2026-12-14']);
 $sinFuga = true;
@@ -456,6 +466,70 @@ wa_chk('docs/modules/cobros.md tiene la subseccion "Aviso de vencimiento" con la
     str_contains($doc, "\n### Aviso de vencimiento") && str_contains($doc, 'GET /api/cobros-tenants/politica') && str_contains($doc, 'PUT /api/cobros-tenants/politica')
     && str_contains($doc, 'PUT /api/cobros-tenants/clientes/{id}/politica') && str_contains($doc, '`POLITICA`') && str_contains($doc, '`POLITICA_EMPRESA`'));
 
+echo "\n== Parte 2: el endpoint del banner (GET /api/aviso-pago) ==\n";
+/** El codigo de un archivo PHP sin comentarios: lo que dice un comentario no cuenta como lo que hace el codigo. */
+$sinComentarios = static function (string $php): string {
+    $fuera = '';
+    foreach (token_get_all($php) as $t) {
+        if (is_array($t)) {
+            if ($t[0] !== T_COMMENT && $t[0] !== T_DOC_COMMENT) {
+                $fuera .= $t[1];
+            }
+        } else {
+            $fuera .= $t;
+        }
+    }
+    return $fuera;
+};
+$avisoPhp = $leer('src/Controllers/avisoPagoController.php');
+$sintaxisOk = false;
+try {
+    $sintaxisOk = $avisoPhp !== '' && token_get_all($avisoPhp, TOKEN_PARSE) !== [];
+} catch (ParseError $e) {
+    $sintaxisOk = false;
+}
+$a = $sintaxisOk ? $sinComentarios($avisoPhp) : '';
+$pOpciones = strpos($a, "=== 'OPTIONS'");
+$pSesion = strpos($a, '->validateRequest()');
+$pMetodo = strpos($a, "!== 'GET'");
+$pTry = strpos($a, 'try {');
+$pEmpresa = strpos($a, 'RequestContext::tenantId()');
+$pModelo = strpos($a, 'new cobroPoliticaModel(');
+$pCatch = strpos($a, 'catch (Throwable');
+$alCatch = $pCatch === false ? '' : substr($a, $pCatch);
+wa_chk('avisoPagoController.php existe, tiene sintaxis valida y manda sus cabeceras: CORS, JSON y Cache-Control no-store (el estado cambia con cada pago)',
+    $sintaxisOk && str_contains($a, "header('Access-Control-Allow-Origin: *')") && str_contains($a, 'application/json')
+    && str_contains($a, "header('Cache-Control: no-store')"), $a === '' ? 'sin archivo o con error de sintaxis' : null);
+wa_chk('...responde el preflight (OPTIONS) y sale ANTES de pedir la sesion; la sesion (401) se valida antes de mirar el metodo, la empresa o el modelo',
+    $pOpciones !== false && $pSesion !== false && $pMetodo !== false && $pEmpresa !== false && $pModelo !== false
+    && $pOpciones < $pSesion && $pSesion < $pMetodo && $pMetodo < $pEmpresa && $pEmpresa < $pModelo && str_contains($a, 'sendUnauthorized('), [$pOpciones, $pSesion, $pMetodo, $pEmpresa, $pModelo]);
+wa_chk('...solo GET: cualquier otro metodo es 405, con su cabecera Allow, y no llega a leer nada',
+    $pMetodo !== false && str_contains($a, 'http_response_code(405)') && str_contains($a, "header('Allow: GET, OPTIONS')")
+    && strpos($a, 'http_response_code(405)') < ($pEmpresa === false ? 0 : $pEmpresa));
+preg_match_all('/\$_SERVER\[\s*[\'"](\w+)[\'"]\s*\]/', $a, $coincidencias);
+wa_chk('...la empresa sale SOLO de la sesion (RequestContext::tenantId()): no lee $_GET, $_POST, $_REQUEST, el cuerpo ni cabeceras propias, y de $_SERVER solo el metodo',
+    $a !== '' && !preg_match('/\$_(GET|POST|REQUEST|COOKIE|FILES)\b|jsonInput|php:\/\/input|getallheaders|HTTP_X_/i', $a)
+    && array_values(array_unique($coincidencias[1])) === ['REQUEST_METHOD'], $coincidencias[1]);
+wa_chk('...no maneja montos ni la fecha en que bloquearia: ni "monto" ni "bloquearia_desde" aparecen en su codigo',
+    $a !== '' && stripos($a, 'monto') === false && stripos($a, 'bloquearia_desde') === false);
+wa_chk('...(RF5) todo Throwable (la master caida, la 027 sin aplicar) se registra en el error_log y responde 200 con "nada que mostrar", sin codigo de error ni error PHP a la vista',
+    $pTry !== false && $pCatch !== false && $pMetodo < $pTry && $pTry < $pEmpresa && $pModelo < $pCatch
+    && str_contains($alCatch, "error_log('[aviso-pago]") && str_contains($alCatch, 'CobroPolitica::sinAviso(')
+    && str_contains($alCatch, "'status' => true") && !str_contains($alCatch, 'http_response_code('), $alCatch);
+wa_chk("...el ambiente es el de la peticion, de la misma fuente que emitir() (AmbienteResolver::active() ?? 'certecf'), y la respuesta sale de avisoDeEmpresa() dentro del sobre {status, data}",
+    str_contains($a, "AmbienteResolver::active() ?? 'certecf'") && str_contains($a, '->avisoDeEmpresa(') && str_contains($a, "'status' => true, 'data' =>"));
+$router = $leer('src/Router.php');
+wa_chk("Router.php: el case 'aviso-pago' incluye avisoPagoController.php",
+    preg_match("~case 'aviso-pago':(?:(?!case ').)*?require_once 'src/Controllers/avisoPagoController\\.php';~s", $router) === 1);
+$configPermisos = (static fn() => require $raiz . '/config/permissions.php')();
+wa_chk("config/permissions.php: 'aviso-pago' es 'authenticated' (con PERMISSIONS_ENFORCE una ruta sin mapa se niega, y el banner es de cualquier usuario de la app)",
+    ($configPermisos['routes']['aviso-pago'] ?? null) === 'authenticated');
+$configEdiciones = (static fn() => require $raiz . '/config/editions.php')();
+wa_chk("config/editions.php no lista 'aviso-pago': una empresa Express no recibe el banner (lo que no esta en la lista se deniega)",
+    ($configEdiciones['rutas'] ?? []) !== [] && !in_array('aviso-pago', array_column($configEdiciones['rutas'], 'route'), true));
+wa_chk('docs/modules/cobros.md documenta GET /api/aviso-pago (lo que ve la empresa, sin montos, y que sin la 027 no muestra nada)',
+    str_contains($doc, 'GET /api/aviso-pago') && str_contains($doc, '`mostrar`') && str_contains($doc, 'Cache-Control'));
+
 // ===========================================================================
 // Parte 3 — cobroPoliticaModel: lo general, la excepcion de cada empresa y su estado de pago (SQLite en memoria)
 // ===========================================================================
@@ -521,6 +595,7 @@ $pago = static fn(int $monto): array
     => ['monto_c' => $monto, 'fecha_pago' => '2026-12-14', 'metodo' => 'efectivo', 'observaciones' => null, 'clave' => null];
 /** Una excepcion con sus cinco claves (lo que no se pide, en null). */
 $cinco = static fn(array $c = []): array => array_replace(['avisar' => null, 'bloquear' => null, 'dias_gracia' => null, 'prorroga_hasta' => null, 'motivo' => null], $c);
+$fx = []; // las respuestas reales que --fixtures vuelca al final (la prueba de contrato de la web las lee)
 
 echo "\n== Parte 3: hoy() y lo general ==\n";
 wa_chk('hoy(): la fecha de RD del reloj, aunque sean las 23:59:59', $m->hoy() === '2026-12-14', $m->hoy());
@@ -682,8 +757,10 @@ wa_chk('con una prorroga que ya paso (ayer) esta bloqueada', $e !== null && $tra
 $m->guardarExcepcion(3, $cinco(), 7);
 
 echo "\n== Parte 3: vista() ==\n";
-$m->guardarExcepcion(1, $cinco(['avisar' => false, 'motivo' => 'Prefiere llamada']), 7);
+$r = $m->guardarExcepcion(1, $cinco(['avisar' => false, 'motivo' => 'Prefiere llamada']), 7);
+$fx['politica-excepcion'] = ['client_id' => 1, 'excepcion' => CobroPolitica::excepcionParaApi($exito($r) ? $r[1]['excepcion'] : null)];
 $v = $m->vista();
+$fx['politica'] = $v;
 $empresas = $v === null ? [] : array_column($v['empresas'], null, 'id');
 wa_chk('vista(): hoy, lo general con el texto que se usara (el de fabrica), y una fila por unidad en el orden de unidades()',
     $v !== null && array_keys($v) === ['hoy', 'general', 'empresas'] && $v['hoy'] === '2026-12-14'
@@ -695,7 +772,8 @@ wa_chk('vista(): la 1 por vencer con su excepcion (sin avisos), la 2 al dia con 
     $trae($empresas[1] ?? [], ['nivel' => 'por_vencer', 'dias_para_vencer' => 1, 'dias_atraso' => 0, 'vence' => '2026-12-15', 'excepcion' => ['avisar' => false, 'motivo' => 'Prefiere llamada']])
     && $trae($empresas[2] ?? [], ['nivel' => 'al_dia', 'ambiente' => 'testecf', 'vence' => null, 'excepcion' => null])
     && $trae($empresas[3] ?? [], ['nivel' => 'vencido', 'dias_para_vencer' => null, 'dias_atraso' => 4, 'vence' => '2026-12-10']), $empresas);
-$m->guardarGeneral(['aviso_texto' => 'Paga ya'], 7);
+$r = $m->guardarGeneral(['aviso_texto' => 'Paga ya'], 7);
+$fx['politica-general'] = CobroPolitica::generalParaApi($exito($r) ? $r[1]['general'] : []);
 wa_chk('vista(): con un texto propio, ese es el efectivo', ($m->vista()['general']['texto_aviso_efectivo'] ?? null) === 'Paga ya');
 $m->guardarGeneral(['aviso_texto' => null, 'bloqueo_activo' => true, 'bloqueo_dias_gracia' => 0], 7);
 $cobros->crear($nuevo(2, '2026-11', '2026-11-20'), 7);
@@ -740,5 +818,134 @@ wa_chk('(RF5) sin cobro_politica_empresa: unidades(), estadoDeEmpresa() y vista(
     $x->unidades() === null && $x->estadoDeEmpresa(1, 'ecf') === null && $x->vista() === null && $x->general() === $defecto);
 $r = $x->guardarExcepcion(1, $cinco(['avisar' => false]), 7);
 wa_chk('(RF5) sin cobro_politica_empresa: guardarExcepcion() da un 500 con texto llano', $falla($r, 500) && !preg_match('/SQLSTATE|no such table|cobro_politica/i', (string) $r[1]), $r);
+
+// ===========================================================================
+// Parte 4 — GET /api/aviso-pago: lo que ve la empresa, con el modelo real sobre SQLite (el controlador solo lo envuelve)
+// ===========================================================================
+echo "\n== Parte 4: avisoDeEmpresa(): lo que ve la empresa en el banner ==\n";
+/** avisoDeEmpresa() si existe (si no, un marcador: asi la prueba falla en vez de romper el script). */
+$avisoDe = static fn(cobroPoliticaModel $x, int $id, string $ambiente = 'ecf'): array
+    => method_exists($x, 'avisoDeEmpresa') ? $x->avisoDeEmpresa($id, $ambiente) : ['falta' => 'avisoDeEmpresa'];
+$nada = static fn(string $hoy = '2026-12-14'): array => ['mostrar' => false, 'nivel' => 'al_dia', 'hoy' => $hoy];
+$ahora4 = '2026-12-14 10:00:00';
+$reloj4 = function () use (&$ahora4): string {
+    return $ahora4;
+};
+$pdo4 = cobros_politica_base();
+cobros_politica_sembrar($pdo4);
+$cobros4 = new cobroModel($pdo4, $reloj4, cobroModel::AMBITO_TENANTS);
+$m4 = new cobroPoliticaModel($pdo4, $reloj4);
+
+$r = $avisoDe($m4, 1);
+wa_chk('una empresa sin cobros no ve nada: mostrar false, al dia y la fecha de hoy', $r === $nada(), $r);
+$fx['aviso-pago-nada'] = $r;
+$cobro1 = $cobro($cobros4->crear($nuevo(1, '2026-12', '2026-12-15'), 7));
+$cobro3 = $cobro($cobros4->crear($nuevo(3, '2026-12', '2026-12-10'), 7));
+$cobro5 = $cobro($cobros4->crear($nuevo(5, '2026-11', '2026-11-20'), 7));
+$cobro6 = $cobro($cobros4->crear($nuevo(6, '2026-11', '2026-11-20'), 7));
+wa_chk('se crean los cobros de prueba (la 1 vence manana, la 3 vencio el 10, y la 5 y la 6 tambien deben)', min($cobro1['id'], $cobro3['id'], $cobro5['id'], $cobro6['id']) > 0);
+
+$porVencer = $avisoDe($m4, 1);
+$fx['aviso-pago-por-vencer'] = $porVencer;
+wa_chk('por vencer: la 1, con un cobro que vence manana (el bloqueo apagado): se muestra, a 1 dia, con el texto por defecto y sin bloqueo',
+    $porVencer === ['mostrar' => true, 'nivel' => 'por_vencer', 'vence' => '2026-12-15', 'dias_para_vencer' => 1, 'dias_atraso' => 0,
+        'bloqueo_desde' => null, 'bloqueada' => false, 'mensaje' => 'Tu mensualidad vence mañana.', 'hoy' => '2026-12-14'], $porVencer);
+$vencido = $avisoDe($m4, 3);
+$fx['aviso-pago-vencido'] = $vencido;
+wa_chk('vencido: la 3, cuyo cobro vencio el 10: vencido hace 4 dias, con su mensaje y sin bloqueo (esta apagado)',
+    $vencido === ['mostrar' => true, 'nivel' => 'vencido', 'vence' => '2026-12-10', 'dias_para_vencer' => null, 'dias_atraso' => 4,
+        'bloqueo_desde' => null, 'bloqueada' => false, 'mensaje' => 'Tu mensualidad venció el 10 de diciembre (hace 4 días).', 'hoy' => '2026-12-14'], $vencido);
+$e = $m4->estadoDeEmpresa(1, 'ecf', '2026-12-16');
+wa_chk('estadoDeEmpresa() cuenta con el "hoy" que se le pasa y no con el reloj: la 1, cuyo cobro vence el 15, un 16 esta vencida hace 1 dia',
+    $e !== null && ($e['estado']['nivel'] ?? '') === 'vencido' && ($e['estado']['dias_atraso'] ?? null) === 1, $e);
+wa_chk('la respuesta nunca trae montos ni cuando bloquearia (el cobro es de 5,000.00 y no se ve en ningun lado)',
+    ($porVencer['mostrar'] ?? null) === true && ($vencido['mostrar'] ?? null) === true
+    && !preg_match('/monto|saldo|bloquearia|5000|5,000/i', (string) json_encode($porVencer) . (string) json_encode($vencido))
+    && !array_key_exists('monto', $porVencer) && !array_key_exists('bloquearia_desde', $vencido));
+wa_chk('(RF3) la 4, hermana del grupo de la 3, ve lo mismo que su cabeza (vencida hace 4 dias)',
+    ($vencido['nivel'] ?? '') === 'vencido' && $avisoDe($m4, 4) === $vencido, $avisoDe($m4, 4));
+$cobros4->marcarPago(4, false, 'Solo certifico', 7);
+wa_chk('(RF3) la 4 marcada "No paga" no ve nada, y la 3, que paga, sigue viendo su vencimiento', $avisoDe($m4, 4) === $nada() && $avisoDe($m4, 3) === $vencido, [$avisoDe($m4, 4), $avisoDe($m4, 3)]);
+$cobros4->marcarPago(4, true, null, 7);
+wa_chk('(RF3) una empresa de integracion (5) y una unidad excluida (6), aunque tengan un cobro vencido, no ven nada',
+    $avisoDe($m4, 5) === $nada() && $avisoDe($m4, 6) === $nada(), [$avisoDe($m4, 5), $avisoDe($m4, 6)]);
+wa_chk('una empresa que no existe: nada que mostrar (sin datos, no un error)', $avisoDe($m4, 999) === $nada(), $avisoDe($m4, 999));
+
+$m4->guardarGeneral(['aviso_activo' => false], 7);
+wa_chk('con el aviso apagado para todos no se muestra nada, ni por vencer ni vencido', $avisoDe($m4, 1) === $nada() && $avisoDe($m4, 3) === $nada());
+$m4->guardarExcepcion(3, $cinco(['avisar' => true, 'motivo' => 'Quiere el aviso']), 7);
+wa_chk('...y la excepcion de la unidad (avisar) lo enciende solo para ella: la 3 y su hermana la ven, la 1 no',
+    ($avisoDe($m4, 3)['nivel'] ?? '') === 'vencido' && ($avisoDe($m4, 4)['nivel'] ?? '') === 'vencido' && $avisoDe($m4, 1) === $nada());
+$m4->guardarExcepcion(3, $cinco(), 7);
+$m4->guardarGeneral(['aviso_activo' => true], 7);
+$m4->guardarExcepcion(1, $cinco(['avisar' => false, 'motivo' => 'Prefiere llamada']), 7);
+wa_chk('con el aviso encendido, la excepcion "no avisar" de una empresa la deja sin banner aunque su cobro este por vencer', $avisoDe($m4, 1) === $nada());
+$m4->guardarExcepcion(1, $cinco(), 7);
+
+$m4->guardarGeneral(['aviso_dias_antes' => 1], 7);
+$cobros4->crear($nuevo(2, '2026-12', '2026-12-17'), 7);
+wa_chk('el borde de los dias antes: con 1 dia de aviso, un cobro que vence en 3 dias no se muestra y el que vence manana si',
+    $avisoDe($m4, 2, 'testecf') === $nada() && ($avisoDe($m4, 1)['nivel'] ?? '') === 'por_vencer');
+$m4->guardarGeneral(['aviso_dias_antes' => 3], 7);
+wa_chk('...y con 3 dias de aviso (lo de fabrica) el de la 2, que vence en 3 dias, se muestra: faltan 3 dias o menos',
+    ($avisoDe($m4, 2, 'testecf')['dias_para_vencer'] ?? null) === 3 && ($avisoDe($m4, 2, 'testecf')['mensaje'] ?? '') === 'Tu mensualidad vence el 17 de diciembre (en 3 días).', $avisoDe($m4, 2, 'testecf'));
+$ahora4 = '2026-12-14 23:59:59';
+wa_chk('a las 23:59:59 sigue siendo el mismo dia, el 14', ($avisoDe($m4, 1)['hoy'] ?? '') === '2026-12-14' && ($avisoDe($m4, 1)['dias_para_vencer'] ?? null) === 1);
+$ahora4 = '2026-12-15 00:00:00';
+$r = $avisoDe($m4, 1);
+wa_chk('a las 00:00:00 es el 15: el cobro vence hoy', ($r['hoy'] ?? '') === '2026-12-15' && ($r['dias_para_vencer'] ?? null) === 0 && ($r['mensaje'] ?? '') === 'Tu mensualidad vence hoy.', $r);
+$ahora4 = '2026-12-14 10:00:00';
+
+$m4->guardarGeneral(['bloqueo_activo' => true, 'bloqueo_dias_gracia' => 0], 7);
+$r = $avisoDe($m4, 3);
+wa_chk('con el bloqueo encendido y sin gracia, la 3 (vencida, en ecf) sale bloqueada: se muestra siempre, con el texto de bloqueo y desde cuando',
+    ($r['nivel'] ?? '') === 'bloqueada' && ($r['bloqueada'] ?? null) === true && ($r['bloqueo_desde'] ?? null) === '2026-12-11'
+    && str_starts_with((string) ($r['mensaje'] ?? ''), 'La emisión de comprobantes electrónicos está suspendida'), $r);
+$r = $avisoDe($m4, 3, 'testecf');
+wa_chk('...y la misma empresa en testecf solo esta vencida: el candado es de produccion, cuenta el ambiente de la peticion',
+    ($r['nivel'] ?? '') === 'vencido' && ($r['bloqueada'] ?? null) === false && array_key_exists('bloqueo_desde', $r) && $r['bloqueo_desde'] === null, $r);
+$m4->guardarGeneral(['bloqueo_activo' => false, 'bloqueo_dias_gracia' => 5], 7);
+
+$sinTabla4 = static function (string $tabla) use ($reloj4): cobroPoliticaModel {
+    $p = cobros_politica_base();
+    cobros_politica_sembrar($p);
+    $p->exec("DROP TABLE {$tabla}");
+    return new cobroPoliticaModel($p, $reloj4);
+};
+foreach (['cobro_politica', 'cobro_politica_empresa'] as $tabla) {
+    $x = $sinTabla4($tabla);
+    wa_chk("(RF5) sin {$tabla} (la migracion 027 sin aplicar): estadoDeEmpresa() es null (sin datos) y el banner es el de \"nada que mostrar\", no un error",
+        $x->estadoDeEmpresa(1, 'ecf') === null && $avisoDe($x, 1) === $nada(), $avisoDe($x, 1));
+}
+
+$contador4 = new PdoContador('sqlite::memory:');
+cobros_politica_base($contador4);
+cobros_politica_sembrar($contador4);
+$deContador4 = new cobroPoliticaModel($contador4, $reloj4);
+$medir4 = static function () use ($contador4, $deContador4, $avisoDe): int {
+    $antes = $contador4->sentencias;
+    $avisoDe($deContador4, 1);
+    return $contador4->sentencias - $antes;
+};
+$pocas4 = $medir4();
+for ($i = 100; $i < 140; $i++) {
+    $contador4->exec("INSERT INTO tenants (id, nombre, rnc, tipo, grupo_id, ambiente, activo) VALUES ({$i}, 'Extra {$i}', '1050{$i}', 'app', NULL, 'ecf', 1)");
+}
+$muchas4 = $medir4();
+wa_chk('el banner (que se pide en cada pantalla que se abre) pide las mismas sentencias con 6 empresas que con 46: no crece con las empresas',
+    $pocas4 > 0 && $pocas4 === $muchas4, [$pocas4, $muchas4]);
+
+// --- --fixtures: las respuestas reales para la prueba de contrato de la web -----------------------------------------------
+$carpetaFixtures = wa_arg('fixtures');
+if ($carpetaFixtures !== null && $carpetaFixtures !== '') {
+    if (!is_dir($carpetaFixtures)) {
+        mkdir($carpetaFixtures, 0777, true);
+    }
+    foreach ($fx as $nombre => $datos) {
+        file_put_contents($carpetaFixtures . '/' . $nombre . '.json',
+            json_encode(['status' => true, 'data' => $datos], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . "\n");
+    }
+    echo "\n(fixtures escritos en {$carpetaFixtures}: " . implode(', ', array_keys($fx)) . ")\n";
+}
 
 wa_fin();

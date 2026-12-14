@@ -152,7 +152,7 @@ final class CobroPolitica
         $nivel = (string) ($estado['nivel'] ?? self::NIVEL_AL_DIA);
         $avisable = in_array($nivel, [self::NIVEL_POR_VENCER, self::NIVEL_VENCIDO], true) && !empty($efectivo['aplica_aviso']);
         if (!$bloqueada && !$avisable) {
-            return ['mostrar' => false, 'nivel' => self::NIVEL_AL_DIA, 'hoy' => $hoy];
+            return self::sinAviso($hoy);
         }
         return [
             'mostrar' => true,
@@ -165,6 +165,15 @@ final class CobroPolitica
             'mensaje' => $bloqueada ? self::textoBloqueo($estado, $efectivo, $general) : self::textoAviso($estado, $efectivo, $general),
             'hoy' => $hoy,
         ];
+    }
+
+    /**
+     * La respuesta de "nada que mostrar" de GET /api/aviso-pago, definida una sola vez: la da aviso() cuando no hay nada que avisar y
+     * quien llama cuando no hay datos (la migracion 027 sin aplicar, la master sin responder): ahi el banner no se muestra, y nadie ve un error.
+     */
+    public static function sinAviso(string $hoy): array
+    {
+        return ['mostrar' => false, 'nivel' => self::NIVEL_AL_DIA, 'hoy' => $hoy];
     }
 
     /** El texto del banner (aviso): el propio de $general o el por defecto, con los marcadores sustituidos. */

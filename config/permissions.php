@@ -82,6 +82,10 @@ return [
         // cobroController exige ademas master.users.acceso_global = 1 (soporte), siempre, aunque el gate
         // este en modo sombra. No es un modulo del catalogo: no se asigna a ningun rol.
         'cobros-tenants'           => 'authenticated',
+        // El banner de la mensualidad de la empresa (GET /api/aviso-pago): lo pide la app de cualquier usuario, sea cual sea su rol,
+        // y el controlador solo lee la empresa de la sesion. OBLIGATORIA: con PERMISSIONS_ENFORCE una ruta sin entrada se niega. No esta
+        // en config/editions.php: una empresa Express no lo recibe.
+        'aviso-pago'               => 'authenticated',
         'products'                 => 'products',
         'proveedores'              => 'proveedores',
         'unidades-medida'          => 'unidades',
