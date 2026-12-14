@@ -305,6 +305,28 @@ class ECFEmissionService
             }
             $ambienteEarly = $this->ncfModel()->resolveActiveAmbiente() ?? 'certecf';
 
+            // Candado de pago (docs/modules/cobros.md, "Bloqueo de la emision"): una sola llamada, solo la app y solo un comprobante
+            // nuevo (el reenvio de un rechazado trae retomar_secuencia, que solo fija el servidor). Falla ABIERTO: lo que no se pueda
+            // saber deja emitir. Va ANTES de decidir de donde sale el e-NCF (si no, un e_ncf en el cuerpo se lo saltaria) y la negativa
+            // se lanza fuera del try: ese catch no la atrapa. Un require_once de un archivo ausente es un fatal que ningun catch
+            // atrapa: de ahi el is_file.
+            if (empty($payload['retomar_secuencia'])) {
+                $negacion = null;
+                try {
+                    $candado = __DIR__ . '/../Cobros/CobroBloqueoEmision.php';
+                    if (!is_file($candado)) {
+                        throw new RuntimeException('falta ' . basename($candado));
+                    }
+                    require_once $candado;
+                    $negacion = CobroBloqueoEmision::negacion((string) $ambienteEarly);
+                } catch (Throwable $falloCandado) {
+                    error_log('[ECF] candado de pago: ' . $falloCandado->getMessage());
+                }
+                if ($negacion !== null) {
+                    throw new EcfBloqueoPagoException($negacion['tecnico'], $negacion['usuario']);
+                }
+            }
+
             // Notas E33/E34: la referencia se valida ANTES de reservar el e-NCF.
             // Si fallaba recien en el builder, el numero ya estaba dispensado y
             // cada intento quemaba uno del rango. Solo en modo app: en
