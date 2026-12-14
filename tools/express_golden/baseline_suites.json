@@ -1,8 +1,8 @@
 {
     "version": 1,
-    "git_sha": "b7a89c9270bfb7d433ffae0ab7b71599e41672cc",
+    "git_sha": "24594598bb4d849fa7e8e7057504b69b36985423",
     "php": "8.5",
-    "capturado": "2026-12-14T12:13:06-04:00",
+    "capturado": "2026-12-14T12:16:18-04:00",
     "suites": {
         "test_write_ahead_puro.php": {
             "total": 459,
@@ -145,7 +145,7 @@
             "estado": "OK"
         },
         "test_cobros_politica.php": {
-            "total": 252,
+            "total": 258,
             "fallos": 0,
             "saltadas": 0,
             "pinned": false,
