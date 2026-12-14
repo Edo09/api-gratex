@@ -179,13 +179,23 @@ final class CobroPolitica
     /** El texto del banner (aviso): el propio de $general o el por defecto, con los marcadores sustituidos. */
     public static function textoAviso(array $estado, array $efectivo, array $general): string
     {
-        return self::rellenar(self::textoPropio($general['aviso_texto'] ?? null) ?? self::TEXTO_AVISO, $estado, $efectivo);
+        return self::textoDe(self::textoPropio($general['aviso_texto'] ?? null), self::TEXTO_AVISO, $estado, $efectivo);
     }
 
     /** El texto cuando la emision esta bloqueada: el propio de $general o el por defecto, con los marcadores sustituidos. */
     public static function textoBloqueo(array $estado, array $efectivo, array $general): string
     {
-        return self::rellenar(self::textoPropio($general['bloqueo_texto'] ?? null) ?? self::TEXTO_BLOQUEO, $estado, $efectivo);
+        return self::textoDe(self::textoPropio($general['bloqueo_texto'] ?? null), self::TEXTO_BLOQUEO, $estado, $efectivo);
+    }
+
+    /**
+     * El texto propio ya con sus marcadores sustituidos; si no hay, o si queda en blanco (un texto que es solo {bloqueo} con el
+     * bloqueo apagado), el por defecto: un banner que se muestra nunca sale vacio.
+     */
+    private static function textoDe(?string $propio, string $porDefecto, array $estado, array $efectivo): string
+    {
+        $texto = $propio !== null ? self::rellenar($propio, $estado, $efectivo) : '';
+        return $texto !== '' ? $texto : self::rellenar($porDefecto, $estado, $efectivo);
     }
 
     /** '2026-12-15' -> '15 de diciembre' (el dia sin cero, sin el ano). Lo que no es una fecha se devuelve tal cual. */

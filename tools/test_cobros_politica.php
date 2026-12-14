@@ -315,6 +315,12 @@ wa_chk('textoAviso: con el bloqueo apagado {bloqueo_desde} y {bloqueo} quedan va
 foreach (['', '   ', "\n"] as $vacio) {
     wa_chk('textoAviso: un texto propio vacío (' . json_encode($vacio) . ') cae en el texto por defecto', $aviso('2026-12-14', $sinBloqueo, ['aviso_texto' => $vacio]) === 'Tu mensualidad vence mañana.');
 }
+foreach (['{bloqueo}', '{bloqueo_desde}', ' {bloqueo} {bloqueo_desde} ', '{bloqueo}{bloqueo}'] as $enBlanco) {
+    wa_chk('textoAviso: un texto propio que queda en blanco al sustituir (' . json_encode($enBlanco) . ' con el bloqueo apagado) cae en el texto por defecto: el banner nunca sale vacío',
+        $aviso('2026-12-14', $sinBloqueo, ['aviso_texto' => $enBlanco]) === 'Tu mensualidad vence mañana.', $aviso('2026-12-14', $sinBloqueo, ['aviso_texto' => $enBlanco]));
+}
+wa_chk('textoAviso: ...pero con el bloqueo habilitado ese mismo {bloqueo} sí dice algo y se queda (no cae en el texto por defecto)',
+    str_starts_with($aviso('2026-12-14', $ef(), ['aviso_texto' => '{bloqueo}']), 'Desde el 21 de diciembre'), $aviso('2026-12-14', $ef(), ['aviso_texto' => '{bloqueo}']));
 $t = $aviso('2026-12-14', $sinBloqueo, ['aviso_texto' => '<b>Ojo</b> & {cuando}  <script>x</script>']);
 wa_chk('textoAviso: el HTML de un texto propio pasa como texto, sin tocarlo (la web lo pinta como texto)', $t === '<b>Ojo</b> & vence mañana <script>x</script>', $t);
 $bloqueada = CobroPolitica::estado('2026-12-15', '2026-12-21', 'ecf', $ef());
@@ -340,6 +346,9 @@ wa_chk('aviso: bloqueada trae el texto de bloqueo y bloqueada true',
 wa_chk('aviso: vencida con el aviso apagado no muestra nada', $respuesta('2026-12-17', $ef(['aplica_aviso' => false, 'bloquea' => false])) === ['mostrar' => false, 'nivel' => 'al_dia', 'hoy' => '2026-12-17']);
 $r = $respuesta('2026-12-21', $ef(['aplica_aviso' => false]));
 wa_chk('aviso: bloqueada se muestra siempre, aunque el aviso este apagado', $trae($r, ['mostrar' => true, 'nivel' => 'bloqueada']), $r);
+$r = CobroPolitica::aviso(CobroPolitica::estado('2026-12-15', '2026-12-14', 'ecf', $sinBloqueo), $sinBloqueo, ['aviso_texto' => '{bloqueo}'] + $general0, '2026-12-14');
+wa_chk('aviso: con un texto propio que queda en blanco se muestra el texto por defecto: el mensaje de un banner mostrado nunca es vacío',
+    ($r['mostrar'] ?? null) === true && ($r['mensaje'] ?? '') === 'Tu mensualidad vence mañana.', $r);
 wa_chk('aviso: al dia no muestra nada', $respuesta('2026-12-01', $ef()) === ['mostrar' => false, 'nivel' => 'al_dia', 'hoy' => '2026-12-01']);
 wa_chk('sinAviso: la respuesta de "nada que mostrar" se define una sola vez y es la que da aviso() cuando no hay nada',
     method_exists('CobroPolitica', 'sinAviso') && CobroPolitica::sinAviso('2026-12-14') === ['mostrar' => false, 'nivel' => 'al_dia', 'hoy' => '2026-12-14']
