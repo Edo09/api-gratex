@@ -897,6 +897,7 @@ Modifica (reduce) una factura E31 previa.
 - `rnc_otro_contribuyente`: **siempre null** (igual que E33)
 - `informacion_referencia`: mismas reglas y validación que en E33.
 - El monto total de la nota no puede pasar del **saldo** de la factura referenciada (su total + notas de débito − notas de crédito previas aceptadas o en proceso en la DGII; ver `GET /api/facturas/modificables`). Si pasa, `422`. Así el reporte de ventas y el dashboard, que **restan** el E34, nunca restan más de lo vendido.
+- **Inventario.** Una nota de crédito devuelve al almacén las líneas con `product_id` de un Bien (movimiento `DEVOLUCION`, sin revisar existencia), pero **a lo sumo lo que sacó la factura referenciada** según el libro de inventario (menos lo que ya devolvieron otras notas de esa factura), producto por producto. Si esa factura nunca movió existencia (de antes del inventario, o con líneas libres), la nota se emite igual y no devuelve nada; si no está en la base (un NCF de papel), no se recorta. Detalle y registro en el log en [../modules/inventario.md](../modules/inventario.md#la-devolución-nunca-supera-lo-que-el-libro-tiene-sacado).
 
 ---
 

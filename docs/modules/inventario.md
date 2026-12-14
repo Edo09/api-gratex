@@ -92,7 +92,9 @@ Las listas y el detalle la devuelven con el resto de la fila; el catálogo del P
 
 Una factura e-CF (`/api/facturas`) mueve existencias en las líneas con `product_id` que
 el catálogo marca como bien: la venta sale como `VENTA` y la nota de crédito `E34` entra
-como `DEVOLUCION`, con `referencia_tipo = 'factura'` (`inventoryModel::registrarVenta`).
+como `DEVOLUCION`, con `referencia_tipo = 'factura'` (`inventoryModel::registrarVenta`). La
+`E34` devuelve **a lo sumo lo que sacó la factura que modifica**: ver
+[La devolución nunca supera lo que el libro tiene sacado](#la-devolución-nunca-supera-lo-que-el-libro-tiene-sacado).
 
 - **Solo con una respuesta de la DGII que no esté en `EstadosEcf::SIN_STOCK`; nunca para
   una fila en vuelo.** La fila se guarda antes del envío (write-ahead) y no mueve nada
@@ -107,7 +109,8 @@ como `DEVOLUCION`, con `referencia_tipo = 'factura'` (`inventoryModel::registrar
   `inventoryModel::yaMovioDocumento('factura', id)`: el que llega primero mueve.
 - **Un rechazo posterior no lo revierte**: se corrige con un ajuste, igual que en compras.
 - Una venta vieja que ya estaba aceptada sin movimientos (de antes del inventario) no
-  mueve al consultarla: solo cuenta el paso a aceptado.
+  mueve al consultarla: solo cuenta el paso a aceptado. Y como el libro no tiene nada
+  suyo, una nota de crédito contra esa venta tampoco devuelve nada (ver el enlace de arriba).
 - Con la empresa en «Bloquear ventas sin existencia», una revisión previa corre **antes** de
   reservar el e-NCF y puede rechazar la factura con `422`; el descuento de arriba no cambia.
   Ver [Control de existencias en las ventas](#control-de-existencias-en-las-ventas).
@@ -245,8 +248,11 @@ mueve nada; el `registrarVenta` de después del commit **no** se llama en ese ca
 - El `PUT` primero **devuelve** las líneas que la factura ya tenía y luego revisa las nuevas: solo
   el aumento neto puede faltar. Subir de 3 a 5 con existencia 1 falta 1 (disponible = 1 + los 3 que
   la factura ya tiene = 4), y re-guardar con la misma cantidad y existencia 0 pasa. Un `PUT` sin
-  `items` no mueve nada.
-- El `DELETE` no cambia: devuelve lo que la factura sacó.
+  `items` no mueve nada. Lo que devuelve es **lo que el libro tiene sacado por esa factura**, no lo
+  que dicen sus líneas (para una factura normal es lo mismo); ver
+  [La devolución nunca supera lo que el libro tiene sacado](#la-devolución-nunca-supera-lo-que-el-libro-tiene-sacado).
+- El `DELETE` devuelve lo que la factura sacó **según el libro**, con el mismo tope: una factura
+  vieja que nunca movió existencia no devuelve nada al borrarla.
 - Revisar y bloquear son dos pasos: la revisión lee sin bloquear, y `aplicarMovimientos` vuelve a
   comprobar con la fila ya bloqueada (bandera `bloquear_sin_existencia`), que es la palabra final
   si otra venta se llevó la existencia en medio. Por eso dos cajas que venden la última unidad a la
@@ -272,6 +278,52 @@ mueve nada; el `registrarVenta` de después del commit **no** se llama en ese ca
   (`inventory_adjustments.motivo` es `VARCHAR(20)`: sin migración). `ENTRADA` es el motivo con que el
   aviso «no hay existencia» abre «Ajuste de inventario» ya llenado.
 
+### La devolución nunca supera lo que el libro tiene sacado
+
+Las líneas de una factura dicen **cuánto se vendió**; el libro (`inventory_movements`) dice **cuánto salió**
+del almacén. Casi siempre coinciden. No coinciden en una factura de antes del inventario, ni cuando sus
+líneas se enlazaron después a un producto del catálogo sin pasar por el libro (2026-12-14,
+Ferreherramientas Ventura: 155 líneas de facturas viejas, hasta 903 unidades). Borrar o acreditar una de
+esas facturas «devolvía» al almacén mercancía que nunca salió y la existencia subía de más. Por eso una
+**devolución nunca supera lo que el libro tiene sacado por esa factura, producto por producto**, y la nota
+de crédito, lo que sacó la factura que modifica.
+
+- **Lo sacado:** `inventoryModel::saldoSalidoPorFactura($facturaId)` es el neto de los movimientos con
+  `referencia_tipo = 'factura'` y `referencia_id = <factura>`, con el signo cambiado, solo de los productos que
+  quedaron con neto negativo (lo que ya volvió en una devolución anterior no se cuenta otra vez). Es una lectura
+  simple (índice `idx_referencia`), sin bloqueo, y no necesita migración ni columnas nuevas.
+- **Borrar una factura simple** (`revertirVenta`): devuelve a lo sumo ese saldo. Una factura vieja que el libro
+  no conoce no devuelve nada al borrarla.
+- **Editar una factura simple** (`PUT` con `items`): devuelve lo que el libro tiene sacado y **no vuelve a
+  descontar** la parte que las líneas viejas traían y el libro nunca sacó (el «fantasma»), que tampoco se revisa
+  contra la existencia. Con el interruptor apagado es una sola llamada después del commit
+  (`inventoryModel::reemplazarVenta`, que lee el libro una vez); con el interruptor encendido lo hace
+  `moverVentaEnTransaccion`, que lee el libro después de bloquear los productos y revisa solo lo que de verdad
+  va a descontar. Re-guardar una factura vieja sin cambiar líneas **no mueve nada** (antes dejaba `DEVOLUCION` +
+  `VENTA` en el kardex y, con el interruptor encendido, pedía existencia); subirla de 3 a 5 descuenta (y revisa)
+  solo las 2 de más. El reparto es `inventoryModel::repartirCambio` (pura, sin base de datos).
+- **Nota de crédito `E34` de una venta** (`registrarVenta` con tipo `34`): por producto, el tope es lo que sacó
+  la factura que modifica menos lo que ya devolvieron las otras notas de crédito de esa misma factura. La factura
+  que modifica es la fila de `facturas` cuyo `e_ncf` es el `ncf_modificado` de la nota, en el mismo
+  `ambiente_dgii` y que no sea un intento archivado (`*_ARCHIVADO`); «las otras notas» son las `E34` con ese
+  `ncf_modificado` y ambiente. Una `E34` por más de lo vendido se acepta en la DGII (el tope de dinero es otro:
+  `validarFacturaModificada`) pero solo devuelve lo que queda por devolver. La `E41` (compra) y los gastos no se
+  tocan.
+- **Si no se sabe contra qué factura** (la nota no trae `ncf_modificado`, o esa factura no está en la base, por
+  ejemplo un NCF de papel) **no se recorta nada**: se devuelve lo que pide la nota, como antes, y queda en el log.
+- **Una factura normal no nota la diferencia:** el libro tiene todo lo que sus líneas dicen, el fantasma es 0 y el
+  resultado es el de siempre.
+- **En el log**, cada vez que una devolución se topa:
+  `[inventario] factura <id>: devolución topada por el libro (producto <pid> pedía <x>, devolvió <y>)`. Una nota de
+  crédito sin factura que la ancle deja `[inventario] factura <id>: no se encontró la factura que modifica (<ncf>); se
+  devuelve lo que pide la nota de crédito` o `[inventario] factura <id>: la nota de crédito no dice qué factura
+  modifica; se devuelve lo que pide la nota`. Es lo que se busca cuando alguien pregunta por qué una factura borrada
+  o acreditada no devolvió lo que decían sus líneas.
+- **Un fallo del libro no tumba nada:** si la lectura del libro falla, no se mueve nada (ante la duda no se
+  devuelve) y queda `[inventario] … fallo inesperado` en el log, como todo `registrarVenta`, `revertirVenta` y
+  `reemplazarVenta`. Con el interruptor encendido, dentro de la transacción de la factura simple, es un fallo del
+  libro como cualquier otro (el `PUT` se deshace con el `400` de arriba).
+
 ### El formulario de producto
 
 Con el interruptor encendido la existencia solo se mueve por el libro: en `PUT /api/products` el
@@ -295,12 +347,12 @@ Con el interruptor encendido la existencia solo se mueve por el libro: en `PUT /
   descuento de un e-CF es la ida y vuelta con la DGII, que con la DGII lenta pasa de 30 s.
 - **Un `PUT` de factura simple sin cambios también se rechaza** si la existencia compartida del
   producto ya quedó bajo 0 por otras ventas: al devolver lo que la factura tiene no alcanza para
-  volver a sacarlo. Hace falta un Ajuste primero.
+  volver a sacarlo. Hace falta un Ajuste primero. (No le pasa a una factura vieja que el libro no
+  conoce: no devuelve ni vuelve a sacar nada.)
 - **El `PUT` de factura simple lee sus líneas viejas antes de la transacción** (la lectura previa
   que ya hacía para el `revertirVenta` de antes, `$previa['items']`). Si otro guardado cambia la
-  factura entre esa lectura y la transacción, se devuelve lo leído, no lo guardado; y una factura
-  vieja que nunca movió existencia (de antes del inventario) devuelve lo que nunca sacó y pasa una
-  revisión que no debería.
+  factura entre esa lectura y la transacción, se devuelve lo leído, no lo guardado (siempre con el
+  tope del libro: nunca más de lo que la factura tiene sacado).
 - **La revisión dentro de la transacción nombra solo el primer producto corto.** La revisión previa
   (`verificarDisponibilidad`) lista todos los faltantes; `aplicarMovimientos`, que vuelve a comprobar
   con la fila bloqueada, se detiene en el primero (`faltantes` con una sola fila). Solo se ve cuando
@@ -315,8 +367,20 @@ Con el interruptor encendido la existencia solo se mueve por el libro: en `PUT /
 - **E34 de un proveedor** registrada en Gastos sigue restando sin revisar, y las compras (`E31`, `E41`,
   `E47`) siguen sumando; ninguna se toca. Una devolución a un proveedor puede dejar la existencia
   bajo 0 y las facturas de ese producto se rechazan hasta un Ajuste.
-- **Notas de crédito sin vincular a las líneas de la factura original:** cualquier E34 suma la
-  cantidad que traen sus propias líneas, sin compararla con lo vendido.
+- **Notas de crédito:** una `E34` de una venta devuelve a lo sumo lo que sacó la factura que modifica
+  ([La devolución nunca supera lo que el libro tiene sacado](#la-devolución-nunca-supera-lo-que-el-libro-tiene-sacado)).
+  Lo que ese tope no cubre:
+  - **El `codigo_modificacion` no se mira:** una `E34` que solo corrige un texto (código `2`) también
+    devuelve existencia, hasta el tope.
+  - **Una nota que se acepta antes de que la factura que modifica haya movido su existencia** (la original
+    sigue en vuelo) no encuentra nada que devolver, y la original descuenta entera después: queda la
+    existencia por debajo de la real hasta un Ajuste.
+  - **Sin factura original en la base** (NCF de papel) o sin `ncf_modificado`: no se recorta nada y queda
+    en el log.
+  - **Las otras notas de la misma factura se buscan por `facturas.ncf_modificado`, que no tiene índice:** un
+    recorrido de `facturas` por cada `E34` de venta. Son pocas; si un día pesa, se indexa.
+- **Una devolución física de una factura vieja** (que el libro no conoce) no suma sola a la existencia, ni
+  borrándola ni acreditándola: si la mercancía volvió de verdad, se registra con un Ajuste `ENTRADA`.
 - **Existencia por producto, no por almacén:** `products.stock` es un solo número. «Cuánto hay» se
   calcula en cuatro funciones (ver [Qué se revisa](#qué-se-revisa)) y habría que cambiarlas juntas el
   día que haya saldo por almacén.
@@ -326,13 +390,18 @@ Con el interruptor encendido la existencia solo se mueve por el libro: en `PUT /
 ### Pruebas
 
 - `php tools/test_inventario_stock.php` — sin base ni red (conexión falsa): el núcleo puro, el
-  mensaje, el libro, el cableado de los controladores (con *source pins*) y el interruptor.
+  mensaje, el libro, el cableado de los controladores (con *source pins*) y el interruptor. La sección 8
+  prueba el tope contra el libro: las funciones puras (`toparContraLibro`, `repartirCambio`,
+  `topeNotaDeCredito`, el parámetro `$fantasma` de `calcularFaltantes`) y, con la conexión falsa que ahora
+  lleva el libro y las facturas, `revertirVenta`, `reemplazarVenta`, `moverVentaEnTransaccion` y la `E34`.
 - `php -d extension=curl -d extension=openssl -d extension=pdo_mysql tools/test_inventario_stock_db.php`
   — de punta a punta contra las bases **scratch** (nunca producción): la API real en modo
   multi-tenant con la DGII falsa, apagado contra encendido, e-CF y factura simple (`POST`, `PUT`,
   `DELETE`), el reenvío, la nota de crédito, servicios y líneas libres, producto inexistente,
   el formulario de producto, la configuración por rol, la auditoría, `SOBREVENTA`, la salida por
-  Ajuste y dos procesos que venden la última unidad. Aplica la migración master `013` a la base
+  Ajuste, dos procesos que venden la última unidad y el tope contra el libro (escenario 20: una factura
+  simple vieja que el libro no conoce, con el interruptor encendido y apagado, y notas de crédito
+  contra una factura que sacó 3 y contra una de línea libre). Aplica la migración master `013` a la base
   master de prueba (dos veces, para probar que es idempotente) y asegura el rango `testecf` de E34.
   Al terminar deja `inventario_estricto` en 0, pero **no** deja las bases como estaban: la columna de
   la `013` se queda en la master de prueba, la fila del rango E34 se queda en la base de la empresa de

@@ -614,11 +614,12 @@ switch ($_SERVER['REQUEST_METHOD']) {
         // Reemplazar las lineas es devolver la mercancia vieja y sacar la nueva.
         // Quedan los dos movimientos en el kardex (DEVOLUCION + VENTA) en vez de
         // un salto de saldo sin explicacion. Con el callback ya se hicieron dentro de
-        // la transaccion; repetirlos aqui los contaria doble.
+        // la transaccion; repetirlos aqui los contaria doble. Una sola llamada
+        // (reemplazarVenta) que lee el libro una vez: solo se devuelve lo que la factura
+        // saco de verdad, y una factura vieja sin libro no mueve nada si no cambian lineas.
         if ($result[0] === 'success' && isset($body['items']) && $enTransaccion === null) {
             $inventario = fsInventario();
-            $inventario?->revertirVenta($id, $previa['items'] ?? [], $authUserId);
-            $inventario?->registrarVenta($id, $result[1]['items'] ?? [], null, $authUserId);
+            $inventario?->reemplazarVenta($id, $previa['items'] ?? [], $result[1]['items'] ?? [], $authUserId);
         }
         if ($result[0] === 'success') {
             AuditLogger::log([

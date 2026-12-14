@@ -23,6 +23,8 @@
  *   7) El formulario de producto con el interruptor encendido: la existencia
  *      con que se abre un producto entra por el libro (INVENTARIO_INICIAL) y la
  *      edicion ya no escribe stock (tarea 7).
+ *   8) La devolucion nunca supera lo que el libro tiene sacado: borrar o editar una
+ *      factura simple y acreditar con una E34 (2026-12-14).
  *
  * Uso:
  *   php tools/test_inventario_stock.php      (sale con 1 si algo falla)
@@ -526,6 +528,45 @@ final class IeLibroSentencia extends PDOStatement
             $this->con->productos[(int) $params[':id']]['stock'] = number_format((float) $params[':nueva'], 3, '.', '');
         } elseif (str_starts_with($sql, 'INSERT INTO inventory_movements')) {
             $this->con->movimientos[] = $params;
+        } elseif (str_contains($sql, "FROM inventory_movements WHERE referencia_tipo = 'factura' AND referencia_id IN")) {
+            // netoDelLibro: la suma por producto de los movimientos de esas facturas. El libro que ya
+            // existia ($con->libro) mas lo que esta prueba escribio con INSERT, como lo veria MySQL.
+            $escritos = array_map(
+                static fn(array $m): array => ['referencia_id' => $m[':ref_id'], 'product_id' => $m[':product_id'], 'cantidad' => $m[':cantidad']],
+                array_values(array_filter($this->con->movimientos, static fn(array $m): bool => ($m[':ref_tipo'] ?? null) === 'factura'))
+            );
+            $ids = array_map('intval', $params);
+            $suma = [];
+            foreach (array_merge($this->con->libro, $escritos) as $m) {
+                if (in_array((int) $m['referencia_id'], $ids, true)) {
+                    $suma[(int) $m['product_id']] = ($suma[(int) $m['product_id']] ?? 0.0) + (float) $m['cantidad'];
+                }
+            }
+            foreach ($suma as $productId => $neto) {
+                // MySQL devuelve SUM(DECIMAL) como texto.
+                $this->filas[] = ['product_id' => (string) $productId, 'neto' => number_format($neto, 3, '.', '')];
+            }
+        } elseif (str_contains($sql, 'FROM facturas WHERE id = :id')) {
+            // La nota de credito: que factura modifica y en que ambiente.
+            $f = $this->con->facturas[(int) $params[':id']] ?? null;
+            if ($f !== null) {
+                $this->filas[] = ['ncf_modificado' => $f['ncf_modificado'] ?? null, 'ambiente_dgii' => $f['ambiente_dgii'] ?? null];
+            }
+        } elseif (str_contains($sql, 'FROM facturas WHERE e_ncf = :ncf')) {
+            // La factura original: mismo e-NCF y mismo ambiente (<=> es la igualdad que tambien iguala NULL con NULL).
+            foreach ($this->con->facturas as $id => $f) {
+                if (($f['e_ncf'] ?? null) === $params[':ncf'] && ($f['ambiente_dgii'] ?? null) === $params[':amb'] && $id !== (int) $params[':id']) {
+                    $this->filas[] = ['id' => (string) $id, 'estado_dgii' => $f['estado_dgii'] ?? null];
+                }
+            }
+        } elseif (str_contains($sql, 'FROM facturas WHERE ncf_modificado = :ncf')) {
+            // Las otras notas de credito de la misma factura.
+            foreach ($this->con->facturas as $id => $f) {
+                if (($f['ncf_modificado'] ?? null) === $params[':ncf'] && ($f['ambiente_dgii'] ?? null) === $params[':amb']
+                    && ($f['tipo_ecf'] ?? null) === '34' && $id !== (int) $params[':id']) {
+                    $this->filas[] = ['id' => (string) $id];
+                }
+            }
         } elseif (str_contains($sql, 'AND indicador_bien_servicio = 2')) {
             // serviciosDelCatalogo: solo los ids que son servicio.
             foreach ($params as $id) {
@@ -570,6 +611,20 @@ final class IeLibroConexion extends PDO
     public ?string $fallaEn = null;  // si el SQL contiene este texto, execute() lanza
     /** @var array<int,?string> stock que ve la lectura sin bloqueo (un saldo viejo) */
     public array $stockSinBloqueo = [];
+    /**
+     * Movimientos que el libro YA tenia antes de la prueba (referencia 'factura'):
+     * [['referencia_id' => 41, 'product_id' => 7, 'cantidad' => -3.0], ...]. Una factura
+     * normal tiene aqui lo que saco al guardarse; una vieja (de antes del inventario, o
+     * enlazada despues a un producto) no tiene nada.
+     * @var list<array{referencia_id:int,product_id:int,cantidad:float}>
+     */
+    public array $libro = [];
+    /**
+     * Filas de facturas que lee la nota de credito, por id: e_ncf, ncf_modificado,
+     * ambiente_dgii, estado_dgii y tipo_ecf.
+     * @var array<int,array<string,?string>>
+     */
+    public array $facturas = [];
     private int $ultimoId = 0;
 
     public function __construct(public array $productos, public bool $enTransaccion = false)
@@ -647,6 +702,16 @@ $ieCuantas = static fn(IeLibroConexion $c, string $prefijo): int => count(array_
     $c->consultas, static fn(array $q) => str_starts_with($q['sql'], $prefijo)
 ));
 $ieStock = static fn(IeLibroConexion $c, int $id): ?float => $c->productos[$id]['stock'] === null ? null : round((float) $c->productos[$id]['stock'], 3);
+/**
+ * Siembra el libro como lo deja una factura normal al guardarse: lo que salio de cada
+ * producto ([product_id => cantidad]). La devolucion y la edicion solo devuelven lo que el
+ * libro tiene sacado (seccion 8): una factura sin esto es una factura vieja.
+ */
+$ieSembrarLibro = static function (IeLibroConexion $c, array $salidas, int $facturaId = 41): void {
+    foreach ($salidas as $productId => $cantidad) {
+        $c->libro[] = ['referencia_id' => $facturaId, 'product_id' => (int) $productId, 'cantidad' => -(float) $cantidad];
+    }
+};
 
 if (!method_exists(inventoryModel::class, 'moverVentaEnTransaccion')) {
     chk('inventoryModel::moverVentaEnTransaccion existe', false);
@@ -797,7 +862,9 @@ if (method_exists(inventoryModel::class, 'moverVentaEnTransaccion')) {
         && $ieCuantas($c, 'INSERT INTO inventory_movements') === 0 && $c->eventos === [], [$res, $c->eventos]);
 
     // Re-guardar con la misma cantidad y stock 0: la reversa devuelve lo que la revision necesita.
+    // (La factura es normal: su libro tiene las 3 que saco al guardarse.)
     $c = $ieLibro([7 => ie_fila('Cemento gris', '0.000')], true);
+    $ieSembrarLibro($c, [7 => 3]);
     $res = $moverVenta($c, [['product_id' => 7, 'quantity' => 3]], [['product_id' => '7', 'quantity' => '3.000']]);
     chk('moverVentaEnTransaccion con lineas viejas: stock 0 y las mismas 3 de nuevo pasa (la reversa lo repone antes de revisar)',
         $res === ['success', 2] && $ieStock($c, 7) === 0.0, [$res, $c->movimientos]);
@@ -808,6 +875,7 @@ if (method_exists(inventoryModel::class, 'moverVentaEnTransaccion')) {
 
     // Subir de 3 a 5 con stock 1: la revision cuenta lo que la factura ya tenia.
     $c = $ieLibro([7 => ie_fila('Cemento gris', '1.000', '1', 'CEM-01')], true);
+    $ieSembrarLibro($c, [7 => 3]);
     $res = $moverVenta($c, [['product_id' => 7, 'quantity' => 5]], [['product_id' => 7, 'quantity' => '3.000']]);
     chk('moverVentaEnTransaccion subir de 3 a 5 con stock 1: rechaza con solicitado 5, disponible 4 (1 + las 3 de la factura) y faltante 1',
         ($res[0] ?? null) === 'error' && ($res[3]['faltantes'][0]['solicitado'] ?? null) === 5.0
@@ -867,6 +935,7 @@ if (method_exists(inventoryModel::class, 'moverVentaEnTransaccion')) {
         5 => ie_fila('Cinco', '10.000'), 9 => ie_fila('Nueve', '10.000'),
     ];
     $c = $ieLibro($ieOrdenProductos, true);
+    $ieSembrarLibro($c, [9 => 1]);
     $res = $moverVenta($c, [['product_id' => 4, 'quantity' => 1]], [['product_id' => 9, 'quantity' => 1]]);
     $bl = $ieBloqueados($c);
     chk('orden de bloqueo, PUT old=[9] new=[4]: la primera pasada bloquea 4 ANTES que 9 (la union ordenada), no 9 y despues 4',
@@ -878,6 +947,7 @@ if (method_exists(inventoryModel::class, 'moverVentaEnTransaccion')) {
         && array_column($c->movimientos, ':product_id') === [9, 4] && $c->eventos === [] && $c->enTransaccion === true, [$res, $c->movimientos, $c->eventos]);
 
     $c = $ieLibro($ieOrdenProductos, true);
+    $ieSembrarLibro($c, [3 => 1, 5 => 1]);
     $res = $moverVenta($c,
         [['product_id' => 1, 'quantity' => 1], ['product_id' => 3, 'quantity' => 1]],
         [['product_id' => 3, 'quantity' => 1], ['product_id' => 5, 'quantity' => 1]]);
@@ -889,6 +959,7 @@ if (method_exists(inventoryModel::class, 'moverVentaEnTransaccion')) {
 
     // Lineas en desorden dentro de cada lado: la union sale ordenada igual.
     $c = $ieLibro($ieOrdenProductos, true);
+    $ieSembrarLibro($c, [5 => 1, 3 => 1]);
     $res = $moverVenta($c,
         [['product_id' => 9, 'quantity' => 1], ['product_id' => 1, 'quantity' => 1]],
         [['product_id' => 5, 'quantity' => 1], ['product_id' => 3, 'quantity' => 1]]);
@@ -907,6 +978,7 @@ if (method_exists(inventoryModel::class, 'moverVentaEnTransaccion')) {
 
     // Un id que ya no existe no se reporta en la pasada previa: lo reporta aplicarMovimientos, con su mensaje de siempre.
     $c = $ieLibro($ieOrdenProductos, true);
+    $ieSembrarLibro($c, [99 => 1]);
     $logFantasma = ie_con_log(static function () use ($moverVenta, $c, &$res): void {
         $res = $moverVenta($c, [['product_id' => 4, 'quantity' => 1]], [['product_id' => 99, 'quantity' => 1]]);
     });
@@ -916,6 +988,7 @@ if (method_exists(inventoryModel::class, 'moverVentaEnTransaccion')) {
 
     // Si la pasada previa falla, devuelve [error, ...] sin lanzar, sin escribir y sin rollback propio.
     $c = $ieLibro($ieOrdenProductos, true);
+    $ieSembrarLibro($c, [9 => 1]);
     $c->fallaEn = 'FOR UPDATE';
     $lanzo = null;
     $logPrevia = ie_con_log(static function () use ($moverVenta, $c, &$res, &$lanzo): void {
@@ -954,8 +1027,11 @@ if (method_exists(inventoryModel::class, 'moverVentaEnTransaccion')) {
 }
 
 // --- Aviso SOBREVENTA en el camino de despues del commit ---
-$ieSobreventa = static function (?array $tenant, string $stock, string $metodo, float $cantidad) use ($ieLibro, $ieModelo, $ieTenantActual): array {
+$ieSobreventa = static function (?array $tenant, string $stock, string $metodo, float $cantidad) use ($ieLibro, $ieModelo, $ieTenantActual, $ieSembrarLibro): array {
     $c = $ieLibro([7 => ie_fila('Cemento gris', $stock)]);
+    if ($metodo === 'revertirVenta') {
+        $ieSembrarLibro($c, [7 => $cantidad]);   // la factura que se revierte saco esa cantidad al guardarse
+    }
     $ieTenantActual($tenant);
     $n = null;
     $log = ie_con_log(static function () use ($ieModelo, $c, $metodo, $cantidad, &$n): void {
@@ -1648,8 +1724,9 @@ chk('PUT: el interruptor se lee una vez y el callback se arma solo cuando se ree
     && preg_match('/\$enTransaccion = null;\s*if \(TenantResolver::inventarioEstricto\(\) && isset\(\$body\[\'items\'\]\)\) \{\s*\$enTransaccion = fsMovimientoEnTransaccion\(\$previa\[\'items\'\] \?\? \[\], \$authUserId\);/', $ieCasoPut) === 1, $ieCasoPut);
 chk('PUT: updateFacturaSimple($id, $body, $enTransaccion) lleva el callback',
     str_contains($ieCasoPut, '$facturaModel->updateFacturaSimple($id, $body, $enTransaccion)'), $ieCasoPut);
-chk('PUT: la reversa y el descuento de despues del commit siguen ahi (revertirVenta + registrarVenta de siempre) y solo corren sin callback',
-    preg_match('/if \(\$result\[0\] === \'success\' && isset\(\$body\[\'items\'\]\) && \$enTransaccion === null\) \{\s*\$inventario = fsInventario\(\);\s*\$inventario\?->revertirVenta\(\$id, \$previa\[\'items\'\] \?\? \[\], \$authUserId\);\s*\$inventario\?->registrarVenta\(\$id, \$result\[1\]\[\'items\'\] \?\? \[\], null, \$authUserId\);\s*\}/', $ieCasoPut) === 1, $ieCasoPut);
+chk('PUT: la reversa y el descuento de despues del commit son UNA llamada, reemplazarVenta (lee el libro una vez y devuelve solo lo que salio), y solo corre sin callback',
+    preg_match('/if \(\$result\[0\] === \'success\' && isset\(\$body\[\'items\'\]\) && \$enTransaccion === null\) \{\s*\$inventario = fsInventario\(\);\s*\$inventario\?->reemplazarVenta\(\$id, \$previa\[\'items\'\] \?\? \[\], \$result\[1\]\[\'items\'\] \?\? \[\], \$authUserId\);\s*\}/', $ieCasoPut) === 1
+    && !str_contains($ieCasoPut, '->revertirVenta(') && !str_contains($ieCasoPut, '->registrarVenta('), $ieCasoPut);
 chk('PUT: un 422 del callback se audita (facturas-simples / UPDATE / success false) ANTES de responder con fsRespondExistencia y sale',
     preg_match("/\\(\\\$result\\[2\\] \\?\\? null\\) === 422\\) \\{.*?\\}\n/s", $ieCasoPut, $mRechPut) === 1
     && str_contains($mRechPut[0], "'module' => 'facturas-simples'") && str_contains($mRechPut[0], "'action' => 'UPDATE'")
@@ -1663,8 +1740,8 @@ chk('DELETE sin cambios: lee las lineas antes, borra y devuelve el stock con rev
     && str_contains($ieCasoDelete, '$facturaModel->deleteFacturaSimple($id)')
     && str_contains($ieCasoDelete, "fsInventario()?->revertirVenta(\$id, \$previa['items'] ?? [], \$authUserId);")
     && !str_contains($ieCasoDelete, 'enTransaccion') && !str_contains($ieCasoDelete, 'inventarioEstricto'), $ieCasoDelete);
-chk('controlador simple: registrarVenta( y revertirVenta( son las mismas llamadas de siempre (2 registrarVenta: POST y PUT; 2 revertirVenta: PUT y DELETE)',
-    substr_count($ieSimple, '->registrarVenta(') === 2 && substr_count($ieSimple, '->revertirVenta(') === 2);
+chk('controlador simple: registrarVenta( (POST), revertirVenta( (DELETE) y reemplazarVenta( (PUT) se llaman una vez cada una',
+    substr_count($ieSimple, '->registrarVenta(') === 1 && substr_count($ieSimple, '->revertirVenta(') === 1 && substr_count($ieSimple, '->reemplazarVenta(') === 1);
 
 // fsRespondExistencia: se extrae del texto y se corre de verdad, en otro proceso (en este ya hubo salida).
 $ieFsResp = preg_match('/\nfunction fsRespondExistencia\(.*?\n\}\n/s', $ieSimple, $mFsResp) === 1 ? $mFsResp[0] : '';
@@ -2854,6 +2931,453 @@ if ($ieFnExistencias === '') {
     chk('problemaExistencias, POST con el interruptor apagado: el stock se juzga como siempre',
         ($iePex(false, ['stock' => 'abc'], null) ?? '') === 'La existencia tiene que ser un número.');
     $ieTenantActual(null);
+}
+
+// ---------------------------------------------------------------------------
+// 8) La devolucion nunca supera lo que el libro tiene sacado (2026-12-14).
+//    Ese dia se enlazaron lineas viejas de facturas a productos del catalogo SIN
+//    movimientos de inventario (Ferreherramientas Ventura): borrar o acreditar esas
+//    facturas habria sumado al almacen mercancia que nunca salio. Ahora:
+//      - borrar una factura simple (revertirVenta) devuelve a lo sumo lo que el libro
+//        tiene sacado por esa factura, producto por producto;
+//      - editarla (reemplazarVenta; y moverVentaEnTransaccion con el interruptor
+//        encendido) devuelve lo mismo y NO vuelve a descontar la parte que el libro nunca
+//        saco (el "fantasma"): una factura vieja editada sin cambiar lineas no mueve nada;
+//      - una nota de credito E34 devuelve a lo sumo lo que saco la factura que modifica,
+//        menos lo que ya devolvieron las otras notas de esa misma factura.
+//    Las funciones puras (toparContraLibro, repartirCambio, topeNotaDeCredito y el
+//    parametro $fantasma de calcularFaltantes) se prueban solas; el cableado, con la
+//    conexion falsa de la seccion 3 (que ahora lleva el libro y las facturas). El SQL real
+//    lo prueba tools/test_inventario_stock_db.php (escenarios 12 y 20), que necesita MySQL.
+// ---------------------------------------------------------------------------
+echo "\n== 8) La devolucion nunca supera lo que el libro tiene sacado ==\n";
+
+/** Una linea como la deja lineasQueMueve: product_id, cantidad con signo y costo_unitario. */
+$ieLn = static fn(int $p, float $c, ?float $costo = null): array => ['product_id' => $p, 'cantidad' => $c, 'costo_unitario' => $costo];
+
+foreach (['toparContraLibro', 'repartirCambio', 'topeNotaDeCredito'] as $ieNombreFn) {
+    $ieRmFn = method_exists(inventoryModel::class, $ieNombreFn) ? new ReflectionMethod(inventoryModel::class, $ieNombreFn) : null;
+    chk("inventoryModel::{$ieNombreFn} existe y es public static (pura: se prueba sin base de datos)",
+        $ieRmFn !== null && $ieRmFn->isPublic() && $ieRmFn->isStatic());
+}
+
+// --- toparContraLibro: lo que se devuelve contra lo que el libro tiene sacado ---
+if (method_exists(inventoryModel::class, 'toparContraLibro')) {
+    $ieTop = static fn(array $lineas, array $tope): array => inventoryModel::toparContraLibro($lineas, $tope);
+
+    $r = $ieTop([$ieLn(7, 3.0)], [7 => 3.0]);
+    chk('toparContraLibro: el libro tiene sacadas las 3 y se devuelven 3 -> la linea pasa igual y no hay recortes',
+        $r === ['lineas' => [$ieLn(7, 3.0)], 'recortes' => []], $r);
+    $r = $ieTop([$ieLn(7, 3.0)], [7 => 1.0]);
+    chk('toparContraLibro: el libro tiene sacada 1 y se piden 3 -> la linea baja a 1 y el recorte dice pidio 3, devolvio 1',
+        $r === ['lineas' => [$ieLn(7, 1.0)], 'recortes' => [7 => ['pidio' => 3.0, 'devolvio' => 1.0]]], $r);
+    $r = $ieTop([$ieLn(7, 3.0)], []);
+    chk('toparContraLibro: un producto que el libro no tiene (factura vieja) no devuelve nada: sin lineas y pidio 3, devolvio 0',
+        $r === ['lineas' => [], 'recortes' => [7 => ['pidio' => 3.0, 'devolvio' => 0.0]]], $r);
+    $r = $ieTop([$ieLn(7, 3.0)], [7 => 0.0, 8 => 5.0]);
+    chk('toparContraLibro: un tope 0 explicito (y los topes de productos que no se piden) se comporta igual que un producto ausente',
+        $r === ['lineas' => [], 'recortes' => [7 => ['pidio' => 3.0, 'devolvio' => 0.0]]], $r);
+    $r = $ieTop([$ieLn(7, 2.0), $ieLn(7, 2.0)], [7 => 3.0]);
+    chk('toparContraLibro: el mismo producto en dos lineas comparte el tope en orden (2 + 2 contra 3 -> 2 y 1); recorte pidio 4, devolvio 3',
+        $r === ['lineas' => [$ieLn(7, 2.0), $ieLn(7, 1.0)], 'recortes' => [7 => ['pidio' => 4.0, 'devolvio' => 3.0]]], $r);
+    $r = $ieTop([$ieLn(7, 1.0), $ieLn(8, 2.0)], [8 => 5.0]);
+    chk('toparContraLibro: cada producto con su propio tope (el 7 sin libro se quita, el 8 pasa)',
+        $r === ['lineas' => [$ieLn(8, 2.0)], 'recortes' => [7 => ['pidio' => 1.0, 'devolvio' => 0.0]]], $r);
+    $r = $ieTop([$ieLn(7, 0.1), $ieLn(7, 0.2)], [7 => 0.3]);
+    chk('toparContraLibro: milesimas exactas, 0.1 + 0.2 contra un tope de 0.3 pasa entero (en flotante daria 0.30000000000000004)',
+        $r === ['lineas' => [$ieLn(7, 0.1), $ieLn(7, 0.2)], 'recortes' => []], $r);
+    $r = $ieTop([$ieLn(7, 0.1), $ieLn(7, 0.2)], [7 => 0.299]);
+    chk('toparContraLibro: contra un tope de 0.299 la segunda linea baja a 0.199; recorte pidio 0.3, devolvio 0.299',
+        $r === ['lineas' => [$ieLn(7, 0.1), $ieLn(7, 0.199)], 'recortes' => [7 => ['pidio' => 0.3, 'devolvio' => 0.299]]], $r);
+    $r = $ieTop([$ieLn(7, 0.30000000000000004)], [7 => 0.3]);
+    chk('toparContraLibro: el ruido de coma flotante (0.30000000000000004 contra 0.3) no es un recorte', $r['recortes'] === [] && count($r['lineas']) === 1, $r);
+    $r = $ieTop([$ieLn(7, 3.0)], [7 => 9.0]);
+    chk('toparContraLibro: un tope mayor que lo pedido no agrega nada (nunca devuelve mas de lo que se pide)',
+        $r === ['lineas' => [$ieLn(7, 3.0)], 'recortes' => []], $r);
+    $r = $ieTop([$ieLn(7, 3.0, 12.5)], [7 => 1.0]);
+    chk('toparContraLibro: la linea recortada conserva su costo_unitario y su producto', $r['lineas'] === [$ieLn(7, 1.0, 12.5)], $r);
+    chk('toparContraLibro: sin lineas no hay nada que topar', $ieTop([], [7 => 3.0]) === ['lineas' => [], 'recortes' => []]);
+    $r = $ieTop([$ieLn(7, 3.0)], [7 => '1.500']);
+    chk('toparContraLibro: el tope como texto DECIMAL ("1.500") se entiende', $r['lineas'] === [$ieLn(7, 1.5)], $r);
+}
+
+// --- repartirCambio: editar una factura = devolver lo viejo y descontar lo nuevo, contra el libro ---
+if (method_exists(inventoryModel::class, 'repartirCambio')) {
+    $ieRep = static fn(array $viejas, array $nuevas, array $salido): array => inventoryModel::repartirCambio($viejas, $nuevas, $salido);
+
+    $r = $ieRep([$ieLn(7, 3.0)], [$ieLn(7, -5.0)], [7 => 3.0]);
+    chk('repartirCambio, factura normal (el libro tiene las 3): devolver 3 y descontar 5 como siempre; sin fantasma ni recortes',
+        $r === ['devolver' => [$ieLn(7, 3.0)], 'descontar' => [$ieLn(7, -5.0)], 'fantasma' => [], 'recortes' => []], $r);
+    $r = $ieRep([$ieLn(7, 3.0)], [$ieLn(7, -3.0)], []);
+    chk('repartirCambio, factura vieja sin libro y las mismas lineas (3 y 3): no devuelve ni vuelve a descontar nada; el fantasma es 3',
+        $r['devolver'] === [] && $r['descontar'] === [] && $r['fantasma'] === [7 => 3.0]
+        && $r['recortes'] === [7 => ['pidio' => 3.0, 'devolvio' => 0.0]], $r);
+    $r = $ieRep([$ieLn(7, 3.0)], [$ieLn(7, -5.0)], []);
+    chk('repartirCambio, factura vieja que sube de 3 a 5: solo se descuentan las 2 de mas (las 3 de antes nunca salieron ni vuelven)',
+        $r['devolver'] === [] && $r['descontar'] === [$ieLn(7, -2.0)] && $r['fantasma'] === [7 => 3.0], $r);
+    $r = $ieRep([$ieLn(7, 3.0)], [$ieLn(7, -1.0)], []);
+    chk('repartirCambio, factura vieja que baja de 3 a 1: no mueve nada (lo que nunca salio no se devuelve)',
+        $r['devolver'] === [] && $r['descontar'] === [], $r);
+    $r = $ieRep([$ieLn(7, 3.0)], [$ieLn(7, -3.0)], [7 => 2.0]);
+    chk('repartirCambio, el libro tiene sacadas 2 de las 3: devuelve 2, descuenta 2 y el fantasma es 1',
+        $r['devolver'] === [$ieLn(7, 2.0)] && $r['descontar'] === [$ieLn(7, -2.0)] && $r['fantasma'] === [7 => 1.0], $r);
+    $r = $ieRep([$ieLn(7, 3.0)], [$ieLn(8, -4.0)], []);
+    chk('repartirCambio, el fantasma solo absorbe su propio producto: vieja con el 7 y nueva con el 8 -> el 8 se descuenta entero',
+        $r['devolver'] === [] && $r['descontar'] === [$ieLn(8, -4.0)] && $r['fantasma'] === [7 => 3.0], $r);
+    $r = $ieRep([$ieLn(7, 3.0)], [$ieLn(7, -2.0), $ieLn(7, -2.0)], []);
+    chk('repartirCambio, dos lineas nuevas del mismo producto: el fantasma (3) se va comiendo en orden (2 y 2 -> queda 1)',
+        $r['descontar'] === [$ieLn(7, -1.0)], $r);
+    $r = $ieRep([$ieLn(7, 3.0)], [$ieLn(7, -3.0)], [7 => 5.0]);
+    chk('repartirCambio, el libro tiene MAS de lo que dicen las lineas (5 contra 3): se devuelve lo de las lineas, sin fantasma',
+        $r['devolver'] === [$ieLn(7, 3.0)] && $r['descontar'] === [$ieLn(7, -3.0)] && $r['fantasma'] === [], $r);
+    $r = $ieRep([], [$ieLn(7, -2.0)], []);
+    chk('repartirCambio, factura nueva (sin lineas viejas): descuenta todo, sin fantasma',
+        $r === ['devolver' => [], 'descontar' => [$ieLn(7, -2.0)], 'fantasma' => [], 'recortes' => []], $r);
+    $r = $ieRep([$ieLn(8, 1.0, 2.5), $ieLn(7, 3.0, 2.5)], [$ieLn(9, -1.0), $ieLn(7, -3.0)], [7 => 3.0, 8 => 1.0]);
+    chk('repartirCambio, libro completo con varios productos: conserva el orden y los campos de las lineas',
+        $r['devolver'] === [$ieLn(8, 1.0, 2.5), $ieLn(7, 3.0, 2.5)] && $r['descontar'] === [$ieLn(9, -1.0), $ieLn(7, -3.0)], $r);
+    $r = $ieRep([$ieLn(7, 3.0), $ieLn(8, 2.0)], [$ieLn(7, -3.0), $ieLn(8, -2.0)], [8 => 2.0]);
+    chk('repartirCambio, un producto con libro y otro sin el: solo el que no tiene libro es fantasma',
+        $r['devolver'] === [$ieLn(8, 2.0)] && $r['descontar'] === [$ieLn(8, -2.0)] && $r['fantasma'] === [7 => 3.0], $r);
+}
+
+// --- topeNotaDeCredito: lo que una E34 puede devolver ---
+if (method_exists(inventoryModel::class, 'topeNotaDeCredito')) {
+    $ieTn = static fn(array $salido, array $devuelto): array => inventoryModel::topeNotaDeCredito($salido, $devuelto);
+    chk('topeNotaDeCredito: sin notas previas el tope es lo que saco la factura', $ieTn([7 => 10.0, 8 => 2.0], []) === [7 => 10.0, 8 => 2.0]);
+    chk('topeNotaDeCredito: lo que ya devolvieron otras notas se resta (10 - 4 = 6)', $ieTn([7 => 10.0], [7 => 4.0]) === [7 => 6.0]);
+    chk('topeNotaDeCredito: nunca baja de 0 (otras notas devolvieron 12 de 10)', $ieTn([7 => 10.0], [7 => 12.0]) === [7 => 0.0]);
+    chk('topeNotaDeCredito: un producto que la factura no saco no tiene tope (el que solo aparece en las otras notas no se agrega)',
+        $ieTn([7 => 10.0], [9 => 3.0]) === [7 => 10.0]);
+    chk('topeNotaDeCredito: en milesimas (0.3 - 0.1 = 0.2, no 0.19999999999999998)', $ieTn([7 => 0.3], [7 => 0.1]) === [7 => 0.2]);
+    chk('topeNotaDeCredito: una factura sin libro (el original nunca movio existencia) no deja tope para nada', $ieTn([], [7 => 3.0]) === []);
+}
+
+// --- calcularFaltantes / verificarDisponibilidad con "fantasma" ---
+$ieCalcF = static fn(array $items, array $cat, array $fantasma): array => inventoryModel::calcularFaltantes($items, $cat, null, $fantasma);
+$r = $ieCalcF([['product_id' => 7, 'quantity' => 3]], [7 => ie_prod('Cemento gris', 0.0)], [7 => 3.0]);
+chk('calcularFaltantes con fantasma: las 3 de una factura vieja que nunca salieron no necesitan existencia (existencia 0, pide 3, fantasma 3 -> sin faltante)',
+    $r['faltantes'] === [], $r);
+$r = $ieCalcF([['product_id' => 7, 'quantity' => 3]], [7 => ie_prod('Cemento gris', -3.0)], [7 => 3.0]);
+chk('calcularFaltantes con fantasma: tampoco con la existencia en -3 (lo que no hay que descontar no se revisa)', $r['faltantes'] === [], $r);
+$r = $ieCalcF([['product_id' => 7, 'quantity' => 5]], [7 => ie_prod('Cemento gris', 1.0, false, 'CEM-01')], [7 => 3.0]);
+chk('calcularFaltantes con fantasma: sube de 3 a 5 con existencia 1 -> solo faltan las 2 de mas contra 1 (solicitado 2, disponible 1, faltante 1)',
+    count($r['faltantes']) === 1 && $r['faltantes'][0]['solicitado'] === 2.0 && $r['faltantes'][0]['disponible'] === 1.0
+    && $r['faltantes'][0]['faltante'] === 1.0, $r);
+$r = $ieCalcF([['product_id' => 7, 'quantity' => 2], ['product_id' => 7, 'quantity' => 2]], [7 => ie_prod('Cemento gris', 0.0)], [7 => 3.0]);
+chk('calcularFaltantes con fantasma: dos lineas (2 + 2) con fantasma 3 se suman y se compara una vez (queda 1 contra 0)',
+    count($r['faltantes']) === 1 && $r['faltantes'][0]['solicitado'] === 1.0, $r);
+$r = $ieCalcF([['product_id' => 8, 'quantity' => 2]], [8 => ie_prod('Varilla', 0.0)], [7 => 3.0]);
+chk('calcularFaltantes con fantasma: el fantasma de otro producto no ayuda (pide 2 del 8 con existencia 0 sigue faltando 2)',
+    count($r['faltantes']) === 1 && $r['faltantes'][0]['faltante'] === 2.0, $r);
+$r = $ieCalcF([['product_id' => 7, 'quantity' => 0]], [7 => ie_prod('Cemento gris', 5.0)], [7 => 3.0]);
+chk('calcularFaltantes con fantasma: la cantidad invalida se sigue marcando', $r['cantidad_invalida'] === [7], $r);
+$r = $ieCalcF([['product_id' => 99, 'quantity' => 1]], [], [99 => 3.0]);
+chk('calcularFaltantes con fantasma: el producto que no existe se sigue marcando', $r['no_existe'] === [99], $r);
+$r = inventoryModel::calcularFaltantes([['product_id' => 7, 'quantity' => 3]], [7 => ie_prod('Cemento gris', 0.0)], null);
+chk('calcularFaltantes sin el cuarto parametro sigue igual: pide 3 con existencia 0 -> falta 3',
+    count($r['faltantes']) === 1 && $r['faltantes'][0]['faltante'] === 3.0, $r);
+$c = $ieLibro([7 => ie_fila('Cemento gris', '0.000')]);
+$r = $ieModelo($c)->verificarDisponibilidad([['product_id' => 7, 'quantity' => 3]], null, [7 => 3.0]);
+chk('verificarDisponibilidad pasa el fantasma a la revision: existencia 0, pide 3 y las 3 nunca salieron -> success', $r[0] === 'success', $r);
+
+// --- Cableado con la conexion falsa (libro y facturas) ---
+/** Corre $fn con el log capturado: devuelve [resultado, lo que se escribio al log]. */
+$ieCorrer = static function (callable $fn): array {
+    $res = null;
+    $log = ie_con_log(static function () use ($fn, &$res): void {
+        $res = $fn();
+    });
+    return [$res, $log];
+};
+/** Los movimientos escritos, en corto: [tipo, product_id, cantidad]. */
+$ieMovs = static fn(IeLibroConexion $c): array => array_map(
+    static fn(array $m): array => [$m[':tipo'], $m[':product_id'], $m[':cantidad']],
+    $c->movimientos
+);
+$ieLineaVieja3 = [['product_id' => 7, 'quantity' => '3.000']];
+
+// DELETE: revertirVenta devuelve a lo sumo lo que el libro tiene sacado por la factura.
+$c = $ieLibro([7 => ie_fila('Cemento gris', '2.000')]);
+$ieSembrarLibro($c, [7 => 3]);
+[$n, $log] = $ieCorrer(static fn() => $ieModelo($c)->revertirVenta(41, $ieLineaVieja3, 5));
+chk('revertirVenta, factura normal (el libro tiene las 3): devuelve las 3 como siempre (un DEVOLUCION +3; la existencia pasa de 2 a 5) y no anota recortes',
+    $n === 1 && $ieMovs($c) === [['DEVOLUCION', 7, 3.0]] && $ieStock($c, 7) === 5.0 && !str_contains($log, 'topada'), [$n, $ieMovs($c), $log]);
+
+$c = $ieLibro([7 => ie_fila('Cemento gris', '2.000')]);
+[$n, $log] = $ieCorrer(static fn() => $ieModelo($c)->revertirVenta(41, $ieLineaVieja3, 5));
+chk('revertirVenta, factura vieja SIN libro (nunca saco nada): no devuelve nada -> 0 movimientos, sin INSERT ni UPDATE, la existencia sigue en 2',
+    $n === 0 && $c->movimientos === [] && $ieCuantas($c, 'UPDATE products') === 0 && $ieStock($c, 7) === 2.0, [$n, $c->movimientos]);
+chk('revertirVenta, factura vieja sin libro: lo deja en el log ("[inventario] factura 41: devolución topada por el libro (producto 7 pedía 3, devolvió 0)")',
+    str_contains($log, '[inventario] factura 41: devolución topada por el libro (producto 7 pedía 3, devolvió 0)'), $log);
+
+$c = $ieLibro([7 => ie_fila('Cemento gris', '2.000')]);
+$ieSembrarLibro($c, [7 => 2]);
+[$n, $log] = $ieCorrer(static fn() => $ieModelo($c)->revertirVenta(41, $ieLineaVieja3, 5));
+chk('revertirVenta, el libro tiene sacadas 2 de las 3 de las lineas: devuelve 2 (existencia 2 -> 4) y lo anota (pedía 3, devolvió 2)',
+    $n === 1 && $ieMovs($c) === [['DEVOLUCION', 7, 2.0]] && $ieStock($c, 7) === 4.0
+    && str_contains($log, '(producto 7 pedía 3, devolvió 2)'), [$n, $ieMovs($c), $log]);
+
+$c = $ieLibro([7 => ie_fila('Cemento gris', '5.000')]);
+$c->libro = [['referencia_id' => 41, 'product_id' => 7, 'cantidad' => -3.0], ['referencia_id' => 41, 'product_id' => 7, 'cantidad' => 3.0]];
+[$n, $log] = $ieCorrer(static fn() => $ieModelo($c)->revertirVenta(41, $ieLineaVieja3, 5));
+chk('revertirVenta, lo que la factura saco ya se devolvio (VENTA -3 y DEVOLUCION +3, neto 0): no lo devuelve otra vez',
+    $n === 0 && $c->movimientos === [] && $ieStock($c, 7) === 5.0, [$n, $c->movimientos]);
+
+$c = $ieLibro([9 => ie_fila('Flete', null, '2')]);
+[$n, $log] = $ieCorrer(static fn() => $ieModelo($c)->revertirVenta(41, [['product_id' => 9, 'quantity' => 40], ['quantity' => 3]], 5));
+chk('revertirVenta, solo servicios y lineas libres: 0 movimientos y ni siquiera lee el libro',
+    $n === 0 && $ieCuantas($c, 'SELECT product_id, SUM(cantidad)') === 0, [$n, array_column($c->consultas, 'sql')]);
+
+$c = $ieLibro([7 => ie_fila('Cemento gris', '2.000')]);
+$c->fallaEn = 'FROM inventory_movements';
+$lanzo = null;
+[$n, $log] = $ieCorrer(static function () use ($ieModelo, $c, $ieLineaVieja3, &$lanzo) {
+    try {
+        return $ieModelo($c)->revertirVenta(41, $ieLineaVieja3, 5);
+    } catch (Throwable $e) {
+        $lanzo = $e;
+        return null;
+    }
+});
+chk('revertirVenta, si el libro no se puede leer: no lanza, no mueve nada (ante la duda no se devuelve) y lo anota en el log',
+    $lanzo === null && $n === 0 && $c->movimientos === [] && str_contains($log, '[inventario]'), [$n, $lanzo?->getMessage(), $log]);
+
+// PUT sin el interruptor: reemplazarVenta (una sola lectura del libro).
+if (!method_exists(inventoryModel::class, 'reemplazarVenta')) {
+    chk('inventoryModel::reemplazarVenta(int $facturaId, array $itemsViejos, array $itemsNuevos, ?int $userId = null): int existe', false);
+} else {
+    $rmRv = new ReflectionMethod(inventoryModel::class, 'reemplazarVenta');
+    $ieNomRv = array_map(static fn(ReflectionParameter $p) => $p->getName(), $rmRv->getParameters());
+    chk('reemplazarVenta(int $facturaId, array $itemsViejos, array $itemsNuevos, ?int $userId = null): int, public',
+        $rmRv->isPublic() && $ieNomRv === ['facturaId', 'itemsViejos', 'itemsNuevos', 'userId'] && $rmRv->getParameters()[3]->isOptional()
+        && (string) $rmRv->getReturnType() === 'int', $ieNomRv);
+
+    $ieReemplazar = static fn(IeLibroConexion $c, array $viejas, array $nuevas): array
+        => $ieCorrer(static fn() => $ieModelo($c)->reemplazarVenta(41, $viejas, $nuevas, 5));
+
+    $c = $ieLibro([7 => ie_fila('Cemento gris', '2.000')]);
+    $ieSembrarLibro($c, [7 => 3]);
+    [$n, $log] = $ieReemplazar($c, $ieLineaVieja3, [['product_id' => 7, 'quantity' => 5]]);
+    chk('reemplazarVenta, factura normal (el libro tiene las 3): DEVOLUCION +3 y despues VENTA -5, como la pareja revertirVenta + registrarVenta de antes (2 movimientos; existencia 2 -> 0)',
+        $n === 2 && $ieMovs($c) === [['DEVOLUCION', 7, 3.0], ['VENTA', 7, -5.0]] && $ieStock($c, 7) === 0.0 && !str_contains($log, 'topada'), [$n, $ieMovs($c), $log]);
+
+    $c = $ieLibro([7 => ie_fila('Cemento gris', '0.000')]);
+    [$n, $log] = $ieReemplazar($c, $ieLineaVieja3, [['product_id' => 7, 'quantity' => 3]]);
+    chk('reemplazarVenta, factura vieja sin libro y las mismas lineas: 0 movimientos y la existencia sigue en 0 (antes dejaba DEVOLUCION +3 y VENTA -3 en el kardex)',
+        $n === 0 && $c->movimientos === [] && $ieStock($c, 7) === 0.0, [$n, $c->movimientos]);
+    chk('reemplazarVenta, factura vieja sin libro: lo anota (producto 7 pedía 3, devolvió 0)', str_contains($log, '[inventario] factura 41: devolución topada por el libro (producto 7 pedía 3, devolvió 0)'), $log);
+
+    $c = $ieLibro([7 => ie_fila('Cemento gris', '0.000')]);
+    [$n, $log] = $ieReemplazar($c, $ieLineaVieja3, [['product_id' => 7, 'quantity' => 5]]);
+    chk('reemplazarVenta, factura vieja que sube de 3 a 5: solo descuenta las 2 de mas (un VENTA -2; existencia 0 -> -2, que el interruptor apagado tolera)',
+        $n === 1 && $ieMovs($c) === [['VENTA', 7, -2.0]] && $ieStock($c, 7) === -2.0, [$n, $ieMovs($c)]);
+
+    $c = $ieLibro([7 => ie_fila('Cemento gris', '0.000')]);
+    [$n, $log] = $ieReemplazar($c, $ieLineaVieja3, [['product_id' => 7, 'quantity' => 1]]);
+    chk('reemplazarVenta, factura vieja que baja de 3 a 1: no mueve nada', $n === 0 && $c->movimientos === [] && $ieStock($c, 7) === 0.0, [$n, $c->movimientos]);
+
+    $c = $ieLibro([7 => ie_fila('Cemento gris', '0.000')]);
+    $ieSembrarLibro($c, [7 => 2]);
+    [$n, $log] = $ieReemplazar($c, $ieLineaVieja3, [['product_id' => 7, 'quantity' => 3]]);
+    chk('reemplazarVenta, el libro tiene sacadas 2 de las 3: DEVOLUCION +2 y VENTA -2 (el fantasma es 1)',
+        $n === 2 && $ieMovs($c) === [['DEVOLUCION', 7, 2.0], ['VENTA', 7, -2.0]] && $ieStock($c, 7) === 0.0, [$n, $ieMovs($c)]);
+
+    $c = $ieLibro([7 => ie_fila('Cemento gris', '0.000'), 8 => ie_fila('Varilla', '4.000')]);
+    $ieSembrarLibro($c, [7 => 3]);
+    [$n, $log] = $ieReemplazar($c, $ieLineaVieja3, [['product_id' => 8, 'quantity' => 1]]);
+    chk('reemplazarVenta, factura normal que cambia de producto (quita el 7, pone el 8): DEVOLUCION +3 del 7 y VENTA -1 del 8',
+        $n === 2 && $ieMovs($c) === [['DEVOLUCION', 7, 3.0], ['VENTA', 8, -1.0]] && $ieStock($c, 7) === 3.0 && $ieStock($c, 8) === 3.0, [$n, $ieMovs($c)]);
+
+    $c = $ieLibro([7 => ie_fila('Cemento gris', '5.000'), 9 => ie_fila('Flete', null, '2')]);
+    [$n, $log] = $ieReemplazar($c, [['product_id' => 9, 'quantity' => 40]], [['product_id' => 7, 'quantity' => 2]]);
+    chk('reemplazarVenta, las lineas viejas no mueven nada (un servicio): vende las nuevas sin leer el libro',
+        $n === 1 && $ieMovs($c) === [['VENTA', 7, -2.0]] && $ieCuantas($c, 'SELECT product_id, SUM(cantidad)') === 0, [$n, $ieMovs($c)]);
+
+    $c = $ieLibro([7 => ie_fila('Cemento gris', '0.000')]);
+    $c->fallaEn = 'FROM inventory_movements';
+    $lanzo = null;
+    [$n, $log] = $ieCorrer(static function () use ($ieModelo, $c, $ieLineaVieja3, &$lanzo) {
+        try {
+            return $ieModelo($c)->reemplazarVenta(41, $ieLineaVieja3, [['product_id' => 7, 'quantity' => 3]], 5);
+        } catch (Throwable $e) {
+            $lanzo = $e;
+            return null;
+        }
+    });
+    chk('reemplazarVenta, si el libro no se puede leer: no lanza, no mueve nada y lo anota en el log (nunca tumba una factura ya guardada)',
+        $lanzo === null && $n === 0 && $c->movimientos === [] && str_contains($log, '[inventario]'), [$n, $lanzo?->getMessage(), $log]);
+
+    $c = $ieLibro([7 => ie_fila('Cemento gris', '0.000')]);
+    $ieSembrarLibro($c, [7 => 3]);
+    $ieTenantActual($ieEncendido);
+    [$n, $log] = $ieReemplazar($c, $ieLineaVieja3, [['product_id' => 7, 'quantity' => 5]]);
+    $ieTenantActual(null);
+    chk('reemplazarVenta, con el interruptor encendido y la venta nueva dejando saldo negativo: sigue avisando "[inventario] SOBREVENTA factura 41 producto 7 saldo -2"',
+        str_contains($log, '[inventario] SOBREVENTA factura 41 producto 7 saldo -2'), $log);
+}
+
+// PUT con el interruptor encendido: moverVentaEnTransaccion con una factura vieja.
+if (isset($moverVenta)) {
+    $c = $ieLibro([7 => ie_fila('Cemento gris', '0.000')], true);
+    [$res, $log] = $ieCorrer(static fn() => $moverVenta($c, [['product_id' => 7, 'quantity' => 3]], $ieLineaVieja3));
+    chk('moverVentaEnTransaccion, factura vieja sin libro, las mismas lineas y existencia 0: success sin mover nada (no exige existencia por lo que nunca salio)',
+        $res === ['success', 0] && $c->movimientos === [] && $ieStock($c, 7) === 0.0 && $c->eventos === [], [$res, $c->movimientos]);
+    chk('moverVentaEnTransaccion, factura vieja sin libro: lo anota (producto 7 pedía 3, devolvió 0)',
+        str_contains($log, '[inventario] factura 41: devolución topada por el libro (producto 7 pedía 3, devolvió 0)'), $log);
+
+    $c = $ieLibro([7 => ie_fila('Cemento gris', '1.000', '1', 'CEM-01')], true);
+    [$res, $log] = $ieCorrer(static fn() => $moverVenta($c, [['product_id' => 7, 'quantity' => 5]], $ieLineaVieja3));
+    chk('moverVentaEnTransaccion, factura vieja que sube de 3 a 5 con existencia 1: rechaza por las 2 de mas (solicitado 2, disponible 1, faltante 1) sin escribir nada',
+        ($res[0] ?? null) === 'error' && ($res[2] ?? null) === 422 && ($res[3]['codigo'] ?? null) === 'STOCK_INSUFICIENTE'
+        && ($res[3]['faltantes'][0]['solicitado'] ?? null) === 2.0 && ($res[3]['faltantes'][0]['disponible'] ?? null) === 1.0
+        && ($res[3]['faltantes'][0]['faltante'] ?? null) === 1.0 && $c->movimientos === [] && $c->eventos === [], [$res, $c->movimientos]);
+
+    $c = $ieLibro([7 => ie_fila('Cemento gris', '1.000')], true);
+    [$res, $log] = $ieCorrer(static fn() => $moverVenta($c, [['product_id' => 7, 'quantity' => 4]], $ieLineaVieja3));
+    chk('moverVentaEnTransaccion, factura vieja que sube de 3 a 4 con existencia 1: pasa y solo descuenta la 1 de mas (un VENTA -1; existencia 0)',
+        $res === ['success', 1] && $ieMovs($c) === [['VENTA', 7, -1.0]] && $ieStock($c, 7) === 0.0, [$res, $ieMovs($c)]);
+
+    $c = $ieLibro([7 => ie_fila('Cemento gris', '0.000')], true);
+    [$res, $log] = $ieCorrer(static fn() => $moverVenta($c, [['product_id' => 7, 'quantity' => 1]], $ieLineaVieja3));
+    chk('moverVentaEnTransaccion, factura vieja que baja de 3 a 1: success sin mover nada', $res === ['success', 0] && $c->movimientos === [], [$res, $c->movimientos]);
+
+    $c = $ieLibro([7 => ie_fila('Cemento gris', '0.000')], true);
+    $ieSembrarLibro($c, [7 => 2]);
+    [$res, $log] = $ieCorrer(static fn() => $moverVenta($c, [['product_id' => 7, 'quantity' => 3]], $ieLineaVieja3));
+    chk('moverVentaEnTransaccion, el libro tiene sacadas 2 de las 3: DEVOLUCION +2 y VENTA -2, sin pedir existencia para la tercera',
+        $res === ['success', 2] && $ieMovs($c) === [['DEVOLUCION', 7, 2.0], ['VENTA', 7, -2.0]] && $ieStock($c, 7) === 0.0, [$res, $ieMovs($c)]);
+
+    $c = $ieLibro([7 => ie_fila('Cemento gris', '0.000'), 8 => ie_fila('Varilla', '0.000', '1', 'VAR-01')], true);
+    [$res, $log] = $ieCorrer(static fn() => $moverVenta($c, [['product_id' => 7, 'quantity' => 3], ['product_id' => 8, 'quantity' => 2]], $ieLineaVieja3));
+    chk('moverVentaEnTransaccion, factura vieja a la que se agrega otro producto sin existencia: solo falta el nuevo (el fantasma del 7 no lo cubre)',
+        ($res[0] ?? null) === 'error' && count($res[3]['faltantes'] ?? []) === 1 && ($res[3]['faltantes'][0]['product_id'] ?? null) === 8
+        && $res[3]['faltantes'][0]['solicitado'] === 2.0 && $c->movimientos === [], [$res, $c->movimientos]);
+
+    $c = $ieLibro($ieOrdenProductos, true);
+    [$res, $log] = $ieCorrer(static fn() => $moverVenta($c, [['product_id' => 4, 'quantity' => 1]], [['product_id' => 9, 'quantity' => 1]]));
+    chk('moverVentaEnTransaccion, orden de bloqueo con una factura vieja (old=[9] sin libro, new=[4]): la union sigue bloqueandose de menor a mayor (4 y 9) ANTES de leer el libro',
+        array_slice($ieBloqueados($c), 0, 2) === [4, 9] && $res === ['success', 1] && $ieMovs($c) === [['VENTA', 4, -1.0]], [$ieBloqueados($c), $res]);
+}
+
+// Nota de credito E34: devuelve a lo sumo lo que saco la factura que modifica.
+/**
+ * Una nota de credito (factura 41, E34) que modifica la factura 40, con su libro y sus
+ * filas de facturas. $cambios: [id => campos] se mezcla sobre las filas (o agrega otras).
+ */
+$ieNota = static function (array $productos, array $libro, array $cambios = []) use ($ieLibro): IeLibroConexion {
+    $c = $ieLibro($productos);
+    $c->facturas = [
+        40 => ['e_ncf' => 'E310000000001', 'ambiente_dgii' => 'ecf', 'estado_dgii' => 'ACEPTADO', 'tipo_ecf' => '31', 'ncf_modificado' => null],
+        41 => ['e_ncf' => 'E340000000001', 'ambiente_dgii' => 'ecf', 'estado_dgii' => 'ACEPTADO', 'tipo_ecf' => '34', 'ncf_modificado' => 'E310000000001'],
+    ];
+    foreach ($cambios as $id => $campos) {
+        $c->facturas[$id] = array_merge($c->facturas[$id] ?? ['e_ncf' => null, 'ambiente_dgii' => 'ecf', 'estado_dgii' => 'ACEPTADO', 'tipo_ecf' => '34', 'ncf_modificado' => 'E310000000001'], $campos);
+    }
+    $c->libro = $libro;
+    return $c;
+};
+$ieSalioDe40 = static fn(int $productId, float $cantidad): array => ['referencia_id' => 40, 'product_id' => $productId, 'cantidad' => -$cantidad];
+$ieAcredita = static fn(IeLibroConexion $c, array $items, string $tipo = '34'): array
+    => $ieCorrer(static fn() => $ieModelo($c)->registrarVenta(41, $items, $tipo, 5));
+$ieLineaNota3 = [['product_id' => 7, 'quantity' => 3]];
+
+$c = $ieNota([7 => ie_fila('Cemento gris', '2.000')], [$ieSalioDe40(7, 5.0)]);
+[$n, $log] = $ieAcredita($c, $ieLineaNota3);
+chk('E34 contra una factura que saco 5: devuelve las 3 que pide (DEVOLUCION +3; existencia 2 -> 5) sin recorte',
+    $n === 1 && $ieMovs($c) === [['DEVOLUCION', 7, 3.0]] && $ieStock($c, 7) === 5.0 && !str_contains($log, 'topada'), [$n, $ieMovs($c), $log]);
+
+$c = $ieNota([7 => ie_fila('Cemento gris', '2.000')], [$ieSalioDe40(7, 5.0)]);
+[$n, $log] = $ieAcredita($c, [['product_id' => 7, 'quantity' => 6]]);
+chk('E34 que pide 6 de una factura que saco 5: devuelve 5 (existencia 2 -> 7) y lo anota (pedía 6, devolvió 5)',
+    $n === 1 && $ieMovs($c) === [['DEVOLUCION', 7, 5.0]] && $ieStock($c, 7) === 7.0
+    && str_contains($log, '[inventario] factura 41: devolución topada por el libro (producto 7 pedía 6, devolvió 5)'), [$n, $ieMovs($c), $log]);
+
+$c = $ieNota([7 => ie_fila('Cemento gris', '2.000')], [$ieSalioDe40(7, 5.0), ['referencia_id' => 42, 'product_id' => 7, 'cantidad' => 4.0]],
+    [42 => ['e_ncf' => 'E340000000002']]);
+[$n, $log] = $ieAcredita($c, $ieLineaNota3);
+chk('E34 cuando OTRA nota de la misma factura ya devolvio 4 de las 5: solo queda 1 por devolver (pedía 3, devolvió 1)',
+    $n === 1 && $ieMovs($c) === [['DEVOLUCION', 7, 1.0]] && str_contains($log, '(producto 7 pedía 3, devolvió 1)'), [$n, $ieMovs($c), $log]);
+
+$c = $ieNota([7 => ie_fila('Cemento gris', '2.000')], [$ieSalioDe40(7, 5.0), ['referencia_id' => 42, 'product_id' => 7, 'cantidad' => 5.0]],
+    [42 => ['e_ncf' => 'E340000000002']]);
+[$n, $log] = $ieAcredita($c, $ieLineaNota3);
+chk('E34 cuando las otras notas ya devolvieron las 5: no devuelve nada (pedía 3, devolvió 0)',
+    $n === 0 && $c->movimientos === [] && str_contains($log, '(producto 7 pedía 3, devolvió 0)'), [$n, $c->movimientos, $log]);
+
+$c = $ieNota([7 => ie_fila('Cemento gris', '2.000')], []);
+[$n, $log] = $ieAcredita($c, $ieLineaNota3);
+chk('E34 contra una factura que nunca movio existencia (libro vacio, como las lineas viejas enlazadas a un producto): no devuelve nada (pedía 3, devolvió 0)',
+    $n === 0 && $c->movimientos === [] && $ieStock($c, 7) === 2.0 && str_contains($log, '(producto 7 pedía 3, devolvió 0)'), [$n, $c->movimientos, $log]);
+
+$c = $ieNota([7 => ie_fila('Cemento gris', '2.000'), 8 => ie_fila('Varilla', '0.000')], [$ieSalioDe40(8, 5.0)]);
+[$n, $log] = $ieAcredita($c, $ieLineaNota3);
+chk('E34 de un producto que la factura original no saco (aunque saco otro): no devuelve nada', $n === 0 && $c->movimientos === [], [$n, $c->movimientos]);
+
+$c = $ieNota([7 => ie_fila('Cemento gris', '2.000'), 8 => ie_fila('Varilla', '0.000')], [$ieSalioDe40(7, 2.0), $ieSalioDe40(8, 5.0)]);
+[$n, $log] = $ieAcredita($c, [['product_id' => 7, 'quantity' => 3], ['product_id' => 8, 'quantity' => 3]]);
+chk('E34 con dos productos: cada uno contra lo suyo (el 7 saco 2 y devuelve 2; el 8 saco 5 y devuelve 3); solo el 7 se anota',
+    $n === 2 && $ieMovs($c) === [['DEVOLUCION', 7, 2.0], ['DEVOLUCION', 8, 3.0]]
+    && str_contains($log, '(producto 7 pedía 3, devolvió 2)') && !str_contains($log, 'producto 8'), [$n, $ieMovs($c), $log]);
+
+$c = $ieNota([7 => ie_fila('Cemento gris', '2.000')], [], [41 => ['ncf_modificado' => 'E310000000099']]);
+[$n, $log] = $ieAcredita($c, $ieLineaNota3);
+chk('E34 cuya factura original no esta en la base: no recorta (se devuelve lo que pide la nota, como hoy) y lo anota',
+    $n === 1 && $ieMovs($c) === [['DEVOLUCION', 7, 3.0]]
+    && str_contains($log, '[inventario] factura 41: no se encontró la factura que modifica (E310000000099); se devuelve lo que pide la nota de crédito'), [$n, $ieMovs($c), $log]);
+
+$c = $ieNota([7 => ie_fila('Cemento gris', '2.000')], [], [40 => ['estado_dgii' => 'RECHAZADO_ARCHIVADO']]);
+[$n, $log] = $ieAcredita($c, $ieLineaNota3);
+chk('E34 contra una fila archivada (<estado>_ARCHIVADO): esa fila no cuenta como la factura original -> no recorta y lo anota',
+    $n === 1 && $ieMovs($c) === [['DEVOLUCION', 7, 3.0]] && str_contains($log, 'no se encontró la factura que modifica (E310000000001)'), [$n, $ieMovs($c), $log]);
+
+$c = $ieNota([7 => ie_fila('Cemento gris', '2.000')], [], [40 => ['ambiente_dgii' => 'certecf']]);
+[$n, $log] = $ieAcredita($c, $ieLineaNota3);
+chk('E34 y una factura con el mismo e-NCF en OTRO ambiente: no es la original (los e-NCF se repiten entre ambientes) -> no recorta y lo anota',
+    $n === 1 && $ieMovs($c) === [['DEVOLUCION', 7, 3.0]] && str_contains($log, 'no se encontró la factura que modifica'), [$n, $ieMovs($c), $log]);
+
+$c = $ieNota([7 => ie_fila('Cemento gris', '2.000')], [$ieSalioDe40(7, 5.0), ['referencia_id' => 42, 'product_id' => 7, 'cantidad' => 4.0]],
+    [42 => ['e_ncf' => 'E340000000002', 'ambiente_dgii' => 'certecf']]);
+[$n, $log] = $ieAcredita($c, $ieLineaNota3);
+chk('E34: una nota de la misma factura pero de otro ambiente no cuenta como ya devuelta', $n === 1 && $ieMovs($c) === [['DEVOLUCION', 7, 3.0]], [$n, $ieMovs($c), $log]);
+
+$c = $ieNota([7 => ie_fila('Cemento gris', '2.000')], [$ieSalioDe40(7, 5.0), ['referencia_id' => 42, 'product_id' => 7, 'cantidad' => -4.0]],
+    [42 => ['e_ncf' => 'E330000000001', 'tipo_ecf' => '33']]);
+[$n, $log] = $ieAcredita($c, $ieLineaNota3);
+chk('E34: una nota de debito (E33) de la misma factura no cuenta como devolucion', $n === 1 && $ieMovs($c) === [['DEVOLUCION', 7, 3.0]], [$n, $ieMovs($c), $log]);
+
+$c = $ieNota([7 => ie_fila('Cemento gris', '2.000')], [], [41 => ['ncf_modificado' => null]]);
+[$n, $log] = $ieAcredita($c, $ieLineaNota3);
+chk('E34 sin NCF modificado: no hay a quien comparar -> no recorta y lo anota',
+    $n === 1 && $ieMovs($c) === [['DEVOLUCION', 7, 3.0]] && str_contains($log, '[inventario] factura 41: la nota de crédito no dice qué factura modifica'), [$n, $ieMovs($c), $log]);
+
+$c = $ieNota([7 => ie_fila('Cemento gris', '2.000')], []);
+$c->facturas = [];
+[$n, $log] = $ieAcredita($c, $ieLineaNota3);
+chk('E34 cuya fila no se encuentra en la base: tampoco recorta (devuelve lo que pide) y no lanza', $n === 1 && $ieMovs($c) === [['DEVOLUCION', 7, 3.0]], [$n, $ieMovs($c), $log]);
+
+$c = $ieNota([7 => ie_fila('Cemento gris', '2.000')], [$ieSalioDe40(7, 5.0)]);
+$c->fallaEn = 'FROM facturas';
+$lanzo = null;
+[$n, $log] = $ieCorrer(static function () use ($ieModelo, $c, $ieLineaNota3, &$lanzo) {
+    try {
+        return $ieModelo($c)->registrarVenta(41, $ieLineaNota3, '34', 5);
+    } catch (Throwable $e) {
+        $lanzo = $e;
+        return null;
+    }
+});
+chk('E34 si la base falla al leer las facturas: no lanza, no mueve nada y lo anota (el contrato de registrarVenta: nunca tumba un documento ya guardado)',
+    $lanzo === null && $n === 0 && $c->movimientos === [] && str_contains($log, '[inventario]'), [$n, $lanzo?->getMessage(), $log]);
+
+// Lo que NO es una nota de credito no se toca: ni lee el libro ni las facturas.
+foreach (['41' => ['COMPRA', 3.0], '31' => ['VENTA', -3.0], null => ['VENTA', -3.0]] as $ieTipo => [$ieMov, $ieCant]) {
+    $c = $ieNota([7 => ie_fila('Cemento gris', '2.000')], []);
+    [$n, $log] = $ieCorrer(static fn() => $ieModelo($c)->registrarVenta(41, $ieLineaNota3, $ieTipo === '' ? null : (string) $ieTipo, 5));
+    $ieNombreTipo = $ieTipo === '' ? 'factura simple' : 'E' . $ieTipo;
+    chk("registrarVenta de {$ieNombreTipo}: sigue igual ({$ieMov} " . ($ieCant > 0 ? '+3' : '-3') . ') y no consulta facturas ni el libro',
+        $n === 1 && $ieMovs($c) === [[$ieMov, 7, $ieCant]] && $ieCuantas($c, 'SELECT ncf_modificado') === 0
+        && $ieCuantas($c, 'SELECT product_id, SUM(cantidad)') === 0, [$n, $ieMovs($c), array_column($c->consultas, 'sql')]);
 }
 
 // ---------------------------------------------------------------------------

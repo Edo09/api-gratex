@@ -319,7 +319,14 @@ Si se envía `items`, **reemplaza todas las líneas** (debe traer ≥ 1).
 
 > **Inventario.** Reemplazar las líneas devuelve al almacén la mercancía vieja y
 > descuenta la nueva: quedan dos movimientos en el kardex (`DEVOLUCION` +
-> `VENTA`) en vez de un salto de saldo sin explicar.
+> `VENTA`) en vez de un salto de saldo sin explicar. Lo que se devuelve es lo que el
+> libro de inventario tiene sacado por esa factura, no lo que dicen sus líneas (para una
+> factura normal es lo mismo): una factura vieja que nunca movió existencia (de antes del
+> inventario, o con líneas enlazadas después a un producto) no devuelve ni vuelve a
+> descontar la parte que nunca salió, así que editarla sin cambiar las líneas no mueve
+> nada y subirla de 3 a 5 descuenta solo las 2 de más. Cada devolución topada queda en el
+> log (`[inventario] factura <id>: devolución topada por el libro …`); ver
+> [../modules/inventario.md](../modules/inventario.md#la-devolución-nunca-supera-lo-que-el-libro-tiene-sacado).
 >
 > **Existencia.** Con el interruptor «Bloquear ventas sin existencia» **encendido**
 > (ver el `POST`), y solo cuando el `PUT` trae `items`, la edición y el movimiento
@@ -329,7 +336,8 @@ Si se envía `items`, **reemplaza todas las líneas** (debe traer ≥ 1).
 > misma cantidad y existencia 0 pasa, y subir de 3 a 5 con existencia 1 falta 1, no 4.
 > (Con la existencia del producto ya **bajo 0** por otras ventas, volver a guardar sin
 > cambiar nada también se rechaza: lo que la factura devuelve no alcanza para volver a
-> sacarlo.)
+> sacarlo; no le pasa a una factura vieja que el libro no conoce, que no devuelve ni
+> vuelve a sacar nada.)
 > Si falta, el `PUT` completo se deshace (datos y líneas) y responde `422` con
 > `codigo: "STOCK_INSUFICIENTE"` y `data.faltantes` (misma forma que en el `POST`); un
 > `product_id` inexistente o una cantidad ≤ 0 dan el `422` llano. Si el libro de
@@ -354,7 +362,10 @@ Si se envía `items`, **reemplaza todas las líneas** (debe traer ≥ 1).
 `id` en ruta o body. **No** elimina e-CF emitidos (devuelve error) ni las facturas simples de respaldo de una venta del POS (`pos_idempotency_key` no nulo: `409`).
 
 > **Inventario.** Al borrar se revierte la venta: lo que salió del almacén
-> vuelve (movimiento `DEVOLUCION`). Un e-CF no se borra — se corrige con una
+> vuelve (movimiento `DEVOLUCION`), es decir, lo que el libro de inventario tiene
+> sacado por esa factura. Una factura vieja que nunca movió existencia (de antes del
+> inventario, o con líneas enlazadas después a un producto) no devuelve nada, aunque
+> sus líneas digan otra cosa. Un e-CF no se borra — se corrige con una
 > nota de crédito E34, que ya entra mercancía por su propia vía.
 
 **Respuestas**: `200` (ok), `404` (no existe), `409` (viene de una venta del POS), `400` (es e-CF / fallo), `422` (sin id).

@@ -47,7 +47,7 @@
  *   9)  on simple: dos procesos venden la ultima unidad, solo uno pasa
  *   10) on e-CF: rechaza antes de reservar e-NCF (contador sin cambios)
  *   11) on e-CF: reenvio no se revisa
- *   12) on e-CF: nota de credito E34 suma sin revisar
+ *   12) on e-CF: nota de credito E34 suma sin revisar (lo que saco la factura que modifica)
  *   13) on e-CF: servicio y linea libre pasan
  *   14) on: producto inexistente y cantidad <= 0 dan 422 llano sin codigo
  *   15) on: PUT /api/products ignora stock; POST con existencia crea un
@@ -57,6 +57,9 @@
  *   17) SOBREVENTA se registra cuando un e-CF deja saldo negativo con la regla activa
  *   18) el camino de salida: tras el rechazo, un Ajuste ENTRADA hace posible la venta
  *   19) el libro contra MySQL real: bandera bloquear_sin_existencia y rollback del llamador
+ *   20) el libro manda: borrar, editar y acreditar nunca devuelven mas de lo que la factura saco
+ *       (factura simple vieja que el libro no conoce, con el interruptor encendido y apagado;
+ *       notas de credito E34 contra una factura que saco 3, y contra una de linea libre)
  *
  * Modo hijo (lo lanza esta misma prueba; no se corre a mano). Imprime una linea
  * JSON {"resultado": "ok"|"rechazada"|"error", ...}:
@@ -979,20 +982,24 @@ wa_chk('y ese saldo negativo se anota como SOBREVENTA en el log (regla activa)',
 // ---------------------------------------------------------------------------
 // 12) e-CF: nota de credito
 // ---------------------------------------------------------------------------
-echo "12) on e-CF: nota de credito E34 suma sin revisar\n";
+echo "12) on e-CF: nota de credito E34 suma sin revisar (lo que saco la factura que modifica)\n";
 $ids = inv_reiniciar($c, 'acepta', true);
-$p = inv_producto($pdo, 'INV-E12', '0');
-$r = inv_emitir($c, '31', $ids, [inv_linea_ecf(null, 1, 10000.0)]);   // E31 original con una linea libre: 11800.00
+// La E31 original SACA las 3 unidades del producto: una nota solo devuelve lo que saco la factura
+// que modifica (escenario 20), asi que con una original de linea libre ya no devolveria nada.
+$p = inv_producto($pdo, 'INV-E12', '3');
+$r = inv_emitir($c, '31', $ids, [inv_linea_ecf($p, 3)]);
 $original = $r['json']['data'] ?? [];
-wa_chk('precondicion: la E31 original (linea libre) se emite con la regla activa: 200 ACEPTADO',
-    $r['status'] === 200 && ($original['estado_dgii'] ?? null) === 'ACEPTADO', $r);
+wa_chk('precondicion: la E31 original (3 unidades del producto) se emite con la regla activa: 200 ACEPTADO y la existencia queda en 0',
+    $r['status'] === 200 && ($original['estado_dgii'] ?? null) === 'ACEPTADO' && inv_stock($pdo, $p) === 0.0, [$r['status'], inv_stock($pdo, $p)]);
 $referencia = ['ncf_modificado' => (string) ($original['e_ncf'] ?? ''), 'fecha_ncf_modificado' => date('d-m-Y'),
     'codigo_modificacion' => '3', 'razon_modificacion' => 'Devolucion de prueba INV'];
 $r = inv_emitir($c, '34', $ids, [inv_linea_ecf($p, 3, 100.0)], ['informacion_referencia' => $referencia]);
 wa_chk('E34 con 3 unidades de un producto con existencia 0: 200 ACEPTADO (una entrada no se revisa)',
     $r['status'] === 200 && ($r['json']['data']['estado_dgii'] ?? null) === 'ACEPTADO', $r);
-wa_chk('la existencia SUBE a 3 con un movimiento DEVOLUCION',
-    inv_stock($pdo, $p) === 3.0 && inv_movs($pdo, $p) === [['DEVOLUCION', 'factura', 3.0, 0.0, 3.0]], [inv_stock($pdo, $p), inv_movs($pdo, $p)]);
+wa_chk('la existencia SUBE a 3: la venta de la original (VENTA) y la devolucion de la nota (DEVOLUCION)',
+    inv_stock($pdo, $p) === 3.0
+    && inv_movs($pdo, $p) === [['VENTA', 'factura', -3.0, 3.0, 0.0], ['DEVOLUCION', 'factura', 3.0, 0.0, 3.0]],
+    [inv_stock($pdo, $p), inv_movs($pdo, $p)]);
 
 // ---------------------------------------------------------------------------
 // 13) e-CF: servicios y lineas libres
@@ -1226,5 +1233,158 @@ wa_chk('el rollback del llamador deshace el descuento de la primera: la existenc
 wa_chk('sin una transaccion abierta no mueve nada y devuelve error (cada sentencia se confirmaria sola)',
     is_array($res) && $res[0] === 'error' && inv_stock($pdo, $p) === 5.0 && inv_movs($pdo, $p) === []
     && str_contains($logLibro, 'no hay una transaccion abierta'), [$res, inv_stock($pdo, $p), $logLibro]);
+
+// ---------------------------------------------------------------------------
+// 20) El libro manda: la devolucion nunca supera lo que la factura saco
+// ---------------------------------------------------------------------------
+// 2026-12-14: lineas viejas de facturas se enlazaron a productos del catalogo sin movimientos de
+// inventario; borrar o acreditar esas facturas habria sumado mercancia que nunca salio. Las lineas
+// de una factura dicen cuanto se vendio; el libro (inventory_movements) dice cuanto salio.
+echo "20) el libro manda: borrar, editar y acreditar nunca devuelven mas de lo que la factura saco\n";
+
+// A) El libro contra MySQL real (SUM de DECIMAL, GROUP BY), sin pasar por HTTP.
+$ids = inv_reiniciar($c, 'acepta', false);
+$p = inv_producto($pdo, 'INV-L20A', '10');
+$libro = new inventoryModel($pdo);
+$ctx = ['tipo_movimiento' => 'VENTA', 'referencia_tipo' => 'factura', 'referencia_id' => 987700, 'user_id' => null];
+$libro->aplicarMovimientos([['product_id' => $p, 'cantidad' => -3.0]], $ctx);   // la factura 987700 saco 3
+wa_chk('saldoSalidoPorFactura: lo que el libro tiene sacado por la factura, por producto (3), y nada para una factura sin movimientos',
+    $libro->saldoSalidoPorFactura(987700) === [$p => 3.0] && $libro->saldoSalidoPorFactura(987701) === [], $libro->saldoSalidoPorFactura(987700));
+[$n, , $log] = wa_con_log(fn() => $libro->revertirVenta(987700, [['product_id' => $p, 'quantity' => 5.0]], null));
+wa_chk('revertirVenta con lineas que dicen 5 y un libro que saco 3: devuelve solo 3 (existencia 7 -> 10) y lo anota',
+    $n === 1 && inv_stock($pdo, $p) === 10.0
+    && inv_movs($pdo, $p) === [['VENTA', 'factura', -3.0, 10.0, 7.0], ['DEVOLUCION', 'factura', 3.0, 7.0, 10.0]]
+    && str_contains($log, '[inventario] factura 987700: devolución topada por el libro (producto ' . $p . ' pedía 5, devolvió 3)'),
+    [$n, inv_stock($pdo, $p), inv_movs($pdo, $p), $log]);
+[$n] = wa_con_log(fn() => $libro->revertirVenta(987700, [['product_id' => $p, 'quantity' => 5.0]], null));
+wa_chk('una segunda devolucion de la misma factura no devuelve nada: el neto del libro ya es 0',
+    $n === 0 && $libro->saldoSalidoPorFactura(987700) === [] && inv_stock($pdo, $p) === 10.0 && count(inv_movs($pdo, $p)) === 2,
+    [$n, inv_stock($pdo, $p), inv_movs($pdo, $p)]);
+$q = inv_producto($pdo, 'INV-L20B', '10');
+$libro->aplicarMovimientos([['product_id' => $q, 'cantidad' => -0.1], ['product_id' => $q, 'cantidad' => -0.2]],
+    ['referencia_id' => 987702] + $ctx);
+[, , $log] = wa_con_log(fn() => $libro->revertirVenta(987702, [['product_id' => $q, 'quantity' => 0.1], ['product_id' => $q, 'quantity' => 0.2]], null));
+wa_chk('decimales: 0.1 + 0.2 vendidos se devuelven enteros (el libro es DECIMAL y se compara en milesimas) y no se anota ningun recorte',
+    inv_stock($pdo, $q) === 10.0 && $libro->saldoSalidoPorFactura(987702) === [] && !str_contains($log, 'topada'),
+    [inv_stock($pdo, $q), $libro->saldoSalidoPorFactura(987702), $log]);
+
+// B) Factura simple VIEJA (el libro no la conoce) con el interruptor encendido.
+$ids = inv_reiniciar($c, 'acepta', true);
+$p = inv_producto($pdo, 'INV-L20C', '5');
+$r = inv_simple($c, $ids, [inv_linea_simple($p, 5)]);
+$id = (int) ($r['json']['data']['id'] ?? 0);
+$pdo->exec('DELETE FROM inventory_movements');   // la factura pasa a ser "vieja": sus lineas dicen 5 y el libro no sabe de ella
+inv_fijar_stock($pdo, $p, '0');                  // y la existencia es la que hay hoy
+wa_chk('precondicion: una factura simple de 5 unidades que el libro no conoce, con la existencia en 0',
+    $r['status'] === 201 && $id > 0 && inv_movs($pdo, $p) === [] && inv_stock($pdo, $p) === 0.0, [$r['status'], $id]);
+$r = inv_llamar($c, 'PUT', "/api/facturas-simples/{$id}", ['items' => [inv_linea_simple($p, 5)]]);
+wa_chk('PUT con las mismas lineas y existencia 0: 200 (no se exige existencia por lo que nunca salio)',
+    $r['status'] === 200 && ($r['json']['status'] ?? null) === true, $r);
+wa_chk('y no mueve nada: ni DEVOLUCION ni VENTA en el libro y la existencia sigue en 0',
+    inv_movs($pdo, $p) === [] && inv_stock($pdo, $p) === 0.0, [inv_stock($pdo, $p), inv_movs($pdo, $p)]);
+$r = inv_llamar($c, 'PUT', "/api/facturas-simples/{$id}", ['items' => [inv_linea_simple($p, 6)]]);
+inv_chk_rechazo('subir a 6 con existencia 0: solo falta la 1 de mas (solicitado 1, disponible 0, faltante 1)', $r,
+    [['product_id' => $p, 'solicitado' => 1.0, 'disponible' => 0.0, 'faltante' => 1.0]]);
+wa_chk('el rechazo deja las lineas en 5 y no escribe movimientos',
+    inv_lineas_guardadas($pdo, $id) === [[$p, 5.0]] && inv_movs($pdo, $p) === [] && inv_stock($pdo, $p) === 0.0,
+    [inv_lineas_guardadas($pdo, $id), inv_movs($pdo, $p), inv_stock($pdo, $p)]);
+inv_fijar_stock($pdo, $p, '2');
+$r = inv_llamar($c, 'PUT', "/api/facturas-simples/{$id}", ['items' => [inv_linea_simple($p, 6)]]);
+wa_chk('con existencia 2, subir a 6 pasa: 200 y descuenta solo la 1 de mas (un VENTA de 1; existencia 1)',
+    $r['status'] === 200 && inv_lineas_guardadas($pdo, $id) === [[$p, 6.0]] && inv_stock($pdo, $p) === 1.0
+    && inv_movs($pdo, $p) === [['VENTA', 'factura', -1.0, 2.0, 1.0]],
+    [$r['status'], inv_lineas_guardadas($pdo, $id), inv_stock($pdo, $p), inv_movs($pdo, $p)]);
+$marca = inv_log_marca($c);
+$r = inv_llamar($c, 'DELETE', "/api/facturas-simples/{$id}");
+wa_chk('DELETE: 200 y devuelve solo la 1 que el libro tiene sacado por esa factura (no las 6 de las lineas): existencia 2',
+    $r['status'] === 200 && inv_stock($pdo, $p) === 2.0
+    && inv_movs($pdo, $p) === [['VENTA', 'factura', -1.0, 2.0, 1.0], ['DEVOLUCION', 'factura', 1.0, 1.0, 2.0]],
+    [$r['status'], inv_stock($pdo, $p), inv_movs($pdo, $p)]);
+wa_chk('el log lo dice con la factura, el producto y las cantidades',
+    str_contains(inv_log_desde($c, $marca), "[inventario] factura {$id}: devolución topada por el libro (producto {$p} pedía 6, devolvió 1)"),
+    inv_log_desde($c, $marca));
+
+// C) Sin el interruptor (lo normal): el PUT usa reemplazarVenta despues de guardar.
+$ids = inv_reiniciar($c, 'acepta', false);
+$p = inv_producto($pdo, 'INV-L20D', '10');
+$r = inv_simple($c, $ids, [inv_linea_simple($p, 3)]);
+$id = (int) ($r['json']['data']['id'] ?? 0);
+$r = inv_llamar($c, 'PUT', "/api/facturas-simples/{$id}", ['items' => [inv_linea_simple($p, 5)]]);
+wa_chk('factura normal editada de 3 a 5 (interruptor apagado): sigue dejando VENTA, DEVOLUCION y VENTA y la existencia en 5',
+    $r['status'] === 200 && inv_stock($pdo, $p) === 5.0
+    && inv_movs($pdo, $p) === [['VENTA', 'factura', -3.0, 10.0, 7.0], ['DEVOLUCION', 'factura', 3.0, 7.0, 10.0], ['VENTA', 'factura', -5.0, 10.0, 5.0]],
+    [$r['status'], inv_stock($pdo, $p), inv_movs($pdo, $p)]);
+$q = inv_producto($pdo, 'INV-L20E', '4');
+$r = inv_simple($c, $ids, [inv_linea_simple($q, 3)]);
+$id = (int) ($r['json']['data']['id'] ?? 0);
+$pdo->exec('DELETE FROM inventory_movements WHERE product_id = ' . (int) $q);   // esta otra factura pasa a ser "vieja"
+inv_fijar_stock($pdo, $q, '4');
+wa_chk('precondicion: una factura simple de 3 unidades que el libro no conoce, con la existencia en 4',
+    $r['status'] === 201 && $id > 0 && inv_movs($pdo, $q) === [] && inv_stock($pdo, $q) === 4.0, [$r['status'], $id]);
+$r = inv_llamar($c, 'PUT', "/api/facturas-simples/{$id}", ['items' => [inv_linea_simple($q, 3)]]);
+wa_chk('factura vieja editada sin cambiar las lineas: 200 y no mueve nada (antes dejaba DEVOLUCION + VENTA de 3 en el libro)',
+    $r['status'] === 200 && inv_movs($pdo, $q) === [] && inv_stock($pdo, $q) === 4.0, [$r['status'], inv_movs($pdo, $q), inv_stock($pdo, $q)]);
+$r = inv_llamar($c, 'PUT', "/api/facturas-simples/{$id}", ['items' => [inv_linea_simple($q, 5)]]);
+wa_chk('factura vieja que sube de 3 a 5: 200 y descuenta solo las 2 de mas (un VENTA de 2; existencia 2)',
+    $r['status'] === 200 && inv_stock($pdo, $q) === 2.0 && inv_movs($pdo, $q) === [['VENTA', 'factura', -2.0, 4.0, 2.0]],
+    [$r['status'], inv_stock($pdo, $q), inv_movs($pdo, $q)]);
+$r = inv_llamar($c, 'DELETE', "/api/facturas-simples/{$id}");
+wa_chk('y al borrarla devuelve solo esas 2: existencia 4 (no las 5 de las lineas)',
+    $r['status'] === 200 && inv_stock($pdo, $q) === 4.0
+    && inv_movs($pdo, $q) === [['VENTA', 'factura', -2.0, 4.0, 2.0], ['DEVOLUCION', 'factura', 2.0, 2.0, 4.0]],
+    [$r['status'], inv_stock($pdo, $q), inv_movs($pdo, $q)]);
+
+// D) Notas de credito E34 (interruptor encendido): devuelven a lo sumo lo que saco la factura que modifica.
+$ids = inv_reiniciar($c, 'acepta', true);
+$p = inv_producto($pdo, 'INV-L20F', '5');
+$r = inv_emitir($c, '31', $ids, [inv_linea_ecf($p, 3)]);   // la original saca 3: existencia 5 -> 2
+$original = $r['json']['data'] ?? [];
+wa_chk('precondicion: la E31 original saca 3 unidades: 200 ACEPTADO y la existencia queda en 2',
+    $r['status'] === 200 && ($original['estado_dgii'] ?? null) === 'ACEPTADO' && inv_stock($pdo, $p) === 2.0, [$r['status'], inv_stock($pdo, $p)]);
+$referencia = ['ncf_modificado' => (string) ($original['e_ncf'] ?? ''), 'fecha_ncf_modificado' => date('d-m-Y'),
+    'codigo_modificacion' => '3', 'razon_modificacion' => 'Devolucion de prueba INV'];
+$acreditar = static fn(float $cantidad): array
+    => inv_emitir($c, '34', $ids, [inv_linea_ecf($p, $cantidad, 100.0)], ['informacion_referencia' => $referencia]);
+$r = $acreditar(2.0);
+wa_chk('E34 de 2 contra la original que saco 3: 200 ACEPTADO y devuelve las 2 (existencia 4)',
+    $r['status'] === 200 && ($r['json']['data']['estado_dgii'] ?? null) === 'ACEPTADO' && inv_stock($pdo, $p) === 4.0,
+    [$r['status'], inv_stock($pdo, $p)]);
+$marca = inv_log_marca($c);
+$r = $acreditar(2.0);
+$notaId = (int) ($r['json']['data']['factura_id'] ?? 0);
+wa_chk('otra E34 de 2: se acepta (200) pero solo devuelve 1, lo que le queda a la original (3 - 2): existencia 5',
+    $r['status'] === 200 && ($r['json']['data']['estado_dgii'] ?? null) === 'ACEPTADO' && inv_stock($pdo, $p) === 5.0,
+    [$r['status'], inv_stock($pdo, $p)]);
+wa_chk('y el log lo anota con la nota, el producto y las cantidades (pedia 2, devolvio 1)',
+    $notaId > 0 && str_contains(inv_log_desde($c, $marca), "[inventario] factura {$notaId}: devolución topada por el libro (producto {$p} pedía 2, devolvió 1)"),
+    inv_log_desde($c, $marca));
+$r = $acreditar(1.0);
+wa_chk('una tercera E34 ya no devuelve nada: 200 y la existencia sigue en 5',
+    $r['status'] === 200 && inv_stock($pdo, $p) === 5.0, [$r['status'], inv_stock($pdo, $p)]);
+wa_chk('el libro de ese producto: la venta de 3 y las dos devoluciones de 2 y de 1',
+    inv_movs($pdo, $p) === [['VENTA', 'factura', -3.0, 5.0, 2.0], ['DEVOLUCION', 'factura', 2.0, 2.0, 4.0], ['DEVOLUCION', 'factura', 1.0, 4.0, 5.0]],
+    inv_movs($pdo, $p));
+// Una original de linea libre (el libro no sabe que producto salio): la nota no devuelve nada.
+// Esa E31 se emite con el interruptor APAGADO, que es como existen las facturas de linea libre (las de antes de
+// encender el bloqueo): encendido, el servidor ya no deja emitir lineas escritas (VentaSoloProductos, 422
+// LINEA_SIN_PRODUCTO). La nota de credito si se manda con el interruptor encendido: las E34 estan exentas.
+$q = inv_producto($pdo, 'INV-L20G', '0');
+inv_interruptor($c['master'], $c['tenant_id'], false);
+$r = inv_emitir($c, '31', $ids, [inv_linea_ecf(null, 1, 10000.0)]);
+inv_interruptor($c['master'], $c['tenant_id'], true);
+$libre = $r['json']['data'] ?? [];
+$referenciaLibre = ['ncf_modificado' => (string) ($libre['e_ncf'] ?? ''), 'fecha_ncf_modificado' => date('d-m-Y'),
+    'codigo_modificacion' => '3', 'razon_modificacion' => 'Devolucion de prueba INV'];
+wa_chk('precondicion: la E31 de linea libre se emite con el interruptor apagado: 200 ACEPTADO', $r['status'] === 200 && ($libre['estado_dgii'] ?? null) === 'ACEPTADO', $r);
+$marca = inv_log_marca($c);
+$r = inv_emitir($c, '34', $ids, [inv_linea_ecf($q, 3, 100.0)], ['informacion_referencia' => $referenciaLibre]);
+$notaId = (int) ($r['json']['data']['factura_id'] ?? 0);
+wa_chk('E34 que pide 3 de un producto contra una E31 de linea libre: 200 ACEPTADO (una entrada no se revisa)',
+    $r['status'] === 200 && ($r['json']['data']['estado_dgii'] ?? null) === 'ACEPTADO', $r);
+wa_chk('pero no devuelve nada, porque la original no saco ese producto: existencia 0 y sin movimientos',
+    inv_stock($pdo, $q) === 0.0 && inv_movs($pdo, $q) === [], [inv_stock($pdo, $q), inv_movs($pdo, $q)]);
+wa_chk('y el log lo anota (pedia 3, devolvio 0)',
+    $notaId > 0 && str_contains(inv_log_desde($c, $marca), "[inventario] factura {$notaId}: devolución topada por el libro (producto {$q} pedía 3, devolvió 0)"),
+    inv_log_desde($c, $marca));
 
 wa_fin();

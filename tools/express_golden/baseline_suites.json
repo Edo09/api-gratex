@@ -103,7 +103,7 @@
             "estado": "OK"
         },
         "test_inventario_stock.php": {
-            "total": 424,
+            "total": 510,
             "fallos": 0,
             "saltadas": 0,
             "pinned": false,

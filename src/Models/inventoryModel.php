@@ -268,6 +268,10 @@ class inventoryModel
      *    seria peor que registrarlo y que lo vean en el reporte. Con el
      *    interruptor encendido, verificarDisponibilidad rechaza la venta antes de
      *    guardarla; esto sigue sin bloquear porque corre despues de guardar.
+     *  - Una nota de credito E34 devuelve a lo sumo lo que saco la factura que
+     *    modifica (menos lo que ya devolvieron las otras notas de esa factura), segun
+     *    el libro: ver topeDeNotaDeCredito. Si esa factura no esta en la base no se
+     *    recorta nada (se devuelve lo que pide la nota) y queda en el log.
      *
      * @param array $items lineas ya persistidas (product_id, quantity, indicador_bien_servicio)
      * @return int cuantos movimientos se registraron
@@ -277,12 +281,18 @@ class inventoryModel
         // Que comprobantes ENTRAN mercancia en vez de sacarla: ver esEntrada().
         $entrada = self::esEntrada($tipoEcf);
 
+        // Solo la E34 se topa contra el libro: la E41 (compra) entra mercancia nueva.
+        $topar = (string) $tipoEcf === '34'
+            ? fn(array $lineas): array => $this->toparNotaDeCredito($facturaId, $lineas)
+            : null;
+
         return $this->moverPorFactura(
             $facturaId,
             $items,
             $entrada ? 1 : -1,
             (string) $tipoEcf === '41' ? 'COMPRA' : ($entrada ? 'DEVOLUCION' : 'VENTA'),
-            $userId
+            $userId,
+            $topar
         );
     }
 
@@ -304,22 +314,71 @@ class inventoryModel
     }
 
     /**
-     * Devuelve al almacen la mercancia de una factura que se borra o cuyas
-     * lineas se reemplazan. Es el inverso exacto de registrarVenta: mismas
-     * reglas de bien/servicio y la misma cantidad (con sus decimales), signo
-     * opuesto.
+     * Devuelve al almacen la mercancia de una factura que se borra. Es el inverso
+     * de registrarVenta: mismas reglas de bien/servicio y la misma cantidad (con
+     * sus decimales), signo opuesto, pero NUNCA mas de lo que el libro tiene
+     * sacado por esa factura (saldoSalidoPorFactura).
      *
      * Una factura simple SI se puede editar y borrar (a diferencia del e-CF, que
      * se corrige con una nota de credito E34). Sin esta reversa el descuento de
      * la venta quedaba aplicado para siempre y products.stock derivaba hacia
-     * abajo en cada borrado.
+     * abajo en cada borrado. Y sin el tope, una factura vieja (de antes del
+     * inventario, o cuyas lineas se enlazaron despues a un producto del catalogo)
+     * sumaba al almacen lo que nunca salio: sus lineas dicen "3 unidades" pero el
+     * libro no tiene ningun movimiento suyo. Para una factura normal el libro
+     * tiene todo lo que las lineas dicen y esto devuelve exactamente lo de antes.
      *
      * @param array $items lineas tal como estaban guardadas antes del cambio
      * @return int cuantos movimientos se registraron
      */
     public function revertirVenta(int $facturaId, array $items, ?int $userId = null): int
     {
-        return $this->moverPorFactura($facturaId, $items, 1, 'DEVOLUCION', $userId);
+        return $this->moverPorFactura(
+            $facturaId,
+            $items,
+            1,
+            'DEVOLUCION',
+            $userId,
+            fn(array $lineas): array => $this->toparDevolucion($facturaId, $lineas)
+        );
+    }
+
+    /**
+     * Reemplaza las lineas de una factura simple YA guardada cuando el interruptor
+     * de la empresa esta apagado (camino de despues del commit del PUT): devuelve
+     * lo viejo y descuenta lo nuevo, como hacia la pareja revertirVenta +
+     * registrarVenta, pero leyendo el libro UNA vez y repartiendo el cambio con
+     * repartirCambio: lo que las lineas viejas traian y el libro nunca saco ni se
+     * devuelve ni se vuelve a descontar. Editar una factura vieja sin cambiar sus
+     * lineas no mueve nada; subirla de 3 a 5 descuenta solo las 2 de mas.
+     *
+     * Mismo contrato que registrarVenta: NUNCA falla (el documento ya esta guardado);
+     * un error de inventario se anota en el log y no tumba nada. La devolucion y la
+     * venta son dos aplicaciones (cada una con su transaccion): si aplicarMovimientos
+     * rechaza una (ya anotado), la otra sigue; si algo LANZA (la lectura del libro, la
+     * base), no se mueve nada mas y queda en el log: ante la duda no se descuenta de mas.
+     *
+     * @param array $itemsViejos lineas tal como estaban guardadas antes del PUT
+     * @param array $itemsNuevos lineas que quedaron guardadas
+     * @return int cuantos movimientos se registraron
+     */
+    public function reemplazarVenta(int $facturaId, array $itemsViejos, array $itemsNuevos, ?int $userId = null): int
+    {
+        try {
+            $devolver = $this->lineasQueMueve($itemsViejos, 1, false);
+            $descontar = $this->lineasQueMueve($itemsNuevos, -1, false);
+            if ($devolver !== []) {
+                $reparto = self::repartirCambio($devolver, $descontar, $this->saldoSalidoPorFactura($facturaId));
+                self::anotarRecortes($facturaId, $reparto['recortes']);
+                $devolver = $reparto['devolver'];
+                $descontar = $reparto['descontar'];
+            }
+            return $this->aplicarLineasDeDocumento('factura', $facturaId, $devolver, 'DEVOLUCION', $userId)
+                + $this->aplicarLineasDeDocumento('factura', $facturaId, $descontar, 'VENTA', $userId);
+        } catch (Throwable $e) {
+            error_log('[inventario] factura ' . $facturaId . ' fallo inesperado al reemplazar las lineas: ' . $e->getMessage());
+            return 0;
+        }
     }
 
     /**
@@ -342,10 +401,17 @@ class inventoryModel
      *     el orden de bloqueo sea ascendente en TODA la transaccion y no solo
      *     dentro de cada pasada de aplicarMovimientos.
      *  1. Si hay lineas viejas (la factura se esta editando), se devuelven al
-     *     almacen (DEVOLUCION). Asi la revision que sigue ya cuenta lo que la
+     *     almacen (DEVOLUCION) lo que el libro tiene sacado por esta factura
+     *     (repartirCambio). Asi la revision que sigue ya cuenta lo que la
      *     factura tenia: re-guardar con la misma cantidad y existencia 0 pasa, y
-     *     subir de 3 a 5 con existencia 1 falta 1, no 4 (spec C13).
-     *  2. verificarDisponibilidad: solo lee, y devuelve el error con faltantes.
+     *     subir de 3 a 5 con existencia 1 falta 1, no 4 (spec C13). Lo que las
+     *     lineas viejas traian y el libro nunca saco (factura de antes del
+     *     inventario, o con lineas enlazadas despues a un producto) no se devuelve
+     *     ni se vuelve a descontar: editarla sin cambiar lineas no mueve nada, no
+     *     deja DEVOLUCION + VENTA en el kardex y no exige existencia.
+     *  2. verificarDisponibilidad: solo lee, y devuelve el error con faltantes. Se
+     *     le pasa ese "fantasma" para que solo revise lo que de verdad se va a
+     *     descontar (subir una factura vieja de 3 a 5 revisa las 2 de mas).
      *  3. Se descuenta (VENTA) con bloquear_sin_existencia: la revision del paso 2
      *     no bloquea, y esta es la palabra final con la fila bloqueada si otra venta
      *     se llevo la existencia entretanto.
@@ -388,6 +454,21 @@ class inventoryModel
                 $this->bloquearProductosEnOrden(array_merge($devolver, $descontar));
             }
 
+            // Lo que el libro tiene sacado por ESTA factura manda: se devuelve solo eso y
+            // lo que las lineas viejas traian sin que el libro lo sacara (el "fantasma")
+            // tampoco se vuelve a descontar ni se le exige existencia. Sin lineas viejas
+            // que muevan (factura nueva) no hay nada que leer. Una lectura simple, sin
+            // bloqueo, y despues de bloquear los productos: una excepcion sale al catch de
+            // abajo, y el llamador deshace la factura.
+            $fantasma = [];
+            if ($devolver !== []) {
+                $reparto = self::repartirCambio($devolver, $descontar, $this->saldoSalidoPorFactura($facturaId));
+                self::anotarRecortes($facturaId, $reparto['recortes']);
+                $devolver = $reparto['devolver'];
+                $descontar = $reparto['descontar'];
+                $fantasma = $reparto['fantasma'];
+            }
+
             if ($devolver !== []) {
                 $res = $this->aplicarMovimientos($devolver, [
                     'tipo_movimiento' => 'DEVOLUCION',
@@ -401,7 +482,7 @@ class inventoryModel
                 $movimientos += count($res[1]);
             }
 
-            $revision = $this->verificarDisponibilidad($itemsNuevos, null);
+            $revision = $this->verificarDisponibilidad($itemsNuevos, null, $fantasma);
             if ($revision[0] !== 'success') {
                 return $revision;
             }
@@ -462,9 +543,9 @@ class inventoryModel
      * llegue primero quien llegue (spec 4.2.4 y 10.5).
      *
      * Quien llama lo pregunta ANTES de registrarVenta. registrarVenta no lo
-     * revisa a proposito: la factura simple llama revertirVenta y despues
-     * registrarVenta sobre el mismo id cuando reemplaza sus lineas, y eso
-     * tiene que seguir moviendo.
+     * revisa a proposito: la factura simple reemplaza sus lineas sobre el mismo
+     * id (reemplazarVenta, que tampoco lo revisa) y eso tiene que seguir
+     * moviendo.
      *
      * Una PDOException sale tal cual: el que llama la atrapa y NO mueve el
      * stock (mejor un movimiento de menos, que se corrige con un ajuste, que
@@ -536,6 +617,315 @@ class inventoryModel
         }
     }
 
+    // ------------------------------------------------------------------
+    // La devolucion nunca pasa de lo que el libro tiene sacado
+    // ------------------------------------------------------------------
+    //
+    // Las lineas de una factura dicen cuanto se vendio, no cuanto salio del almacen:
+    // el libro (inventory_movements, referencia factura/<id>) es lo que de verdad salio.
+    // Casi siempre coinciden. No coinciden en una factura de antes del inventario, o cuyas
+    // lineas se enlazaron despues a un producto del catalogo (2026-12-14, Ferreherramientas
+    // Ventura: 155 lineas, hasta 903 unidades): borrarla o acreditarla "devolvia" al
+    // almacen mercancia que nunca salio. Las funciones de abajo topan la devolucion contra
+    // el libro; las tres puras (toparContraLibro, repartirCambio, topeNotaDeCredito) no
+    // tocan la base y se prueban solas (tools/test_inventario_stock.php, seccion 8).
+
+    /**
+     * Lo que el libro tiene SACADO por una factura, producto por producto: el neto de
+     * sus movimientos (referencia factura/<id>) con el signo cambiado, y solo los
+     * productos que quedaron con neto negativo. Es lo unico que esa factura puede
+     * devolver. Un producto que ya se devolvio (VENTA -3 y DEVOLUCION +3) no sale.
+     *
+     * Lectura simple, sin bloqueo (como verificarDisponibilidad). Una PDOException sale
+     * tal cual: cada llamador decide que hacer con ella.
+     *
+     * @return array<int,float> product_id => cantidad (> 0, a 3 decimales)
+     */
+    public function saldoSalidoPorFactura(int $facturaId): array
+    {
+        $salido = [];
+        foreach ($this->netoDelLibro([$facturaId]) as $productId => $neto) {
+            if (self::milesimas($neto) < 0) {
+                $salido[$productId] = round(-$neto, 3);
+            }
+        }
+        return $salido;
+    }
+
+    /**
+     * El neto de los movimientos del libro de estas facturas (referencia_tipo
+     * 'factura'), por producto y con signo: lo que salio es negativo, lo que volvio,
+     * positivo. Una sola consulta (indice idx_referencia); sin ids no consulta.
+     *
+     * @param int[] $facturaIds
+     * @return array<int,float> product_id => neto a 3 decimales
+     */
+    private function netoDelLibro(array $facturaIds): array
+    {
+        $facturaIds = array_values(array_unique(array_filter(
+            array_map('intval', $facturaIds),
+            static fn(int $id): bool => $id > 0
+        )));
+        if ($facturaIds === []) {
+            return [];
+        }
+        $marcadores = implode(',', array_fill(0, count($facturaIds), '?'));
+        $stmt = $this->conexion->prepare(
+            "SELECT product_id, SUM(cantidad) AS neto FROM inventory_movements
+             WHERE referencia_tipo = 'factura' AND referencia_id IN ({$marcadores})
+             GROUP BY product_id"
+        );
+        $stmt->execute($facturaIds);
+        $neto = [];
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $fila) {
+            // SUM(DECIMAL) llega como texto ("-3.000").
+            $neto[(int) $fila['product_id']] = round((float) $fila['neto'], 3);
+        }
+        return $neto;
+    }
+
+    /**
+     * Las lineas de la devolucion de una factura que se borra, topadas contra lo que su
+     * libro tiene sacado. Lo recortado va al log (anotarRecortes). Es el $topar de
+     * revertirVenta: moverPorDocumento lo llama ya con las lineas filtradas.
+     *
+     * @param array $lineas las de lineasQueMueve (signo +1)
+     */
+    private function toparDevolucion(int $facturaId, array $lineas): array
+    {
+        $topado = self::toparContraLibro($lineas, $this->saldoSalidoPorFactura($facturaId));
+        self::anotarRecortes($facturaId, $topado['recortes']);
+        return $topado['lineas'];
+    }
+
+    /**
+     * Las lineas de una nota de credito (E34), topadas contra lo que puede devolver
+     * (topeDeNotaDeCredito). Si no se puede saber contra que factura (no hay NCF
+     * modificado, o esa factura no esta en la base) no se recorta nada: se devuelve lo
+     * que pide la nota, como antes, y el motivo queda en el log. Es el $topar de
+     * registrarVenta para la E34.
+     *
+     * @param array $lineas las de lineasQueMueve (signo +1)
+     */
+    private function toparNotaDeCredito(int $notaId, array $lineas): array
+    {
+        $tope = $this->topeDeNotaDeCredito($notaId);
+        if ($tope === null) {
+            return $lineas;
+        }
+        $topado = self::toparContraLibro($lineas, $tope);
+        self::anotarRecortes($notaId, $topado['recortes']);
+        return $topado['lineas'];
+    }
+
+    /**
+     * Cuanto puede devolver cada producto una nota de credito: lo que saco la factura
+     * que modifica menos lo que ya devolvieron las otras notas de esa factura.
+     *
+     * La factura que modifica es la fila viva (no <estado>_ARCHIVADO) cuyo e_ncf es el
+     * ncf_modificado de la nota, en el mismo ambiente_dgii: los e-NCF se repiten entre
+     * ambientes (uk_e_ncf_amb es por e_ncf Y ambiente). Las otras notas son las E34 del
+     * mismo ncf_modificado y ambiente (todas, cualquiera sea su estado: lo que importa es
+     * lo que su libro devolvio). Los dos saldos salen del libro (netoDelLibro).
+     *
+     * @return array<int,float>|null product_id => cantidad que aun se puede devolver, o
+     *         null si no se pudo resolver la factura original (no se recorta)
+     */
+    private function topeDeNotaDeCredito(int $notaId): ?array
+    {
+        $stmt = $this->conexion->prepare('SELECT ncf_modificado, ambiente_dgii FROM facturas WHERE id = :id');
+        $stmt->execute([':id' => $notaId]);
+        $nota = $stmt->fetch(PDO::FETCH_ASSOC);
+        $ncf = is_array($nota) ? trim((string) ($nota['ncf_modificado'] ?? '')) : '';
+        if ($ncf === '') {
+            error_log('[inventario] factura ' . $notaId . ': la nota de crédito no dice qué factura modifica; se devuelve lo que pide la nota');
+            return null;
+        }
+        $ambiente = $nota['ambiente_dgii'] ?? null;
+
+        $stmt = $this->conexion->prepare(
+            'SELECT id, estado_dgii FROM facturas WHERE e_ncf = :ncf AND ambiente_dgii <=> :amb AND id <> :id'
+        );
+        $stmt->execute([':ncf' => $ncf, ':amb' => $ambiente, ':id' => $notaId]);
+        $originalId = null;
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $fila) {
+            // Un intento rechazado que se reenvio queda como <estado>_ARCHIVADO: no es la
+            // factura vigente (la misma regla de PosCierre y de GET /estado).
+            if (!str_ends_with((string) ($fila['estado_dgii'] ?? ''), '_ARCHIVADO')) {
+                $originalId = (int) $fila['id'];
+                break;
+            }
+        }
+        if ($originalId === null) {
+            error_log('[inventario] factura ' . $notaId . ': no se encontró la factura que modifica (' . $ncf
+                . '); se devuelve lo que pide la nota de crédito');
+            return null;
+        }
+
+        $stmt = $this->conexion->prepare(
+            "SELECT id FROM facturas WHERE ncf_modificado = :ncf AND ambiente_dgii <=> :amb AND tipo_ecf = '34' AND id <> :id"
+        );
+        $stmt->execute([':ncf' => $ncf, ':amb' => $ambiente, ':id' => $notaId]);
+        $otras = array_map('intval', $stmt->fetchAll(PDO::FETCH_COLUMN));
+
+        $salido = [];
+        foreach ($this->netoDelLibro([$originalId]) as $productId => $neto) {
+            if (self::milesimas($neto) < 0) {
+                $salido[$productId] = round(-$neto, 3);
+            }
+        }
+        $devuelto = [];
+        foreach ($this->netoDelLibro($otras) as $productId => $neto) {
+            if (self::milesimas($neto) > 0) {
+                $devuelto[$productId] = $neto;
+            }
+        }
+        return self::topeNotaDeCredito($salido, $devuelto);
+    }
+
+    /**
+     * Topa lineas de DEVOLUCION contra lo que el libro permite devolver. Pura (sin base
+     * de datos). Cada producto tiene su tope; las lineas del mismo producto lo comparten
+     * en el orden en que vienen, y las que quedan en 0 se quitan. Un producto sin tope
+     * (el libro no tiene nada suyo) no devuelve nada. Todo se compara en milesimas
+     * enteras (el libro es DECIMAL(15,3)): 0.1 + 0.2 contra un tope de 0.3 pasa entero.
+     *
+     * Una linea que cabe entera pasa tal cual (mismos valores, mismos campos); una
+     * recortada conserva su producto, su costo y su signo.
+     *
+     * @param array<int,array{product_id:int,cantidad:float,costo_unitario?:?float}> $lineas las de lineasQueMueve
+     * @param array<int,float|string> $tope product_id => cantidad que aun se puede devolver
+     * @return array{lineas:array,recortes:array<int,array{pidio:float,devolvio:float}>}
+     *         `recortes` solo lleva los productos donde se devolvio menos de lo pedido
+     */
+    public static function toparContraLibro(array $lineas, array $tope): array
+    {
+        $resto = [];   // product_id => milesimas que aun se pueden devolver
+        foreach ($tope as $productId => $cantidad) {
+            $resto[(int) $productId] = max(0, self::milesimas($cantidad));
+        }
+        $pidio = [];
+        $devolvio = [];
+        $salen = [];
+        foreach ($lineas as $linea) {
+            $productId = (int) ($linea['product_id'] ?? 0);
+            $cantidad = (float) ($linea['cantidad'] ?? 0);
+            $pedida = self::milesimas(abs($cantidad));
+            $toma = min($pedida, $resto[$productId] ?? 0);
+            $resto[$productId] = ($resto[$productId] ?? 0) - $toma;
+            $pidio[$productId] = ($pidio[$productId] ?? 0) + $pedida;
+            $devolvio[$productId] = ($devolvio[$productId] ?? 0) + $toma;
+            if ($toma <= 0) {
+                continue;
+            }
+            if ($toma < $pedida) {
+                $linea['cantidad'] = ($cantidad < 0 ? -1 : 1) * $toma / 1000.0;
+            }
+            $salen[] = $linea;
+        }
+        $recortes = [];
+        foreach ($pidio as $productId => $pedido) {
+            if ($devolvio[$productId] < $pedido) {
+                $recortes[$productId] = ['pidio' => $pedido / 1000.0, 'devolvio' => $devolvio[$productId] / 1000.0];
+            }
+        }
+        return ['lineas' => $salen, 'recortes' => $recortes];
+    }
+
+    /**
+     * Reparte una edicion de factura (devolver las lineas viejas y descontar las nuevas)
+     * contra lo que el libro tiene sacado por esa factura. Pura.
+     *
+     * Por producto: `fantasma` = lo que las lineas viejas traian menos lo que el libro
+     * tiene sacado (con piso en 0). Se devuelve solo lo que el libro tiene sacado (las
+     * lineas viejas se topan en orden) y las lineas nuevas se descuentan MENOS el
+     * fantasma (se recortan en orden y las que quedan en 0 se quitan): lo que la factura
+     * ya traia sin que el libro lo sacara no se devuelve ni se vuelve a sacar.
+     *
+     * Con el libro completo (una factura normal) el fantasma es 0 y el resultado es el de
+     * siempre: devolver todo lo viejo y descontar todo lo nuevo. Con una factura vieja sin
+     * libro, editarla sin cambiar lineas no mueve nada, y subir de 3 a 5 descuenta solo
+     * las 2 de mas. El fantasma de un producto no ayuda a otro.
+     *
+     * @param array $devolver  lineas viejas con signo + (las de lineasQueMueve con signo 1)
+     * @param array $descontar lineas nuevas con signo - (las de lineasQueMueve con signo -1)
+     * @param array<int,float|string> $salido product_id => lo que el libro tiene sacado por la factura
+     * @return array{devolver:array,descontar:array,fantasma:array<int,float>,recortes:array<int,array{pidio:float,devolvio:float}>}
+     */
+    public static function repartirCambio(array $devolver, array $descontar, array $salido): array
+    {
+        $topado = self::toparContraLibro($devolver, $salido);
+
+        // El fantasma, en milesimas: lo pedido menos lo devuelto de cada producto recortado.
+        $fantasma = [];
+        foreach ($topado['recortes'] as $productId => $recorte) {
+            $fantasma[$productId] = self::milesimas($recorte['pidio']) - self::milesimas($recorte['devolvio']);
+        }
+        $resto = $fantasma;   // lo que aun no se ha absorbido de las lineas nuevas
+
+        $vender = [];
+        foreach ($descontar as $linea) {
+            $productId = (int) ($linea['product_id'] ?? 0);
+            $cantidad = (float) ($linea['cantidad'] ?? 0);
+            $pedida = self::milesimas(abs($cantidad));
+            $absorbe = min($pedida, $resto[$productId] ?? 0);
+            if ($absorbe > 0) {
+                $resto[$productId] -= $absorbe;
+            }
+            if ($pedida - $absorbe <= 0) {
+                continue;
+            }
+            if ($absorbe > 0) {
+                $linea['cantidad'] = ($cantidad < 0 ? -1 : 1) * ($pedida - $absorbe) / 1000.0;
+            }
+            $vender[] = $linea;
+        }
+
+        return [
+            'devolver' => $topado['lineas'],
+            'descontar' => $vender,
+            'fantasma' => array_map(static fn(int $m): float => $m / 1000.0, $fantasma),
+            'recortes' => $topado['recortes'],
+        ];
+    }
+
+    /**
+     * El tope de una nota de credito por producto: lo que saco la factura que modifica
+     * menos lo que ya devolvieron las otras notas de esa factura, con piso en 0. Pura.
+     * Un producto que la factura no saco no tiene tope (toparContraLibro lo trata como 0);
+     * uno que solo aparece en las otras notas no se agrega.
+     *
+     * @param array<int,float> $salidoOriginal   lo que el libro tiene sacado por la original
+     * @param array<int,float> $devueltoPorOtras lo que el libro tiene devuelto por las otras notas
+     * @return array<int,float>
+     */
+    public static function topeNotaDeCredito(array $salidoOriginal, array $devueltoPorOtras): array
+    {
+        $tope = [];
+        foreach ($salidoOriginal as $productId => $salido) {
+            $libre = self::milesimas($salido) - self::milesimas($devueltoPorOtras[$productId] ?? 0);
+            $tope[(int) $productId] = max(0, $libre) / 1000.0;
+        }
+        return $tope;
+    }
+
+    /**
+     * Anota en el log cada producto donde la devolucion se topo contra el libro:
+     * "[inventario] factura 41: devolución topada por el libro (producto 7 pedía 3,
+     * devolvió 0)". Es lo que se busca cuando alguien pregunta por que una factura
+     * borrada o acreditada no devolvio lo que decian sus lineas.
+     *
+     * @param array<int,array{pidio:float,devolvio:float}> $recortes los de toparContraLibro
+     */
+    private static function anotarRecortes(int $facturaId, array $recortes): void
+    {
+        foreach ($recortes as $productId => $recorte) {
+            error_log('[inventario] factura ' . $facturaId . ': devolución topada por el libro (producto ' . $productId
+                . ' pedía ' . self::cantidadEnMensaje((float) $recorte['pidio'])
+                . ', devolvió ' . self::cantidadEnMensaje((float) $recorte['devolvio']) . ')');
+        }
+    }
+
     /**
      * Mueve el inventario de una compra (gasto) ya guardada.
      *
@@ -574,16 +964,20 @@ class inventoryModel
     /**
      * Cuerpo comun de registrarVenta/revertirVenta (ver moverPorDocumento).
      *
-     * @param int $signo -1 saca del almacen, +1 devuelve
+     * @param int           $signo -1 saca del almacen, +1 devuelve
+     * @param callable|null $topar recibe las lineas que mueven (lineasQueMueve) y devuelve
+     *                             las que de verdad se aplican: el tope contra el libro de
+     *                             la devolucion de una factura o de una nota de credito
      */
     private function moverPorFactura(
         int $facturaId,
         array $items,
         int $signo,
         string $tipoMovimiento,
-        ?int $userId = null
+        ?int $userId = null,
+        ?callable $topar = null
     ): int {
-        return $this->moverPorDocumento('factura', $facturaId, $items, $signo, $tipoMovimiento, $userId, false);
+        return $this->moverPorDocumento('factura', $facturaId, $items, $signo, $tipoMovimiento, $userId, false, $topar);
     }
 
     /**
@@ -594,6 +988,9 @@ class inventoryModel
      * @param int    $signo          -1 saca del almacen, +1 entra
      * @param bool   $costoDeLinea   true = valoriza al precio de la linea (compras);
      *                               false = al costo del producto (ventas)
+     * @param callable|null $topar   ajuste de las lineas ya filtradas antes de aplicarlas
+     *                               (solo si alguna mueve): ver moverPorFactura. Corre dentro
+     *                               del try: un fallo suyo no tumba el documento, no mueve nada
      */
     private function moverPorDocumento(
         string $referenciaTipo,
@@ -602,35 +999,57 @@ class inventoryModel
         int $signo,
         string $tipoMovimiento,
         ?int $userId,
-        bool $costoDeLinea
+        bool $costoDeLinea,
+        ?callable $topar = null
     ): int {
         // Todo el cuerpo va en try/catch: el contrato de este metodo es que un
         // fallo de inventario NUNCA tumba un documento ya guardado, y eso incluye
         // los errores que no vienen de aplicarMovimientos.
         try {
             $lineas = $this->lineasQueMueve($items, $signo, $costoDeLinea);
-            if ($lineas === []) {
-                return 0;
+            if ($lineas !== [] && $topar !== null) {
+                $lineas = $topar($lineas);
             }
-
-            $res = $this->aplicarMovimientos($lineas, [
-                'tipo_movimiento' => $tipoMovimiento,
-                'referencia_tipo' => $referenciaTipo,
-                'referencia_id' => $referenciaId,
-                'user_id' => $userId,
-            ]);
-            if ($res[0] !== 'success') {
-                error_log('[inventario] ' . $referenciaTipo . ' ' . $referenciaId . ': ' . $res[1]);
-                return 0;
-            }
-            if ($tipoMovimiento === 'VENTA') {
-                self::avisarSobreventa($referenciaId, $res[1]);
-            }
-            return count($res[1]);
+            return $this->aplicarLineasDeDocumento($referenciaTipo, $referenciaId, $lineas, $tipoMovimiento, $userId);
         } catch (Throwable $e) {
             error_log('[inventario] ' . $referenciaTipo . ' ' . $referenciaId . ' fallo inesperado: ' . $e->getMessage());
             return 0;
         }
+    }
+
+    /**
+     * Aplica al libro las lineas de un documento que ya pasaron por lineasQueMueve (y,
+     * si toca, por el tope contra el libro): sin lineas no hace nada. Un error de
+     * aplicarMovimientos se anota en el log y devuelve 0; el aviso de sobreventa solo
+     * corre despues de una VENTA. Lo que lance otra cosa (la base) lo atrapa quien llama.
+     *
+     * @param array $lineas las de lineasQueMueve
+     * @return int cuantos movimientos se registraron
+     */
+    private function aplicarLineasDeDocumento(
+        string $referenciaTipo,
+        int $referenciaId,
+        array $lineas,
+        string $tipoMovimiento,
+        ?int $userId
+    ): int {
+        if ($lineas === []) {
+            return 0;
+        }
+        $res = $this->aplicarMovimientos($lineas, [
+            'tipo_movimiento' => $tipoMovimiento,
+            'referencia_tipo' => $referenciaTipo,
+            'referencia_id' => $referenciaId,
+            'user_id' => $userId,
+        ]);
+        if ($res[0] !== 'success') {
+            error_log('[inventario] ' . $referenciaTipo . ' ' . $referenciaId . ': ' . $res[1]);
+            return 0;
+        }
+        if ($tipoMovimiento === 'VENTA') {
+            self::avisarSobreventa($referenciaId, $res[1]);
+        }
+        return count($res[1]);
     }
 
     /**
@@ -905,10 +1324,15 @@ class inventoryModel
      * @param array $items lineas con product_id y quantity o cantidad (arreglos u objetos)
      * @param array<int,array{nombre:string,sku:?string,unidad_medida:?string,stock:?float,servicio:bool}> $catalogo
      *        filas de products por id; un id ausente es un producto que no existe
+     * @param array<int,float|string> $fantasma product_id => lo que la factura que se edita
+     *        ya traia y el libro nunca saco (repartirCambio): esa parte no se va a descontar,
+     *        asi que se resta de lo pedido antes de compararla con la existencia (y lo que
+     *        queda en 0 no se revisa). Las validaciones (producto que no existe, cantidad <= 0)
+     *        no cambian. Sin el parametro, todo igual que siempre.
      * @return array{faltantes:list<array{product_id:int,nombre:string,sku:?string,unidad_medida:?string,solicitado:float,disponible:float,faltante:float}>,no_existe:list<int>,cantidad_invalida:list<int>}
      *         todo ordenado por product_id
      */
-    public static function calcularFaltantes(array $items, array $catalogo, ?string $tipoEcf): array
+    public static function calcularFaltantes(array $items, array $catalogo, ?string $tipoEcf, array $fantasma = []): array
     {
         if (self::esEntrada($tipoEcf)) {
             return ['faltantes' => [], 'no_existe' => [], 'cantidad_invalida' => []];
@@ -944,6 +1368,11 @@ class inventoryModel
         ksort($pedido);
         $faltantes = [];
         foreach ($pedido as $productId => $solicitado) {
+            // Lo que la factura ya traia y el libro nunca saco no se descuenta: no pide existencia.
+            $solicitado -= max(0, self::milesimas($fantasma[$productId] ?? 0));
+            if ($solicitado <= 0) {
+                continue;
+            }
             $fila = $catalogo[$productId];
             $saldo = self::disponibleEnMilesimas($fila);
             if ($solicitado <= $saldo) {
@@ -1062,13 +1491,15 @@ class inventoryModel
      * @param array       $items   lineas con product_id y quantity o cantidad
      * @param string|null $tipoEcf '31'..'47'; null = factura simple. Una entrada
      *                             (E34, E41) devuelve success sin consultar.
+     * @param array<int,float|string> $fantasma lo que la factura que se edita ya traia y el
+     *                             libro nunca saco, por producto (ver calcularFaltantes)
      * @return array ['success', []]
      *               | ['error', mensaje, 422]  producto que no existe o cantidad <= 0,
      *                 en texto llano: no es un faltante de existencia
      *               | ['error', mensaje, 422, ['codigo' => 'STOCK_INSUFICIENTE',
      *                 'faltantes' => [...]]]   ver calcularFaltantes()
      */
-    public function verificarDisponibilidad(array $items, ?string $tipoEcf): array
+    public function verificarDisponibilidad(array $items, ?string $tipoEcf, array $fantasma = []): array
     {
         if (self::esEntrada($tipoEcf)) {
             return ['success', []];
@@ -1088,7 +1519,7 @@ class inventoryModel
         sort($ids);
 
         $catalogo = $this->catalogoParaVenta($ids);
-        $r = self::calcularFaltantes($items, $catalogo, $tipoEcf);
+        $r = self::calcularFaltantes($items, $catalogo, $tipoEcf, $fantasma);
 
         if ($r['no_existe'] !== []) {
             // El id sirve para rastrearlo, no a quien vende: va al log y el texto
