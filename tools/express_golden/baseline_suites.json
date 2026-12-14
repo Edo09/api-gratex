@@ -159,7 +159,7 @@
             "estado": "OK"
         },
         "test_cobros_bloqueo.php": {
-            "total": 93,
+            "total": 99,
             "fallos": 0,
             "saltadas": 0,
             "pinned": false,
