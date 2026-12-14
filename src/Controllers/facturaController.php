@@ -675,7 +675,7 @@ function emitirFacturaEcf(array $input, facturaModel $facturaModel, clientModel 
         // su propio texto; cualquier otra cosa es un fallo interno y va el generico.
         respond(false, $e instanceof EcfUsuarioException
             ? $e->getMensajeUsuario()
-            : FACTURA_EMISION_FALLO_GENERICO, 502);
+            : FACTURA_EMISION_FALLO_GENERICO, 502, $e instanceof EcfBloqueoPagoException ? EcfBloqueoPagoException::CODIGO : null);
         return;
     }
 
@@ -2002,13 +2002,18 @@ function normalizeTipoEcfFilter($raw)
     return $tipo;
 }
 
-function respond(bool $status, string $message, int $code = 200): void
+function respond(bool $status, string $message, int $code = 200, ?string $codigo = null): void
 {
     http_response_code($code);
-    echo json_encode([
+    $sobre = [
         'status' => $status,
         $status ? 'message' : 'error' => $message,
-    ]);
+    ];
+    // Solo en un error y solo si el llamador lo pide: el sobre de los demas errores de la app no cambia.
+    if (!$status && $codigo !== null) {
+        $sobre['codigo'] = $codigo;
+    }
+    echo json_encode($sobre);
 }
 
 /**

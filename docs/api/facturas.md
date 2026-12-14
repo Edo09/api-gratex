@@ -1195,6 +1195,10 @@ resto es un texto genérico. El detalle técnico no va en la respuesta: queda en
 el `error_log` y en el audit log (`error_message`). Los integradores
 (`/api/integracion/*`) siguen recibiendo el texto técnico.
 
+Si la empresa tiene la emisión **bloqueada por falta de pago** (módulo Cobros de tenants), el `502` trae el texto de bloqueo que configura soporte y
+`"codigo": "EMISION_BLOQUEADA_PAGO"`, sin `data`: no se guardó nada (el candado corre antes de reservar el e-NCF). La pantalla de la app muestra ese texto
+tal cual. Ver [Bloqueo de la emisión](../modules/cobros.md#bloqueo-de-la-emisión).
+
 #### `502` con la factura guardada (envío sin confirmar)
 
 La fila se guarda **antes** de enviar el e-CF a la DGII (write-ahead). Si el envío o

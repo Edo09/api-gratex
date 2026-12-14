@@ -88,8 +88,8 @@ wa_chk('(RF1) fuera de ECFEmissionService, facturaController y el candado, ningu
 $pSinFila = strpos($controladorTxt, '// Sin fila: nada llego a la DGII');
 $pResp = $pSinFila === false ? false : strpos($controladorTxt, 'respond(false, $e instanceof EcfUsuarioException', $pSinFila);
 $bloqueSinFila = ($pSinFila !== false && $pResp !== false) ? substr($controladorTxt, $pSinFila, $pResp - $pSinFila) : '';
-wa_chk('la negativa llega a la app como el texto del usuario con 502 y deja la fila EMIT fallida (el controlador no cambia)',
-    $pResp !== false && preg_match('/respond\(false, \$e instanceof EcfUsuarioException\s*\?\s*\$e->getMensajeUsuario\(\)\s*:\s*FACTURA_EMISION_FALLO_GENERICO, 502\)/', substr($controladorTxt, $pResp ?: 0, 400)) === 1
+wa_chk('la negativa llega a la app como el texto del usuario con 502, con el codigo EMISION_BLOQUEADA_PAGO solo para ella, y deja la fila EMIT fallida',
+    $pResp !== false && preg_match('/respond\(false, \$e instanceof EcfUsuarioException\s*\?\s*\$e->getMensajeUsuario\(\)\s*:\s*FACTURA_EMISION_FALLO_GENERICO, 502,\s*\$e instanceof EcfBloqueoPagoException\s*\?\s*EcfBloqueoPagoException::CODIGO\s*:\s*null\)/', substr($controladorTxt, $pResp ?: 0, 500)) === 1
     && str_contains($bloqueSinFila, '\'action\' => \'EMIT\'') && str_contains($bloqueSinFila, '\'success\' => false')
     && str_contains($bloqueSinFila, '\'error_message\' => $e->getMessage()'));
 
@@ -435,6 +435,41 @@ if (!is_file($raiz . '/src/Utils/Cobros/CobroBloqueoEmision.php')) {
     $r = GastoEnvioReglas::clasificarFallo(new RuntimeException('x'));
     wa_chk('(control) un fallo que no es del usuario sigue siendo 502 y no restaura', $r['http'] === 502 && $r['restaurar'] === false, $r);
 
+    // El texto de bloqueo lo escribe soporte y puede traer una direccion con https://, un comienzo en minuscula o las palabras ID y XML: el filtro
+    // de textos tecnicos de la pantalla de emision (fiscalo, src/api/errores.ts) lo reescribiria. El 502 de POST /api/facturas lleva este codigo
+    // y la pantalla muestra el texto tal cual. (Los gastos —el aviso del gasto nuevo y el envio diferido— no lo llevan: ver docs/modules/cobros.md.)
+    wa_chk('EcfBloqueoPagoException::CODIGO existe y es EMISION_BLOQUEADA_PAGO (lo que reconoce la pantalla de emision)',
+        defined('EcfBloqueoPagoException::CODIGO') && constant('EcfBloqueoPagoException::CODIGO') === 'EMISION_BLOQUEADA_PAGO');
+    // facturaController no se puede cargar sin una base: se evalua solo respond(), con otro nombre para no chocar con nada.
+    $ctrlTxt = $leer('src/Controllers/facturaController.php');
+    $iniResp = strpos($ctrlTxt, 'function respond(');
+    $finResp = $iniResp === false ? false : strpos($ctrlTxt, "\n}\n", $iniResp);
+    $respondTxt = ($iniResp !== false && $finResp !== false) ? substr($ctrlTxt, $iniResp, $finResp - $iniResp + 3) : '';
+    wa_chk('respond() se pudo aislar de facturaController para probarla', $respondTxt !== '' && substr_count($respondTxt, 'function respond(') === 1);
+    if ($respondTxt !== '' && !function_exists('respond_prueba_bloqueo')) {
+        eval(str_replace('function respond(', 'function respond_prueba_bloqueo(', $respondTxt));
+    }
+    if (function_exists('respond_prueba_bloqueo')) {
+        // En la consola ya hay salida, y http_response_code() avisaria "headers already sent" dentro del buffer.
+        $mostrarErrores = ini_set('display_errors', '0');
+        ob_start();
+        respond_prueba_bloqueo(false, 'No se pudo.', 502);
+        $sinCodigo = (string) ob_get_clean();
+        ob_start();
+        respond_prueba_bloqueo(false, 'Texto del dueño', 502, 'EMISION_BLOQUEADA_PAGO');
+        $conCodigo = (string) ob_get_clean();
+        ob_start();
+        respond_prueba_bloqueo(true, 'Listo', 200, 'X');
+        $exito = (string) ob_get_clean();
+        ini_set('display_errors', $mostrarErrores === false ? '1' : $mostrarErrores);
+        wa_chk('respond() sin codigo da el sobre de siempre, byte por byte (los demas errores de la app no cambian)',
+            $sinCodigo === '{"status":false,"error":"No se pudo."}', $sinCodigo);
+        wa_chk('respond() con codigo lo suma al sobre de error, despues de error',
+            $conCodigo === '{"status":false,"error":"Texto del due\u00f1o","codigo":"EMISION_BLOQUEADA_PAGO"}', $conCodigo);
+        wa_chk('respond() de exito no lleva codigo aunque se le pase uno (el codigo es del sobre de error)',
+            $exito === '{"status":true,"message":"Listo"}', $exito);
+    }
+
     $gastoTxt = $leer('src/Models/gastoModel.php');
     $iniCrear = strpos($gastoTxt, 'public function createGasto(');
     $finCrear = strpos($gastoTxt, 'private function avisoFalloEmision');
@@ -546,6 +581,8 @@ $dice('...dice que FALLA ABIERTO (archivo ausente, master caida, 027 sin migrar,
     ['Falla abierto.', 'la migración 027 no se ha corrido', '`[cobros] candado de emision: …`', '`error_log`', 'la negativa nunca se traga']);
 $dice('...dice los textos: el tecnico de la bitacora, el del usuario (el texto de bloqueo) y que en la app sale como 502 con EcfBloqueoPagoException', $sec,
     ['`EcfBloqueoPagoException`', 'Emisión bloqueada por falta de pago: cobro vencido desde AAAA-MM-DD, N días de atraso, gracia G', 'el texto de bloqueo configurado', '`502` con el texto de bloqueo']);
+$dice('...dice que el 502 de facturas lleva el codigo EMISION_BLOQUEADA_PAGO (la pantalla muestra el texto tal cual) y que los gastos no lo llevan', $sec,
+    ['`"codigo": "EMISION_BLOQUEADA_PAGO"`', 'la pantalla lo muestra tal cual', 'Los gastos no llevan el código']);
 $dice('...dice lo de los gastos (uno nuevo se guarda «Por emitir»; el envio de uno «Por emitir» es 422 y sigue «Por emitir») y lo del POS (factura simple y mensaje_bloqueo en la bitacora)', $sec,
     ['Se guarda «Por emitir»', '`422` con el texto; el gasto sigue «Por emitir»', 'La venta sale como factura simple', '`POS_VENTA_FACTURA_SIMPLE`', '`mensaje_bloqueo`']);
 $dice('...dice como se enciende: primero una sola empresa (su excepcion con bloquear en true), despues en general, mirando antes la simulacion', $sec,

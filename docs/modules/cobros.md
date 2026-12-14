@@ -461,11 +461,24 @@ emitir en `ecf`. Lo configura soporte en la pestaña «Avisos y bloqueo» (los c
 
   | Quien emite | Qué pasa cuando el candado niega |
   |---|---|
-  | Facturas, notas y cotizaciones que se facturan | `502` con el texto de bloqueo y una fila `EMIT` fallida en la bitácora |
+  | Facturas, notas y cotizaciones que se facturan | `502` con el texto de bloqueo y el código `EMISION_BLOQUEADA_PAGO` en el sobre, y una fila `EMIT` fallida en la bitácora |
   | POS | La venta sale como **factura simple** (la caja no se detiene), sin mensaje al cajero; la fila `POS_VENTA_FACTURA_SIMPLE` de la bitácora suma `mensaje_bloqueo` con el texto del bloqueo para distinguirlo de otro fallo |
   | Gasto nuevo (`E41`, `E43`, `E47`) | Se guarda «Por emitir» (no en `ERROR`, que obliga a conciliar) con un aviso que lleva el texto, y se envía cuando se pague |
   | Envío de un gasto «Por emitir» | `422` con el texto; el gasto sigue «Por emitir» |
   | Integración | No aplica |
+
+- **El código del `502`.** El `502` de `POST /api/facturas` por el candado lleva `"codigo": "EMISION_BLOQUEADA_PAGO"` en el sobre
+  (`EcfBloqueoPagoException::CODIGO`, y `respond()` de `facturaController` lo suma solo a esa negativa). El texto lo escribe soporte y puede traer una
+  dirección con `https://`, empezar en minúscula o juntar las palabras ID y XML, y el filtro de textos técnicos de la pantalla de emisión lo reescribiría
+  («Si sigue pasando, avisa a soporte»); con el código la pantalla lo muestra tal cual. Los gastos no llevan el código (ni el aviso del gasto nuevo ni el `422`
+  del envío): su texto pasa por ese filtro, y uno que el filtro reescriba llega como el mensaje genérico de gastos. El banner rojo muestra siempre el texto completo.
+- **Un grupo con empresas de distinto tipo o ambiente.** La pestaña de soporte y la simulación calculan por **unidad** (la cabeza del grupo, con su tipo y su
+  ambiente, `cobroPoliticaModel::unidades()`); el banner y el candado calculan por **empresa que emite** (su propio `tipo` y el ambiente de la petición,
+  `estadoDeEmpresa()`), contra el cobro de la cabeza. Coinciden mientras las empresas de un grupo sean del mismo tipo y del mismo ambiente, que es el caso de hoy
+  (ninguna empresa app está en un grupo; los dos grupos que hay son de integración). Con una cabeza en `testecf` y una hermana app en `ecf`, la tabla dice
+  «No aplica» y la confirmación «Nadie quedaría bloqueado hoy», pero la hermana sí se bloquea cuando el cobro pasa su plazo; con una cabeza de integración y una
+  hermana app, la unidad no sale en la pestaña pero la hermana ve el aviso y se bloquea. Lo incompleto es la vista previa, no el cobro que se usa (el del grupo).
+  Antes de agrupar así hay que hacer que `unidades()` cuente a cada empresa del grupo con su tipo y su ambiente.
 
 - **Cómo se enciende.** Primero **una sola empresa**: su excepción con `bloquear` en `true` (vale aunque lo general esté apagado), que tiene que estar en `ecf`. Después,
   en general, mirando antes la simulación (`GET /api/cobros-tenants/politica?bloqueo_activo=1&dias_gracia=5` lista a quién se bloquearía, sin escribir nada). Con los

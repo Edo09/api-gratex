@@ -4,11 +4,16 @@ require_once __DIR__ . '/../../RequestContext.php';
 
 /**
  * La emision de comprobantes electronicos se niega por falta de pago. Es una EcfUsuarioException: la app la muestra como 502 con
- * getMensajeUsuario() (el texto de bloqueo configurado) y el texto tecnico (getMessage()) va a la bitacora. Sin miembros nuevos: la
- * bitacora del POS la reconoce por su clase para sumar el texto del bloqueo (src/Pos/PosVenta.php).
+ * getMensajeUsuario() (el texto de bloqueo configurado) y el texto tecnico (getMessage()) va a la bitacora. La bitacora del POS la
+ * reconoce por su clase para sumar el texto del bloqueo (src/Pos/PosVenta.php).
+ *
+ * CODIGO viaja en el sobre del 502 de POST /api/facturas (respond() de facturaController): el texto lo escribe soporte y puede traer
+ * cosas que el filtro de textos tecnicos de la pantalla de emision reescribiria (una direccion con https://, un comienzo en minuscula,
+ * las palabras ID y XML); con este codigo la pantalla lo muestra tal cual (fiscalo, src/api/errores.ts: CODIGO_EMISION_BLOQUEADA).
  */
 class EcfBloqueoPagoException extends EcfUsuarioException
 {
+    public const CODIGO = 'EMISION_BLOQUEADA_PAGO';
 }
 
 /**
