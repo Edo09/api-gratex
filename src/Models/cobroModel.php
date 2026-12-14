@@ -72,6 +72,9 @@ class cobroModel
      * la cabeza, o el de cualquiera del grupo). Una marca solo APLICA si la empresa esta en un grupo de dos o mas y queda alguna
      * sin marcar (marcas_aplican); si no, todas cuentan como que pagan y se muestra la cabeza. Las columnas *_propio son las de la
      * empresa misma (la busqueda las usa, y el nombre de una cabeza que no paga sigue encontrando a su grupo).
+     *
+     * ORIGEN_TENANTS es publica: cobroPoliticaModel (los avisos y el bloqueo) parte de ella para que "quien es el cliente" y "cual es su
+     * unidad" tengan una sola definicion.
      */
     private const ORIGEN_EMPRESA = 'clients';
     /** La clave del grupo de un tenant (sin grupo_id, el propio id: una cabeza que no se enlazo a si misma). */
@@ -87,7 +90,7 @@ class cobroModel
     /** La que paga de menor id, de las demas del grupo de t (solo se usa cuando t no paga y las marcas aplican). */
     private const SQL_PAGADORA = '(SELECT MIN(x.id) FROM tenants x WHERE x.grupo_id = COALESCE(t.grupo_id, t.id) AND x.id <> t.id
              AND NOT EXISTS (SELECT 1 FROM cobro_sin_pago s2 WHERE s2.client_id = x.id))';
-    private const ORIGEN_TENANTS = "(SELECT t.id AS id,
+    public const ORIGEN_TENANTS = "(SELECT t.id AS id,
         COALESCE(p.nombre, t.nombre) AS client_name, COALESCE(p.nombre, t.nombre) AS company_name, COALESCE(p.nombre, t.nombre) AS razon_social,
         COALESCE(p.rnc, t.rnc) AS rnc,
         COALESCE(NULLIF((SELECT u.email FROM users u WHERE u.tenant_id = COALESCE(p.id, t.id) AND u.role = 'admin' ORDER BY u.id LIMIT 1), ''),
@@ -110,8 +113,8 @@ class cobroModel
     private const CLIENTE = 'cl.id AS cl_id, cl.client_name AS cl_contacto, cl.company_name AS cl_empresa,
         cl.razon_social AS cl_razon, cl.rnc AS cl_rnc, cl.email AS cl_email, cl.phone_number AS cl_tel';
 
-    /** Un cobro con saldo por cobrar (no cancelado y con saldo mayor que 0), en SQL. */
-    private const ABIERTO = '(c.cancelado_at IS NULL AND ROUND(c.monto - c.monto_pagado, 2) > 0)';
+    /** Un cobro con saldo por cobrar (no cancelado y con saldo mayor que 0), en SQL. Publica: cobroPoliticaModel la reusa, para que "abierto" signifique lo mismo en todas partes. */
+    public const ABIERTO = '(c.cancelado_at IS NULL AND ROUND(c.monto - c.monto_pagado, 2) > 0)';
     private const SALDO = 'ROUND(c.monto - c.monto_pagado, 2)';
 
     private PDO $db;
@@ -171,8 +174,9 @@ class cobroModel
     /**
      * Si el tenant es una hermana de un grupo (no la cabeza), la cabeza que cobra por el grupo: ['id' => int, 'nombre' => string];
      * null si es la cabeza, no tiene grupo, no existe, o en el ambito de una empresa (alli no hay grupos).
+     * Publica: cobroPoliticaModel rechaza igual a una hermana cuando alguien quiere ponerle una excepcion.
      */
-    private function cabezaDeGrupo(int $clientId): ?array
+    public function cabezaDeGrupo(int $clientId): ?array
     {
         if ($this->ambito !== self::AMBITO_TENANTS) {
             return null;
@@ -211,8 +215,8 @@ class cobroModel
         return max(1, $n);
     }
 
-    /** El rechazo de cobrarle por separado a una hermana de un grupo: el cobro del grupo es el de su cabeza. */
-    private static function errMiembroDeGrupo(array $cabeza): array
+    /** El rechazo de cobrarle por separado a una hermana de un grupo: el cobro del grupo es el de su cabeza. Publico: lo reusa cobroPoliticaModel. */
+    public static function errMiembroDeGrupo(array $cabeza): array
     {
         return self::err(
             'Esta empresa es parte del grupo de ' . $cabeza['nombre'] . ': el cobro del grupo se maneja en ' . $cabeza['nombre'] . '.',

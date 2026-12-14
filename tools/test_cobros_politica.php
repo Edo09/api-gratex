@@ -9,6 +9,10 @@
  *   Parte 1 — CobroPolitica (src/Utils/Cobros/CobroPolitica.php): las reglas puras, sin base y sin reloj: el estado de
  *             pago por dia (vence 15, gracia 5, aviso 3), los bordes de fecha, la excepcion de la empresa, los textos
  *             con sus marcadores, la respuesta del banner y los validadores de los cuerpos.
+ *   Parte 2 — cobroPoliticaModel (src/Models/cobroPoliticaModel.php) contra SQLite en memoria: lo general y la excepcion
+ *             por empresa (con su bitacora de cambio), el cobro abierto mas antiguo de cada unidad (RF2), el estado de una
+ *             empresa segun su grupo, su marca "No paga" y su exclusion (RF3), la vista de soporte, y que sin las tablas
+ *             de la 027 todo es "sin datos" (RF5). Los helpers de la base viven en tools/cobros_test_lib.php.
  *
  * Uso:
  *   php -d extension=php_pdo_sqlite.dll tools/test_cobros_politica.php   (Windows)
@@ -389,5 +393,290 @@ wa_chk('excepcionParaApi: sin fila es null', CobroPolitica::excepcionParaApi(nul
 wa_chk('excepcionParaApi: una fila de la base sale con tipos reales',
     CobroPolitica::excepcionParaApi(['client_id' => '7', 'avisar' => '0', 'motivo' => 'Paga tarde', 'bloquear' => null]) === ['avisar' => false, 'motivo' => 'Paga tarde']
     && CobroPolitica::excepcionParaApi(['avisar' => null, 'motivo' => null]) === ['avisar' => null, 'motivo' => null]);
+
+// ===========================================================================
+// Parte 2 — cobroPoliticaModel: lo general, la excepcion de cada empresa y su estado de pago (SQLite en memoria)
+// ===========================================================================
+echo "\n== Parte 2: lo que el modelo de ajustes reusa de cobroModel ==\n";
+require_once __DIR__ . '/../src/Models/cobroModel.php';
+foreach (['ORIGEN_TENANTS', 'ABIERTO'] as $constante) {
+    wa_chk("cobroModel::{$constante} es publica: el modelo de ajustes la reusa para que \"cliente\" y \"cobro abierto\" signifiquen lo mismo en todas partes",
+        (new ReflectionClassConstant('cobroModel', $constante))->isPublic());
+}
+$reflejoCabeza = new ReflectionMethod('cobroModel', 'cabezaDeGrupo');
+$reflejoRechazo = new ReflectionMethod('cobroModel', 'errMiembroDeGrupo');
+wa_chk('cobroModel::cabezaDeGrupo es publica y errMiembroDeGrupo es publica y estatica: una hermana de un grupo se rechaza igual en los dos modelos',
+    $reflejoCabeza->isPublic() && $reflejoRechazo->isPublic() && $reflejoRechazo->isStatic());
+
+if (!extension_loaded('pdo_sqlite')) {
+    echo "\n(SALTADA: la Parte 2 — pdo_sqlite no esta activo; corre con -d extension=pdo_sqlite)\n";
+    wa_fin();
+}
+require_once __DIR__ . '/../src/Models/cobroPoliticaModel.php';
+
+/** Un PDO que cuenta las sentencias que se le piden (para comprobar que unidades() no hace una consulta por empresa). */
+final class PdoContador extends PDO
+{
+    public int $sentencias = 0;
+
+    public function prepare(string $query, array $options = []): PDOStatement|false
+    {
+        $this->sentencias++;
+        return parent::prepare($query, $options);
+    }
+
+    public function query(string $query, ?int $fetchMode = null, mixed ...$fetchModeArgs): PDOStatement|false
+    {
+        $this->sentencias++;
+        return $fetchMode === null ? parent::query($query) : parent::query($query, $fetchMode, ...$fetchModeArgs);
+    }
+
+    public function exec(string $statement): int|false
+    {
+        $this->sentencias++;
+        return parent::exec($statement);
+    }
+}
+
+/** ¿Es un ['success', ...]? */
+$exito = static fn(mixed $r): bool => is_array($r) && ($r[0] ?? '') === 'success';
+/** ¿Es un ['error', texto llano, http, codigo?] con ese http (y ese codigo si se pide)? */
+$falla = static fn(mixed $r, int $http, ?string $codigo = null): bool => is_array($r) && ($r[0] ?? '') === 'error'
+    && ($r[2] ?? 0) === $http && ($codigo === null || ($r[3] ?? null) === $codigo) && is_string($r[1] ?? null) && $r[1] !== '';
+$ahora = '2026-12-14 23:59:59';
+$reloj = function () use (&$ahora): string {
+    return $ahora;
+};
+$pdo = cobros_politica_base();
+cobros_politica_sembrar($pdo);
+$cobros = new cobroModel($pdo, $reloj, cobroModel::AMBITO_TENANTS);
+$m = new cobroPoliticaModel($pdo, $reloj);
+$filas = static fn(string $sql): array => $pdo->query($sql)->fetchAll(PDO::FETCH_ASSOC);
+$cuenta = static fn(string $sql): int => (int) $pdo->query($sql)->fetchColumn();
+$nuevo = static fn(int $cliente, string $periodo, string $vence): array
+    => ['client_id' => $cliente, 'periodo' => $periodo, 'fecha' => $vence, 'monto_c' => 500000, 'descripcion' => null];
+$pago = static fn(int $monto): array
+    => ['monto_c' => $monto, 'fecha_pago' => '2026-12-14', 'metodo' => 'efectivo', 'observaciones' => null, 'clave' => null];
+/** Una excepcion con sus cinco claves (lo que no se pide, en null). */
+$cinco = static fn(array $c = []): array => array_replace(['avisar' => null, 'bloquear' => null, 'dias_gracia' => null, 'prorroga_hasta' => null, 'motivo' => null], $c);
+
+echo "\n== Parte 2: hoy() y lo general ==\n";
+wa_chk('hoy(): la fecha de RD del reloj, aunque sean las 23:59:59', $m->hoy() === '2026-12-14', $m->hoy());
+$defecto = CobroPolitica::GENERAL_POR_DEFECTO;
+wa_chk('general() sin la fila 1 devuelve los valores por defecto, con tipos reales', $m->general() === $defecto, $m->general());
+$r = $m->guardarGeneral(['aviso_activo' => true, 'aviso_dias_antes' => 3, 'otra_clave' => 'x'], 7);
+wa_chk('guardarGeneral con lo mismo que ya vale (y una clave que no existe): cambio false, y no crea la fila',
+    $exito($r) && $r[1] === ['anterior' => $defecto, 'general' => $defecto, 'cambio' => false] && $cuenta('SELECT COUNT(*) FROM cobro_politica') === 0, $r);
+$ajustado = array_replace($defecto, ['aviso_dias_antes' => 5, 'aviso_texto' => 'X']);
+$r = $m->guardarGeneral(['aviso_dias_antes' => 5, 'aviso_texto' => 'X'], 7);
+wa_chk('guardarGeneral(5 dias y texto X) sin fila previa: crea la fila, cambio true, anterior con 3 y sin texto, general con 5 y X',
+    $exito($r) && $r[1] === ['anterior' => $defecto, 'general' => $ajustado, 'cambio' => true], $r);
+$f = $filas('SELECT id, user_id, updated_at FROM cobro_politica');
+wa_chk('...queda una sola fila (id 1) con quien la cambio y cuando, a la hora del reloj',
+    count($f) === 1 && (int) $f[0]['id'] === 1 && (int) $f[0]['user_id'] === 7 && $f[0]['updated_at'] === '2026-12-14 23:59:59', $f);
+wa_chk('general() lee lo guardado con tipos reales', $m->general() === $ajustado, $m->general());
+$r = $m->guardarGeneral(['aviso_dias_antes' => 5, 'aviso_texto' => 'X'], 8);
+wa_chk('repetir lo mismo: cambio false, y no escribe (sigue figurando el 7)',
+    $exito($r) && $r[1]['cambio'] === false && $r[1]['anterior'] === $ajustado && (int) $filas('SELECT user_id FROM cobro_politica')[0]['user_id'] === 7, $r);
+$r = $m->guardarGeneral(['aviso_activo' => false], 8);
+wa_chk('cambiar una sola clave con la fila ya hecha: cambio true, no pisa las otras (siguen 5 y X) y ahora figura el 8',
+    $exito($r) && $r[1]['cambio'] === true && $r[1]['anterior'] === $ajustado && $r[1]['general'] === array_replace($ajustado, ['aviso_activo' => false])
+    && (int) $filas('SELECT user_id FROM cobro_politica')[0]['user_id'] === 8, $r);
+$largo = str_repeat('ñ', 500);
+$r = $m->guardarGeneral(['aviso_activo' => true, 'aviso_dias_antes' => 30, 'aviso_texto' => $largo], 7);
+wa_chk('30 dias y un texto de 500 ñ se guardan y se leen tal cual', $exito($r) && $m->general()['aviso_dias_antes'] === 30 && $m->general()['aviso_texto'] === $largo, $r[0]);
+$r = $m->guardarGeneral(['aviso_dias_antes' => 99], 7);
+wa_chk('un valor fuera de rango que se cuele (99 dias) lo rechaza la base: 500 con texto llano, nada cambia y no queda una transaccion abierta',
+    $falla($r, 500) && !preg_match('/SQLSTATE|constraint|cobro_politica/i', (string) $r[1]) && $m->general()['aviso_dias_antes'] === 30 && $pdo->inTransaction() === false, $r);
+$r = $m->guardarGeneral(['aviso_dias_antes' => 3, 'aviso_texto' => null], 7);
+wa_chk('texto null y 3 dias: vuelve lo de fabrica (el texto por defecto)', $exito($r) && $m->general() === $defecto, $m->general());
+
+echo "\n== Parte 2: la excepcion de una empresa ==\n";
+wa_chk('excepcion(): null si la empresa no tiene fila', $m->excepcion(1) === null);
+$r = $m->guardarExcepcion(1, $cinco(['avisar' => false, 'motivo' => 'x']), 7);
+wa_chk('guardarExcepcion crea la fila: cambio true, sin anterior, y la excepcion con tipos reales',
+    $exito($r) && $r[1] === ['client_id' => 1, 'anterior' => null, 'excepcion' => $cinco(['avisar' => false, 'motivo' => 'x']), 'cambio' => true], $r);
+$f = $filas('SELECT user_id, created_at, updated_at FROM cobro_politica_empresa WHERE client_id = 1');
+wa_chk('...con quien la puso y cuando (created_at del reloj; updated_at vacio hasta que se cambie)',
+    count($f) === 1 && (int) $f[0]['user_id'] === 7 && $f[0]['created_at'] === '2026-12-14 23:59:59' && $f[0]['updated_at'] === null, $f);
+wa_chk('excepcion(1) la lee igual', $m->excepcion(1) === $cinco(['avisar' => false, 'motivo' => 'x']), $m->excepcion(1));
+$r = $m->guardarExcepcion(1, $cinco(['avisar' => false, 'motivo' => 'x']), 8);
+wa_chk('repetir la misma: cambio false, y no escribe (sigue figurando el 7)',
+    $exito($r) && $r[1]['cambio'] === false && (int) $filas('SELECT user_id FROM cobro_politica_empresa WHERE client_id = 1')[0]['user_id'] === 7, $r);
+$completa = $cinco(['avisar' => true, 'bloquear' => true, 'dias_gracia' => 0, 'prorroga_hasta' => '2026-12-23', 'motivo' => 'Paga tarde']);
+$r = $m->guardarExcepcion(1, $completa, 8);
+wa_chk('cambiarla REEMPLAZA las cinco claves (la gracia 0 es 0, no "lo general")',
+    $exito($r) && $r[1]['cambio'] === true && $r[1]['anterior'] === $cinco(['avisar' => false, 'motivo' => 'x']) && $r[1]['excepcion'] === $completa, $r);
+$f = $filas('SELECT user_id, updated_at FROM cobro_politica_empresa WHERE client_id = 1');
+wa_chk('...y figura quien la cambio y cuando', (int) $f[0]['user_id'] === 8 && $f[0]['updated_at'] === '2026-12-14 23:59:59', $f);
+$r = $m->guardarExcepcion(1, $cinco(), 7);
+wa_chk('las cinco claves en null BORRAN la fila: excepcion null, cambio true y el anterior trae lo que habia',
+    $exito($r) && $r[1] === ['client_id' => 1, 'anterior' => $completa, 'excepcion' => null, 'cambio' => true]
+    && $m->excepcion(1) === null && $cuenta('SELECT COUNT(*) FROM cobro_politica_empresa') === 0, $r);
+$r = $m->guardarExcepcion(1, $cinco(), 7);
+wa_chk('borrar una excepcion que no existe: cambio false', $exito($r) && $r[1] === ['client_id' => 1, 'anterior' => null, 'excepcion' => null, 'cambio' => false], $r);
+$r = $m->guardarExcepcion(4, $cinco(['avisar' => false]), 7);
+wa_chk('una hermana de un grupo (la 4, del grupo de la 3): 409 MIEMBRO_DE_GRUPO con la cabeza, y no deja fila',
+    $falla($r, 409, 'MIEMBRO_DE_GRUPO') && ($r[4]['cabeza_id'] ?? null) === 3 && $cuenta('SELECT COUNT(*) FROM cobro_politica_empresa') === 0, $r);
+wa_chk('una empresa que no existe: 404', $falla($m->guardarExcepcion(999, $cinco(['avisar' => false]), 7), 404));
+$r = $m->guardarExcepcion(1, $cinco(['dias_gracia' => 99]), 7);
+wa_chk('una gracia fuera de rango que se cuele (99) la rechaza la base: 500 con texto llano, sin fila y sin transaccion abierta',
+    $falla($r, 500) && !preg_match('/SQLSTATE|constraint|cobro_politica/i', (string) $r[1]) && $m->excepcion(1) === null && $pdo->inTransaction() === false, $r);
+
+echo "\n== Parte 2: unidades() y el cobro abierto mas antiguo (RF2) ==\n";
+/** El cobro que devuelve cobroModel::crear (o id 0 si no se pudo, para que el chequeo de abajo lo diga). */
+$cobro = static fn(array $r): array => ($r[0] ?? '') === 'success' ? $r[1] : ['id' => 0];
+$A = $cobro($cobros->crear($nuevo(1, '2026-10', '2026-10-15'), 7));
+$cobros->cancelar($A['id'], 'Ya no aplica', 7);
+$B = $cobro($cobros->crear($nuevo(1, '2026-11', '2026-11-15'), 7));
+$cobros->registrarPago($B['id'], $pago(500000), 7);
+$C = $cobro($cobros->crear($nuevo(1, '2026-12', '2026-12-15'), 7));
+$D = $cobro($cobros->crear($nuevo(1, '2027-01', '2027-01-15'), 7));
+$E = $cobro($cobros->crear($nuevo(3, '2026-12', '2026-12-10'), 7));
+$F = $cobro($cobros->crear($nuevo(5, '2026-11', '2026-11-20'), 7));
+$G = $cobro($cobros->crear($nuevo(6, '2026-11', '2026-11-20'), 7));
+wa_chk('se crean los 7 cobros de prueba (la 1: cancelado, pagado, abierto y uno futuro; la 3, la 5 y la 6 uno vencido)',
+    min($A['id'], $B['id'], $C['id'], $D['id'], $E['id'], $F['id'], $G['id']) > 0, [$A['id'], $B['id'], $C['id'], $D['id'], $E['id'], $F['id'], $G['id']]);
+$u = $m->unidades();
+$porId = $u === null ? [] : array_column($u, null, 'id');
+wa_chk('unidades(): las unidades APP que son clientes (1, 2 y 3). No salen la hermana (4), la de integracion (5) ni la excluida (6)',
+    $u !== null && count($u) === 3 && isset($porId[1], $porId[2], $porId[3]), array_column($u ?? [], 'id'));
+wa_chk('unidades(): por nombre (Dos, Tres, Uno), cada una con su ambiente, y las claves que lee la pantalla',
+    $u !== null && array_column($u, 'id') === [2, 3, 1] && array_keys($u[0]) === ['id', 'nombre', 'ambiente', 'activo', 'vence', 'excepcion']
+    && $porId[2]['ambiente'] === 'testecf' && $porId[1]['ambiente'] === 'ecf' && $porId[1]['nombre'] === 'Empresa Uno' && $porId[1]['activo'] === true, $u);
+wa_chk('(RF2) la 1 con un cobro cancelado, uno pagado, uno abierto y uno futuro: vence el abierto mas antiguo, 2026-12-15',
+    ($porId[1]['vence'] ?? null) === '2026-12-15', $porId[1] ?? null);
+$cobros->registrarPago($C['id'], $pago(50000), 7);
+$u = $m->unidades();
+wa_chk('(RF2) un abono de 500.00 sobre ese cobro no lo cierra: un abono no desbloquea, sigue venciendo el 2026-12-15',
+    ($u !== null ? array_column($u, null, 'id')[1]['vence'] ?? null : null) === '2026-12-15', $u);
+$porId = array_column($m->unidades() ?? [], null, 'id');
+wa_chk('(RF2) la 2 sin cobros no vence (null) y la 3 vence el 2026-12-10',
+    isset($porId[2]) && array_key_exists('vence', $porId[2]) && $porId[2]['vence'] === null && ($porId[3]['vence'] ?? null) === '2026-12-10', $porId);
+$pdo->exec('UPDATE tenants SET activo = 0 WHERE id = 2');
+$u = $m->unidades();
+wa_chk('una unidad inactiva sale al final y con activo false',
+    $u !== null && array_column($u, 'id') === [3, 1, 2] && $u[2]['activo'] === false, $u);
+$pdo->exec('UPDATE tenants SET activo = 1 WHERE id = 2');
+$contador = new PdoContador('sqlite::memory:');
+cobros_politica_base($contador);
+cobros_politica_sembrar($contador);
+$deContador = new cobroPoliticaModel($contador, $reloj);
+$medir = static function () use ($contador, $deContador): int {
+    $antes = $contador->sentencias;
+    $deContador->unidades();
+    return $contador->sentencias - $antes;
+};
+$pocas = $medir();
+for ($i = 100; $i < 112; $i++) {
+    $contador->exec("INSERT INTO tenants (id, nombre, rnc, tipo, grupo_id, ambiente, activo) VALUES ({$i}, 'Extra {$i}', '1050{$i}', 'app', NULL, 'ecf', 1)");
+}
+$muchas = $medir();
+wa_chk('unidades() pide las mismas sentencias con 3 empresas que con 15: una consulta para todas, no una por empresa',
+    $pocas === $muchas && count($deContador->unidades() ?? []) === 15, [$pocas, $muchas]);
+
+echo "\n== Parte 2: estadoDeEmpresa() (RF3) ==\n";
+$e = $m->estadoDeEmpresa(1, 'ecf');
+wa_chk('la 1: por vencer (vence el 15, hoy es el 14), con lo general como efectivo (el bloqueo apagado) y el general que se uso',
+    $e !== null && array_keys($e) === ['estado', 'efectivo', 'general']
+    && $trae($e['estado'], ['nivel' => 'por_vencer', 'vence' => '2026-12-15', 'dias_para_vencer' => 1, 'dias_atraso' => 0, 'bloqueada' => false])
+    && $e['efectivo'] === ['aplica_aviso' => true, 'dias_antes' => 3, 'bloquea' => false, 'gracia' => 5, 'prorroga_hasta' => null] && $e['general'] === $m->general(), $e);
+$e = $m->estadoDeEmpresa(4, 'ecf');
+wa_chk('(RF3) la 4, hermana del grupo de la 3, ve el cobro de su CABEZA: vencido hace 4 dias (el cobro vencio el 10)',
+    $e !== null && $trae($e['estado'], ['nivel' => 'vencido', 'vence' => '2026-12-10', 'dias_atraso' => 4]), $e);
+$r = $cobros->marcarPago(4, false, 'Solo certifico', 7);
+$e4 = $m->estadoDeEmpresa(4, 'ecf');
+$e3 = $m->estadoDeEmpresa(3, 'ecf');
+wa_chk('(RF3) la 4 marcada "No paga" (y la 3 sigue pagando): no ve nada, al dia y sin vencimiento; la 3, que paga, sigue vencida',
+    $exito($r) && $e4 !== null && $e3 !== null && $trae($e4['estado'], ['nivel' => 'al_dia', 'vence' => null, 'dias_atraso' => 0, 'bloqueada' => false])
+    && $trae($e3['estado'], ['nivel' => 'vencido', 'vence' => '2026-12-10']), [$e4, $e3]);
+foreach ([5 => 'una de integracion', 6 => 'una excluida ("No es un cliente")'] as $id => $quien) {
+    $e = $m->estadoDeEmpresa($id, 'ecf');
+    wa_chk("(RF3) {$quien}, aunque tenga un cobro vencido, no ve nada: al dia y sin vencimiento",
+        $e !== null && $trae($e['estado'], ['nivel' => 'al_dia', 'vence' => null, 'dias_atraso' => 0, 'bloqueada' => false]), $e);
+}
+$e = $m->estadoDeEmpresa(2, 'testecf');
+wa_chk('una app sin cobros (la 2): al dia', $e !== null && $trae($e['estado'], ['nivel' => 'al_dia', 'vence' => null]), $e);
+wa_chk('(RF3) una empresa que no existe: null (sin datos)', $m->estadoDeEmpresa(999, 'ecf') === null);
+
+$r = $m->guardarExcepcion(3, $cinco(['avisar' => false, 'bloquear' => true, 'dias_gracia' => 0, 'motivo' => 'Prueba']), 7);
+$e = $m->estadoDeEmpresa(3, 'ecf');
+wa_chk('la excepcion de la cabeza manda (sin avisos, bloquea, gracia 0): vencida hace 4 dias en ecf esta bloqueada desde el 11',
+    $exito($r) && $e !== null && $trae($e['efectivo'], ['aplica_aviso' => false, 'bloquea' => true, 'gracia' => 0])
+    && $trae($e['estado'], ['nivel' => 'bloqueada', 'bloqueada' => true, 'bloqueo_desde' => '2026-12-11']), $e);
+$e = $m->estadoDeEmpresa(3, 'testecf');
+wa_chk('...y el MISMO caso en testecf no se bloquea: el ambiente que cuenta es el que llega, no el de la fila',
+    $e !== null && $trae($e['estado'], ['nivel' => 'vencido', 'bloqueada' => false, 'bloqueo_desde' => null, 'bloquearia_desde' => '2026-12-11']), $e);
+$cobros->marcarPago(4, true, null, 7);
+$e = $m->estadoDeEmpresa(4, 'ecf');
+wa_chk('una hermana que paga usa la excepcion de su cabeza (la 3), no la suya: bloqueada', $e !== null && $trae($e['estado'], ['nivel' => 'bloqueada', 'vence' => '2026-12-10']), $e);
+$m->guardarExcepcion(3, $cinco(['bloquear' => true, 'dias_gracia' => 0, 'prorroga_hasta' => '2026-12-14', 'motivo' => 'Prorroga']), 7);
+$e = $m->estadoDeEmpresa(3, 'ecf');
+wa_chk('con una prorroga hasta hoy (inclusive) no esta bloqueada y dice desde cuando: el 15',
+    $e !== null && $trae($e['estado'], ['nivel' => 'vencido', 'bloqueada' => false, 'bloqueo_desde' => '2026-12-15']), $e);
+$m->guardarExcepcion(3, $cinco(['bloquear' => true, 'dias_gracia' => 0, 'prorroga_hasta' => '2026-12-13', 'motivo' => 'Prorroga']), 7);
+$e = $m->estadoDeEmpresa(3, 'ecf');
+wa_chk('con una prorroga que ya paso (ayer) esta bloqueada', $e !== null && $trae($e['estado'], ['nivel' => 'bloqueada', 'bloqueada' => true]), $e);
+$m->guardarExcepcion(3, $cinco(), 7);
+
+echo "\n== Parte 2: vista() ==\n";
+$m->guardarExcepcion(1, $cinco(['avisar' => false, 'motivo' => 'Prefiere llamada']), 7);
+$v = $m->vista();
+$empresas = $v === null ? [] : array_column($v['empresas'], null, 'id');
+wa_chk('vista(): hoy, lo general con el texto que se usara (el de fabrica), y una fila por unidad en el orden de unidades()',
+    $v !== null && array_keys($v) === ['hoy', 'general', 'empresas'] && $v['hoy'] === '2026-12-14'
+    && $v['general'] === ['aviso_activo' => true, 'aviso_dias_antes' => 3, 'aviso_texto' => null, 'texto_aviso_efectivo' => 'Tu mensualidad {cuando}. {bloqueo}']
+    && array_column($v['empresas'], 'id') === [2, 3, 1], $v);
+wa_chk('vista(): cada fila trae las claves que lee la pantalla (y ningun monto)',
+    $v !== null && array_keys($v['empresas'][0]) === ['id', 'nombre', 'ambiente', 'activo', 'vence', 'nivel', 'dias_para_vencer', 'dias_atraso', 'excepcion'], $v['empresas'][0] ?? null);
+wa_chk('vista(): la 1 por vencer con su excepcion (sin avisos), la 2 al dia con SU ambiente (testecf), la 3 vencida hace 4 dias',
+    $trae($empresas[1] ?? [], ['nivel' => 'por_vencer', 'dias_para_vencer' => 1, 'dias_atraso' => 0, 'vence' => '2026-12-15', 'excepcion' => ['avisar' => false, 'motivo' => 'Prefiere llamada']])
+    && $trae($empresas[2] ?? [], ['nivel' => 'al_dia', 'ambiente' => 'testecf', 'vence' => null, 'excepcion' => null])
+    && $trae($empresas[3] ?? [], ['nivel' => 'vencido', 'dias_para_vencer' => null, 'dias_atraso' => 4, 'vence' => '2026-12-10']), $empresas);
+$m->guardarGeneral(['aviso_texto' => 'Paga ya'], 7);
+wa_chk('vista(): con un texto propio, ese es el efectivo', ($m->vista()['general']['texto_aviso_efectivo'] ?? null) === 'Paga ya');
+$m->guardarGeneral(['aviso_texto' => null, 'bloqueo_activo' => true, 'bloqueo_dias_gracia' => 0], 7);
+$cobros->crear($nuevo(2, '2026-11', '2026-11-20'), 7);
+$empresas = array_column($m->vista()['empresas'] ?? [], null, 'id');
+wa_chk('vista(): con el bloqueo general encendido y sin gracia, cada empresa cuenta en SU ambiente: la 3 (ecf, vencida) sale bloqueada y la 2 (testecf, tambien vencida) solo vencida',
+    ($empresas[3]['nivel'] ?? '') === 'bloqueada' && ($empresas[2]['nivel'] ?? '') === 'vencido' && ($empresas[1]['nivel'] ?? '') === 'por_vencer', array_column($empresas, 'nivel', 'id'));
+$m->guardarGeneral(['bloqueo_activo' => false, 'bloqueo_dias_gracia' => 5], 7);
+wa_chk('...y con el bloqueo apagado otra vez, lo general vuelve a ser el de fabrica', $m->general() === $defecto, $m->general());
+
+echo "\n== Parte 2: el modelo solo escribe sus dos tablas ==\n";
+$huella = static fn(): string => md5((string) json_encode([
+    $filas('SELECT * FROM tenants ORDER BY id'), $filas('SELECT * FROM cobros ORDER BY id'), $filas('SELECT * FROM cobro_pagos ORDER BY id'),
+    $filas('SELECT * FROM cobro_excluidos ORDER BY client_id'), $filas('SELECT * FROM cobro_sin_pago ORDER BY client_id'),
+    $filas('SELECT * FROM cobro_config ORDER BY client_id'), $filas('SELECT * FROM users ORDER BY id'),
+]));
+$antes = $huella();
+$m->guardarGeneral(['aviso_activo' => false, 'aviso_dias_antes' => 7, 'aviso_texto' => 'Otro'], 7);
+$m->guardarExcepcion(3, $cinco(['avisar' => true, 'motivo' => 'x']), 7);
+$m->guardarExcepcion(3, $cinco(), 7);
+$m->guardarExcepcion(4, $cinco(['avisar' => true]), 7);
+$m->guardarExcepcion(999, $cinco(['avisar' => true]), 7);
+$m->vista();
+$m->estadoDeEmpresa(3, 'ecf');
+wa_chk('guardar ajustes, guardar y borrar una excepcion, un rechazo y leer no tocan tenants, users, cobros, pagos, exclusiones, marcas "no paga" ni la configuracion mensual',
+    $huella() === $antes);
+
+echo "\n== Parte 2: sin las tablas de la 027 (RF5): sin datos, nunca un error PHP ==\n";
+$sinTabla = static function (string $tabla) use ($reloj): cobroPoliticaModel {
+    $p = cobros_politica_base();
+    cobros_politica_sembrar($p);
+    $p->exec("DROP TABLE {$tabla}");
+    return new cobroPoliticaModel($p, $reloj);
+};
+$x = $sinTabla('cobro_politica');
+wa_chk('(RF5) sin cobro_politica: general(), unidades(), estadoDeEmpresa() y vista() dan null (sin datos)',
+    $x->general() === null && $x->unidades() === null && $x->estadoDeEmpresa(1, 'ecf') === null && $x->vista() === null);
+$r = $x->guardarGeneral(['aviso_dias_antes' => 5], 7);
+wa_chk('(RF5) sin cobro_politica: guardarGeneral() da un 500 con texto llano (sin SQL ni nombres de tabla)',
+    $falla($r, 500) && !preg_match('/SQLSTATE|no such table|cobro_politica/i', (string) $r[1]), $r);
+$x = $sinTabla('cobro_politica_empresa');
+wa_chk('(RF5) sin cobro_politica_empresa: unidades(), estadoDeEmpresa() y vista() dan null; lo general se sigue leyendo',
+    $x->unidades() === null && $x->estadoDeEmpresa(1, 'ecf') === null && $x->vista() === null && $x->general() === $defecto);
+$r = $x->guardarExcepcion(1, $cinco(['avisar' => false]), 7);
+wa_chk('(RF5) sin cobro_politica_empresa: guardarExcepcion() da un 500 con texto llano', $falla($r, 500) && !preg_match('/SQLSTATE|no such table|cobro_politica/i', (string) $r[1]), $r);
 
 wa_fin();

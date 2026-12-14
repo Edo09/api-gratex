@@ -104,6 +104,47 @@ function cobros_ddl_sqlite(string $rutaSnapshot, array $tablas): array
     return $out;
 }
 
+/**
+ * Una base master en miniatura para las suites del aviso de vencimiento y del bloqueo (tools/test_cobros_politica.php y la del candado
+ * de la emision): SQLite en memoria con las FK activas; tenants y users a mano (solo las columnas que lee cobroModel::ORIGEN_TENANTS);
+ * y las ocho tablas de Cobros del snapshot db/master_schema.sql, traducidas. Si se pasa $pdo (por ejemplo uno que cuenta sentencias), se
+ * arma sobre ese.
+ */
+function cobros_politica_base(?PDO $pdo = null): PDO
+{
+    $pdo ??= new PDO('sqlite::memory:');
+    $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+    $pdo->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
+    $pdo->exec('PRAGMA foreign_keys = ON');
+    $pdo->exec("CREATE TABLE tenants (id INTEGER PRIMARY KEY AUTOINCREMENT, nombre TEXT NOT NULL, rnc TEXT NOT NULL UNIQUE,
+        tipo TEXT NOT NULL DEFAULT 'app', grupo_id INTEGER NULL, ambiente TEXT NOT NULL DEFAULT 'ecf', activo INTEGER NOT NULL DEFAULT 1,
+        edicion TEXT NOT NULL DEFAULT 'completa')");
+    $pdo->exec("CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id INTEGER NOT NULL REFERENCES tenants (id),
+        email TEXT NOT NULL, role TEXT DEFAULT 'user')");
+    $tablas = ['cobro_config', 'cobros', 'cobro_pagos', 'cobro_recordatorios', 'cobro_excluidos', 'cobro_sin_pago', 'cobro_politica', 'cobro_politica_empresa'];
+    foreach (cobros_ddl_sqlite(__DIR__ . '/../db/master_schema.sql', $tablas) as $ddl) {
+        $pdo->exec($ddl);
+    }
+    return $pdo;
+}
+
+/**
+ * Seis empresas inventadas para esa base: 1 «Empresa Uno» app en ecf; 2 «Empresa Dos» app en testecf; 3 «Empresa Tres» app en ecf, cabeza de
+ * un grupo, y 4 «Empresa Cuatro» app en ecf, su hermana (grupo_id 3); 5 «Empresa Cinco» de integracion; 6 «Empresa Seis» app marcada «No es
+ * un cliente» (cobro_excluidos). Sin cobros: cada suite crea los suyos con cobroModel::crear.
+ */
+function cobros_politica_sembrar(PDO $pdo): void
+{
+    $pdo->exec("INSERT INTO tenants (id, nombre, rnc, tipo, grupo_id, ambiente, activo) VALUES
+        (1, 'Empresa Uno', '104000001', 'app', NULL, 'ecf', 1),
+        (2, 'Empresa Dos', '104000002', 'app', NULL, 'testecf', 1),
+        (3, 'Empresa Tres', '104000003', 'app', 3, 'ecf', 1),
+        (4, 'Empresa Cuatro', '104000004', 'app', 3, 'ecf', 1),
+        (5, 'Empresa Cinco', '104000005', 'integracion', NULL, 'ecf', 1),
+        (6, 'Empresa Seis', '104000006', 'app', NULL, 'ecf', 1)");
+    $pdo->exec("INSERT INTO cobro_excluidos (client_id, motivo, created_at) VALUES (6, 'Cuenta interna', '2026-01-01 00:00:00')");
+}
+
 /** @return list<string> lo que esta mal en los saldos de la base: lista vacia = consistente */
 function cobros_invariantes(PDO $pdo): array
 {
