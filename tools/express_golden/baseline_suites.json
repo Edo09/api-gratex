@@ -152,7 +152,14 @@
             "estado": "OK"
         },
         "test_cobros_politica.php": {
-            "total": 258,
+            "total": 389,
+            "fallos": 0,
+            "saltadas": 0,
+            "pinned": false,
+            "estado": "OK"
+        },
+        "test_cobros_bloqueo.php": {
+            "total": 93,
             "fallos": 0,
             "saltadas": 0,
             "pinned": false,
