@@ -89,7 +89,9 @@ final class CobroReglas
     public const MSG_PAGA = 'Indica si la empresa paga la mensualidad del grupo (paga: true) o solo certificó y no la paga (paga: false).';
     public const MSG_MOTIVO_SIN_PAGO = 'El motivo no puede pasar de 150 caracteres.';
     public const MSG_METODO_HTTP = 'Esta acción de cobros no admite ese método.';
-    public const MSG_ERROR_GENERICO = 'No se pudo completar la operación con los cobros. Inténtalo de nuevo y, si sigue pasando, avisa a soporte.';
+    /** Lo que ve soporte si la configuración de avisos no se puede leer: la migración master 027 todavía no está aplicada (o la base no responde). */
+    public const MSG_POLITICA_SIN_DATOS = 'La configuración de avisos todavía no está disponible: falta aplicar la migración 027 en la base master. Avisa a quien administra el servidor.';
+    public const MSG_ERROR_GENERICO ='No se pudo completar la operación con los cobros. Inténtalo de nuevo y, si sigue pasando, avisa a soporte.';
 
     // ------------------------------------------------------------------------
     // Dinero (centavos)
@@ -775,9 +777,11 @@ final class CobroReglas
      * Acciones: listar, crear, resumen, recordatorios, panel, config, obtener, actualizar,
      * pagar, cancelar, reabrir, recordar, anular, buscar (GET .../clientes: el directorio de tenants), excluir
      * (PUT .../clientes/{id}/excluido: quitar un tenant de la lista de clientes, o devolverlo) y quien_paga
-     * (PUT .../clientes/{id}/paga: marcar que una empresa de un grupo paga o no la mensualidad); las tres ultimas solo
-     * existen en la plataforma. 'metodo' = la ruta existe pero no con ese metodo (405); 'desconocida' = no
-     * existe (404).
+     * (PUT .../clientes/{id}/paga: marcar que una empresa de un grupo paga o no la mensualidad), politica (GET .../politica: los
+     * ajustes del aviso de vencimiento y las empresas con su estado), politica_guardar (PUT .../politica: cambiar lo general) y
+     * politica_empresa (PUT .../clientes/{id}/politica: la excepcion de una empresa); las seis ultimas solo existen en la
+     * plataforma (el controlador las niega en una empresa). 'metodo' = la ruta existe pero no con ese metodo (405);
+     * 'desconocida' = no existe (404).
      *
      * @param string $segmento el primer segmento de la ruta: 'cobros' o 'cobros-tenants'
      * @return array{accion:string, id:?int, pago_id:?int, client_id:?int}
@@ -816,6 +820,11 @@ final class CobroReglas
         } elseif ($n === 3 && $seg[0] === 'clientes' && self::idDe($seg[1]) !== null && $seg[2] === 'paga') {
             $r['client_id'] = self::idDe($seg[1]);
             $permitidos = ['PUT' => 'quien_paga'];
+        } elseif ($n === 3 && $seg[0] === 'clientes' && self::idDe($seg[1]) !== null && $seg[2] === 'politica') {
+            $r['client_id'] = self::idDe($seg[1]);
+            $permitidos = ['PUT' => 'politica_empresa'];
+        } elseif ($n === 1 && $seg[0] === 'politica') {
+            $permitidos = ['GET' => 'politica', 'PUT' => 'politica_guardar'];
         } elseif ($n === 3 && $seg[0] === 'pagos' && self::idDe($seg[1]) !== null && $seg[2] === 'anular') {
             $r['pago_id'] = self::idDe($seg[1]);
             $permitidos = ['POST' => 'anular'];

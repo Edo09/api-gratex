@@ -72,6 +72,13 @@ foreach ([
     ['PUT', '/api/cobros-tenants/clientes/abc/excluido', 'desconocida', null, null, null], ['PUT', '/api/cobros-tenants/clientes/0/excluido', 'desconocida', null, null, null],
     ['PUT', '/api/cobros-tenants/clientes/7/paga', 'quien_paga', null, null, 7], ['GET', '/api/cobros-tenants/clientes/7/paga', 'metodo', null, null, 7],
     ['PUT', '/api/cobros-tenants/clientes/abc/paga', 'desconocida', null, null, null], ['PUT', '/api/cobros-tenants/clientes/0/paga', 'desconocida', null, null, null],
+    // El aviso de vencimiento y el bloqueo: lo general (GET y PUT) y la excepcion de una empresa (PUT).
+    ['GET', '/api/cobros-tenants/politica', 'politica', null, null, null], ['PUT', '/api/cobros-tenants/politica', 'politica_guardar', null, null, null],
+    ['POST', '/api/cobros-tenants/politica', 'metodo', null, null, null], ['DELETE', '/api/cobros-tenants/politica', 'metodo', null, null, null],
+    ['PUT', '/api/cobros-tenants/clientes/7/politica', 'politica_empresa', null, null, 7], ['GET', '/api/cobros-tenants/clientes/7/politica', 'metodo', null, null, 7],
+    ['PUT', '/api/cobros-tenants/clientes/abc/politica', 'desconocida', null, null, null], ['PUT', '/api/cobros-tenants/clientes/0/politica', 'desconocida', null, null, null],
+    ['GET', '/api/cobros-tenants/politica/x', 'desconocida', null, null, null], ['PUT', '/api/cobros-tenants/clientes/7/politica/x', 'desconocida', null, null, null],
+    ['PUT', '/index.php/api/cobros-tenants/politica', 'politica_guardar', null, null, null],
 ] as [$m, $path, $accion, $id, $pagoId, $clientId]) {
     $ruta = CobroReglas::ruta($m, $path, 'cobros-tenants');
     wa_chk("ruta de la plataforma {$m} {$path} -> {$accion}", $ruta === ['accion' => $accion, 'id' => $id, 'pago_id' => $pagoId, 'client_id' => $clientId], $ruta);

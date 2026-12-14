@@ -9,7 +9,11 @@
  *   Parte 1 — CobroPolitica (src/Utils/Cobros/CobroPolitica.php): las reglas puras, sin base y sin reloj: el estado de
  *             pago por dia (vence 15, gracia 5, aviso 3), los bordes de fecha, la excepcion de la empresa, los textos
  *             con sus marcadores, la respuesta del banner y los validadores de los cuerpos.
- *   Parte 2 — cobroPoliticaModel (src/Models/cobroPoliticaModel.php) contra SQLite en memoria: lo general y la excepcion
+ *   Parte 2 — Las rutas de soporte (GET/PUT /api/cobros-tenants/politica y PUT .../clientes/{id}/politica) en el
+ *             controlador, leido como texto: negadas fuera de la plataforma, despues del acceso global, validadas con las
+ *             reglas puras, con la bitacora POLITICA / POLITICA_EMPRESA solo si algo cambio, y su subseccion en
+ *             docs/modules/cobros.md. Va antes de la parte del modelo porque esa termina con el salto de pdo_sqlite.
+ *   Parte 3 — cobroPoliticaModel (src/Models/cobroPoliticaModel.php) contra SQLite en memoria: lo general y la excepcion
  *             por empresa (con su bitacora de cambio), el cobro abierto mas antiguo de cada unidad (RF2), el estado de una
  *             empresa segun su grupo, su marca "No paga" y su exclusion (RF3), la vista de soporte, y que sin las tablas
  *             de la 027 todo es "sin datos" (RF5). Los helpers de la base viven en tools/cobros_test_lib.php.
@@ -395,9 +399,67 @@ wa_chk('excepcionParaApi: una fila de la base sale con tipos reales',
     && CobroPolitica::excepcionParaApi(['avisar' => null, 'motivo' => null]) === ['avisar' => null, 'motivo' => null]);
 
 // ===========================================================================
-// Parte 2 — cobroPoliticaModel: lo general, la excepcion de cada empresa y su estado de pago (SQLite en memoria)
+// Parte 2 — Las rutas de soporte y su cableado en el controlador (el texto del codigo: el controlador no corre sin servidor).
+// Va ANTES de la parte del modelo porque esa termina con el salto de pdo_sqlite, y un salto no puede esconder estas comprobaciones.
+// La tabla de rutas esta en tools/test_cobros_tenants.php (Parte 1), junto con las demas rutas de la plataforma.
 // ===========================================================================
-echo "\n== Parte 2: lo que el modelo de ajustes reusa de cobroModel ==\n";
+echo "\n== Parte 2: el cableado de las rutas de soporte en el controlador ==\n";
+$controlador = $leer('src/Controllers/cobroController.php');
+$iAcceso = strpos($controlador, 'AccesoGlobal::tieneAcceso(');
+/** El cuerpo de un `case` del switch del controlador (hasta el siguiente), sin los comentarios; '' si no existe. */
+$caso = static function (string $nombre) use ($controlador): string {
+    $i = strpos($controlador, "case '{$nombre}':");
+    if ($i === false) {
+        return '';
+    }
+    $fin = strpos($controlador, "\n        case '", $i + 8);
+    $texto = substr($controlador, $i, ($fin === false ? strlen($controlador) : $fin) - $i);
+    return (string) preg_replace('~^\s*//.*$~m', '', $texto);
+};
+wa_chk('el controlador carga las reglas puras y el modelo de ajustes (y los dos archivos existen)',
+    str_contains($controlador, "require_once(__DIR__ . '/../Utils/Cobros/CobroPolitica.php');")
+    && str_contains($controlador, "require_once(__DIR__ . '/../Models/cobroPoliticaModel.php');")
+    && $leer('src/Utils/Cobros/CobroPolitica.php') !== '' && $leer('src/Models/cobroPoliticaModel.php') !== '');
+foreach (['politica', 'politica_guardar', 'politica_empresa'] as $nombre) {
+    $t = $caso($nombre);
+    wa_chk("el case '{$nombre}' existe, queda DESPUES de la revision del acceso global y abre negando el ambito de una empresa (404 como buscar y excluir)",
+        $t !== '' && $iAcceso !== false && strpos($controlador, "case '{$nombre}':") > $iAcceso
+        && preg_match("/^case '{$nombre}':\\s*if \\(!\\\$ambitoTenants\\) \\{\\s*cobrosResponderError\\(\\['error', CobroReglas::MSG_RUTA, 404\\]\\);\\s*break;\\s*\\}/", $t) === 1, $t);
+}
+$t = $caso('politica');
+wa_chk("GET politica: responde la vista del modelo y, sin datos (la 027 no esta aplicada), un 500 con el texto llano de CobroReglas::MSG_POLITICA_SIN_DATOS",
+    str_contains($t, '->vista()') && str_contains($t, 'new cobroPoliticaModel(') && str_contains($t, '=== null')
+    && str_contains($t, 'CobroReglas::MSG_POLITICA_SIN_DATOS, 500') && str_contains($t, 'cobrosResponder($vista)'), $t);
+$t = $caso('politica_guardar');
+$iAuditar = strpos($t, 'cobrosAuditar(');
+wa_chk("PUT politica: valida el cuerpo con CobroPolitica::validarGeneral, guarda con el modelo y un error del modelo sale por cobrosResponderError",
+    str_contains($t, 'CobroPolitica::validarGeneral($body)') && str_contains($t, '->guardarGeneral(') && str_contains($t, '$usuarioId')
+    && str_contains($t, 'cobrosResponderError($v)') && str_contains($t, 'cobrosResponderError($r)'), $t);
+wa_chk("PUT politica: la bitacora es POLITICA sobre cobro_politica con el valor anterior y el nuevo, y solo si algo cambio; responde lo general que ve la pantalla",
+    $iAuditar !== false && substr_count($t, 'cobrosAuditar(') === 1 && str_contains($t, "'action' => 'POLITICA'") && str_contains($t, "'entity_type' => 'cobro_politica'")
+    && str_contains($t, "'old_values'") && str_contains($t, "'new_values'") && strpos($t, "if (\$r[1]['cambio'])") !== false && strpos($t, "if (\$r[1]['cambio'])") < $iAuditar
+    && str_contains($t, 'cobrosResponder(CobroPolitica::generalParaApi('), $t);
+$t = $caso('politica_empresa');
+$iAuditar = strpos($t, 'cobrosAuditar(');
+wa_chk("PUT clientes/{id}/politica: valida el cuerpo con CobroPolitica::validarExcepcion (con la fecha de hoy), guarda con el modelo y un error del modelo sale por cobrosResponderError",
+    str_contains($t, 'CobroPolitica::validarExcepcion($body, ') && str_contains($t, '->guardarExcepcion($ruta[\'client_id\']') && str_contains($t, '$usuarioId')
+    && str_contains($t, 'cobrosResponderError($v)') && str_contains($t, 'cobrosResponderError($r)'), $t);
+wa_chk("PUT clientes/{id}/politica: la bitacora es POLITICA_EMPRESA sobre cobro_politica_empresa con el valor anterior y el nuevo, y solo si algo cambio; responde client_id y la excepcion",
+    $iAuditar !== false && substr_count($t, 'cobrosAuditar(') === 1 && str_contains($t, "'action' => 'POLITICA_EMPRESA'") && str_contains($t, "'entity_type' => 'cobro_politica_empresa'")
+    && str_contains($t, "'old_values'") && str_contains($t, "'new_values'") && strpos($t, "if (\$r[1]['cambio'])") !== false && strpos($t, "if (\$r[1]['cambio'])") < $iAuditar
+    && str_contains($t, "'client_id' => \$ruta['client_id']") && str_contains($t, 'CobroPolitica::excepcionParaApi('), $t);
+wa_chk('MSG_POLITICA_SIN_DATOS es texto llano: dice que falta aplicar la migracion 027 y no trae SQL, nombres de tabla ni de clase',
+    defined('CobroReglas::MSG_POLITICA_SIN_DATOS') && str_contains(CobroReglas::MSG_POLITICA_SIN_DATOS, '027')
+    && !preg_match('/SQL|SELECT|cobro_politica|PDO|Exception/i', CobroReglas::MSG_POLITICA_SIN_DATOS));
+$doc = $leer('docs/modules/cobros.md');
+wa_chk('docs/modules/cobros.md tiene la subseccion "Aviso de vencimiento" con las tres rutas de soporte y las dos acciones de la bitacora',
+    str_contains($doc, "\n### Aviso de vencimiento") && str_contains($doc, 'GET /api/cobros-tenants/politica') && str_contains($doc, 'PUT /api/cobros-tenants/politica')
+    && str_contains($doc, 'PUT /api/cobros-tenants/clientes/{id}/politica') && str_contains($doc, '`POLITICA`') && str_contains($doc, '`POLITICA_EMPRESA`'));
+
+// ===========================================================================
+// Parte 3 — cobroPoliticaModel: lo general, la excepcion de cada empresa y su estado de pago (SQLite en memoria)
+// ===========================================================================
+echo "\n== Parte 3: lo que el modelo de ajustes reusa de cobroModel ==\n";
 require_once __DIR__ . '/../src/Models/cobroModel.php';
 foreach (['ORIGEN_TENANTS', 'ABIERTO'] as $constante) {
     wa_chk("cobroModel::{$constante} es publica: el modelo de ajustes la reusa para que \"cliente\" y \"cobro abierto\" signifiquen lo mismo en todas partes",
@@ -409,7 +471,7 @@ wa_chk('cobroModel::cabezaDeGrupo es publica y errMiembroDeGrupo es publica y es
     $reflejoCabeza->isPublic() && $reflejoRechazo->isPublic() && $reflejoRechazo->isStatic());
 
 if (!extension_loaded('pdo_sqlite')) {
-    echo "\n(SALTADA: la Parte 2 — pdo_sqlite no esta activo; corre con -d extension=pdo_sqlite)\n";
+    echo "\n(SALTADA: la Parte 3 — pdo_sqlite no esta activo; corre con -d extension=pdo_sqlite)\n";
     wa_fin();
 }
 require_once __DIR__ . '/../src/Models/cobroPoliticaModel.php';
@@ -460,7 +522,7 @@ $pago = static fn(int $monto): array
 /** Una excepcion con sus cinco claves (lo que no se pide, en null). */
 $cinco = static fn(array $c = []): array => array_replace(['avisar' => null, 'bloquear' => null, 'dias_gracia' => null, 'prorroga_hasta' => null, 'motivo' => null], $c);
 
-echo "\n== Parte 2: hoy() y lo general ==\n";
+echo "\n== Parte 3: hoy() y lo general ==\n";
 wa_chk('hoy(): la fecha de RD del reloj, aunque sean las 23:59:59', $m->hoy() === '2026-12-14', $m->hoy());
 $defecto = CobroPolitica::GENERAL_POR_DEFECTO;
 wa_chk('general() sin la fila 1 devuelve los valores por defecto, con tipos reales', $m->general() === $defecto, $m->general());
@@ -491,7 +553,7 @@ wa_chk('un valor fuera de rango que se cuele (99 dias) lo rechaza la base: 500 c
 $r = $m->guardarGeneral(['aviso_dias_antes' => 3, 'aviso_texto' => null], 7);
 wa_chk('texto null y 3 dias: vuelve lo de fabrica (el texto por defecto)', $exito($r) && $m->general() === $defecto, $m->general());
 
-echo "\n== Parte 2: la excepcion de una empresa ==\n";
+echo "\n== Parte 3: la excepcion de una empresa ==\n";
 wa_chk('excepcion(): null si la empresa no tiene fila', $m->excepcion(1) === null);
 $r = $m->guardarExcepcion(1, $cinco(['avisar' => false, 'motivo' => 'x']), 7);
 wa_chk('guardarExcepcion crea la fila: cambio true, sin anterior, y la excepcion con tipos reales',
@@ -523,7 +585,7 @@ $r = $m->guardarExcepcion(1, $cinco(['dias_gracia' => 99]), 7);
 wa_chk('una gracia fuera de rango que se cuele (99) la rechaza la base: 500 con texto llano, sin fila y sin transaccion abierta',
     $falla($r, 500) && !preg_match('/SQLSTATE|constraint|cobro_politica/i', (string) $r[1]) && $m->excepcion(1) === null && $pdo->inTransaction() === false, $r);
 
-echo "\n== Parte 2: unidades() y el cobro abierto mas antiguo (RF2) ==\n";
+echo "\n== Parte 3: unidades() y el cobro abierto mas antiguo (RF2) ==\n";
 /** El cobro que devuelve cobroModel::crear (o id 0 si no se pudo, para que el chequeo de abajo lo diga). */
 $cobro = static fn(array $r): array => ($r[0] ?? '') === 'success' ? $r[1] : ['id' => 0];
 $A = $cobro($cobros->crear($nuevo(1, '2026-10', '2026-10-15'), 7));
@@ -575,7 +637,7 @@ $muchas = $medir();
 wa_chk('unidades() pide las mismas sentencias con 3 empresas que con 15: una consulta para todas, no una por empresa',
     $pocas === $muchas && count($deContador->unidades() ?? []) === 15, [$pocas, $muchas]);
 
-echo "\n== Parte 2: estadoDeEmpresa() (RF3) ==\n";
+echo "\n== Parte 3: estadoDeEmpresa() (RF3) ==\n";
 $e = $m->estadoDeEmpresa(1, 'ecf');
 wa_chk('la 1: por vencer (vence el 15, hoy es el 14), con lo general como efectivo (el bloqueo apagado) y el general que se uso',
     $e !== null && array_keys($e) === ['estado', 'efectivo', 'general']
@@ -619,7 +681,7 @@ $e = $m->estadoDeEmpresa(3, 'ecf');
 wa_chk('con una prorroga que ya paso (ayer) esta bloqueada', $e !== null && $trae($e['estado'], ['nivel' => 'bloqueada', 'bloqueada' => true]), $e);
 $m->guardarExcepcion(3, $cinco(), 7);
 
-echo "\n== Parte 2: vista() ==\n";
+echo "\n== Parte 3: vista() ==\n";
 $m->guardarExcepcion(1, $cinco(['avisar' => false, 'motivo' => 'Prefiere llamada']), 7);
 $v = $m->vista();
 $empresas = $v === null ? [] : array_column($v['empresas'], null, 'id');
@@ -643,7 +705,7 @@ wa_chk('vista(): con el bloqueo general encendido y sin gracia, cada empresa cue
 $m->guardarGeneral(['bloqueo_activo' => false, 'bloqueo_dias_gracia' => 5], 7);
 wa_chk('...y con el bloqueo apagado otra vez, lo general vuelve a ser el de fabrica', $m->general() === $defecto, $m->general());
 
-echo "\n== Parte 2: el modelo solo escribe sus dos tablas ==\n";
+echo "\n== Parte 3: el modelo solo escribe sus dos tablas ==\n";
 $huella = static fn(): string => md5((string) json_encode([
     $filas('SELECT * FROM tenants ORDER BY id'), $filas('SELECT * FROM cobros ORDER BY id'), $filas('SELECT * FROM cobro_pagos ORDER BY id'),
     $filas('SELECT * FROM cobro_excluidos ORDER BY client_id'), $filas('SELECT * FROM cobro_sin_pago ORDER BY client_id'),
@@ -660,7 +722,7 @@ $m->estadoDeEmpresa(3, 'ecf');
 wa_chk('guardar ajustes, guardar y borrar una excepcion, un rechazo y leer no tocan tenants, users, cobros, pagos, exclusiones, marcas "no paga" ni la configuracion mensual',
     $huella() === $antes);
 
-echo "\n== Parte 2: sin las tablas de la 027 (RF5): sin datos, nunca un error PHP ==\n";
+echo "\n== Parte 3: sin las tablas de la 027 (RF5): sin datos, nunca un error PHP ==\n";
 $sinTabla = static function (string $tabla) use ($reloj): cobroPoliticaModel {
     $p = cobros_politica_base();
     cobros_politica_sembrar($p);

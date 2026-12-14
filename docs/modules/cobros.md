@@ -361,6 +361,45 @@ Decisiones:
 - **FK a `tenants`.** Un tenant con cobros no se puede borrar (RESTRICT); su configuración mensual sí se va con él (CASCADE), como
   la de un cliente en las empresas.
 
+### Aviso de vencimiento
+
+Un banner dentro de la app para las empresas **app** cuya mensualidad está por vencer o ya venció, que soporte configura desde la pantalla
+*Cobros de tenants*, pestaña *Avisos* (diseño: `docs/superpowers/specs/2026-12-14-cobros-tenants-aviso-bloqueo-design.md` del repo `fiscalo`).
+Los ajustes viven en dos tablas de la **master 027**: `cobro_politica` (una sola fila, lo general) y `cobro_politica_empresa` (una fila por
+empresa que tiene una excepción; sin fila vale lo general). Las reglas puras (estado, textos, validación) están en
+`src/Utils/Cobros/CobroPolitica.php`, sin base ni reloj, y el SQL en `src/Models/cobroPoliticaModel.php`.
+
+- **El estado de pago no se guarda: se deriva.** Sale del vencimiento del cobro **abierto más antiguo** de la unidad (un cobro con saldo: uno
+  pagado o cancelado no cuenta, un abono no lo cierra y uno futuro no esconde a uno vencido), de "hoy" (hora de RD) y de los ajustes. Un pago
+  o un cambio de ajustes se nota en la siguiente consulta, sin nada que sincronizar. Niveles: `al_dia`, `por_vencer` (faltan `aviso_dias_antes`
+  días o menos, contando el día del vencimiento), `vencido` y `bloqueada`. Sin cobro abierto es `al_dia`.
+- **Quién lo ve.** Solo las empresas de tipo `app`. Una hermana de un grupo ve el estado de su **cabeza** (la unidad que se cobra); una empresa
+  marcada "No paga" (con la marca aplicando), una unidad marcada "No es un cliente" y una de integración no ven nada.
+- **Valores por defecto:** aviso activo, **3** días antes (de 1 a 30) y el texto `Tu mensualidad {cuando}. {bloqueo}`; sin la fila de lo general
+  valen esos mismos. Un texto propio puede tener hasta **500 caracteres** (cuentan caracteres, no bytes), se guarda y se pinta como **texto, nunca
+  como HTML**, y vacío vuelve al texto por defecto. Marcadores: `{cuando}` ("vence hoy", "vence mañana", "vence el 15 de diciembre (en 3 días)",
+  "venció el 15 de diciembre (hace 3 días)"), `{vence}`, `{bloqueo_desde}`, `{gracia}` y `{bloqueo}` (la frase que avisa desde cuándo no podrá
+  emitir, solo si el bloqueo está habilitado para esa empresa); uno desconocido se deja tal cual. El banner **nunca lleva montos**.
+- **Excepción por empresa:** `avisar` (`true`, `false` o `null` = lo general) y `motivo` (hasta 150 caracteres). Va en la unidad (la cabeza del
+  grupo): ponérsela a una hermana es 409 `MIEMBRO_DE_GRUPO`, con la cabeza en `data`, igual que el cobro mensual.
+- **El bloqueo de la emisión es la Entrega 2 y todavía no existe.** Las columnas de la 027 y la función de estado ya lo contemplan (nivel
+  `bloqueada`, que solo se da en el ambiente `ecf`), pero ningún endpoint de esta entrega lo enciende: con `bloqueo_activo = 0` (el valor por
+  defecto) nunca hay un `bloqueada`.
+- **Sin datos no se detiene nada.** Si las tablas de la 027 no se pueden leer (la migración no se ha corrido o la master no responde), el
+  modelo da "sin datos": no hay banner y la pantalla de soporte recibe un 500 con un texto llano que dice que falta aplicar la migración.
+  Por eso el código puede subir antes que la migración.
+
+Endpoints de soporte (solo en `/api/cobros-tenants`, con acceso global; en el ámbito de una empresa son 404):
+
+| Endpoint | Cuerpo | Responde (`data`) |
+|---|---|---|
+| `GET /api/cobros-tenants/politica` | — | `{ hoy, general: { aviso_activo, aviso_dias_antes, aviso_texto, texto_aviso_efectivo }, empresas: [{ id, nombre, ambiente, activo, vence, nivel, dias_para_vencer, dias_atraso, excepcion: { avisar, motivo } \| null }] }`: una fila por unidad app que se cobra, activas primero y por nombre, cada una con **su** ambiente |
+| `PUT /api/cobros-tenants/politica` | `{ aviso_activo?, aviso_dias_antes?, aviso_texto? }`: solo lo que cambia (al menos una clave) | lo general, como arriba (`general`) |
+| `PUT /api/cobros-tenants/clientes/{id}/politica` | `{ avisar?, motivo? }`: **reemplaza** la excepción entera (una clave ausente vale `null`); las dos en `null` la quitan | `{ client_id, excepcion: { avisar, motivo } \| null }` |
+
+Un valor inválido es 422 con el texto que lo explica. Cada cambio **que cambia algo** deja `POLITICA` o `POLITICA_EMPRESA` en la bitácora (módulo
+`cobros-tenants`, `tenant_id` 0) con el valor anterior y el nuevo; guardar lo mismo que ya había no deja fila ni cambia quién lo tocó por última vez.
+
 ## Despliegue
 
 El orden importa (regla del proyecto: **las migraciones de tenant van primero**):
@@ -385,6 +424,10 @@ El orden importa (regla del proyecto: **las migraciones de tenant van primero**)
    paga": **cada** consulta de Cobros de tenants lee `cobro_sin_pago` (la define `ORIGEN_TENANTS`), y sin la tabla todo el módulo
    responde 500. Después, `tools/verificar_migraciones_master.sql` (fila `023`). Solo cambian `cobroModel.php`, `cobroController.php` y
    `CobroReglas.php`; la web va después de la API (sus campos nuevos son obligatorios).
+10. `db/master_migrations/027_cobro_politica.sql` en la base **master**, una vez (idempotente), y después `tools/verificar_migraciones_master.sql`
+    (fila `027`). A diferencia de las anteriores **no es un requisito para subir el código**: sin sus dos tablas no hay aviso y la pestaña *Avisos*
+    dice que falta aplicarla, pero ninguna empresa deja de usar la app ni de emitir. Conviene aplicarla antes, para que la pestaña funcione desde el
+    primer momento (ver "Aviso de vencimiento").
 
 Registro de aplicación en producción: ver el final de este archivo.
 
@@ -404,6 +447,10 @@ Registro de aplicación en producción: ver el final de este archivo.
   También está en la línea base. Lo que comparte con `test_cobros.php` (traducir el DDL real y revisar saldos) vive en
   `tools/cobros_test_lib.php`. `--fixtures=<carpeta>` vuelca sus respuestas para `fiscalo-react/scripts/test-cobros-tenants.ts`.
 - `php tools/check_tenant_schema_orden.php` compara también la master 021 con `db/master_schema.sql`.
+- `php tools/test_cobros_politica.php`: el aviso de vencimiento (master 027): su migración y su registro; las reglas puras de `CobroPolitica` (la
+  tabla de días, los bordes de fin de mes, de año y del 29 de febrero, la prórroga, los textos); las rutas de soporte en el controlador, y el
+  modelo real contra SQLite con las tablas traducidas de `db/master_schema.sql` (el cobro abierto más antiguo, los grupos, la marca "No paga", las
+  unidades excluidas y "sin datos" cuando faltan las tablas). Los helpers de la base de pruebas viven en `tools/cobros_test_lib.php`.
 
 ## Límites conocidos
 

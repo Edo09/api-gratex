@@ -5,6 +5,8 @@ header("Access-Control-Allow-Methods: GET, POST, OPTIONS, PUT, DELETE");
 header("Allow: GET, POST, OPTIONS, PUT, DELETE");
 header('content-type: application/json; charset=utf-8');
 require_once(__DIR__ . '/../Models/cobroModel.php');
+require_once(__DIR__ . '/../Models/cobroPoliticaModel.php');
+require_once(__DIR__ . '/../Utils/Cobros/CobroPolitica.php');
 require_once(__DIR__ . '/../Middleware/AuthMiddleware.php');
 require_once(__DIR__ . '/../Utils/InputSanitizer.php');
 require_once(__DIR__ . '/../RequestContext.php');
@@ -47,7 +49,11 @@ require_once(__DIR__ . '/../AccesoGlobal.php');
  *                          cobro mensual y lo que deben, una fila por unidad de cobro (un grupo es la fila de su cabeza);
  *                          ?excluidos=1 trae tambien las unidades que no se cobran) y
  *                          PUT /api/cobros-tenants/clientes/{id}/excluido (quitar un tenant de la lista de clientes, o devolverlo) y
- *                          PUT /api/cobros-tenants/clientes/{id}/paga (marcar que una empresa de un grupo paga o no la mensualidad).
+ *                          PUT /api/cobros-tenants/clientes/{id}/paga (marcar que una empresa de un grupo paga o no la mensualidad) y
+ *                          el aviso de vencimiento (docs/modules/cobros.md, "Aviso de vencimiento"):
+ *                          GET /api/cobros-tenants/politica (los ajustes y cada empresa con su estado de pago de hoy),
+ *                          PUT /api/cobros-tenants/politica (cambiar lo general: el aviso) y
+ *                          PUT /api/cobros-tenants/clientes/{id}/politica (la excepcion de una empresa).
  *
  * El modulo se exige SIEMPRE, aunque PERMISSIONS_ENFORCE este en modo sombra (como
  * posAdminController): son cuentas por cobrar de la empresa, con datos de contacto de sus
@@ -328,6 +334,79 @@ try {
                 ]);
             }
             cobrosResponder($r[1]);
+            break;
+
+        case 'politica':
+            // Los ajustes del aviso de vencimiento y cada empresa APP con su estado de pago de hoy (pestana Avisos): solo en la
+            // plataforma. Sin las tablas de la migracion 027 no hay datos: un 500 con texto llano, nunca un error PHP.
+            if (!$ambitoTenants) {
+                cobrosResponderError(['error', CobroReglas::MSG_RUTA, 404]);
+                break;
+            }
+            $vista = (new cobroPoliticaModel())->vista();
+            if ($vista === null) {
+                cobrosResponderError(['error', CobroReglas::MSG_POLITICA_SIN_DATOS, 500]);
+                break;
+            }
+            cobrosResponder($vista);
+            break;
+
+        case 'politica_guardar':
+            // Cambiar lo general del aviso (activo, dias antes, texto): solo en la plataforma. Solo viajan las claves que cambian.
+            // Lo que no cambia nada no deja fila en la bitacora.
+            if (!$ambitoTenants) {
+                cobrosResponderError(['error', CobroReglas::MSG_RUTA, 404]);
+                break;
+            }
+            $v = CobroPolitica::validarGeneral($body);
+            if ($v[0] !== 'success') {
+                cobrosResponderError($v);
+                break;
+            }
+            $r = (new cobroPoliticaModel())->guardarGeneral($v[1], $usuarioId);
+            if ($r[0] !== 'success') {
+                cobrosResponderError($r);
+                break;
+            }
+            if ($r[1]['cambio']) {
+                cobrosAuditar([
+                    'action' => 'POLITICA',
+                    'entity_type' => 'cobro_politica', 'entity_id' => 1,
+                    'old_values' => $r[1]['anterior'], 'new_values' => $r[1]['general'],
+                    'description' => 'Configuración del aviso de vencimiento de la mensualidad modificada.',
+                ]);
+            }
+            cobrosResponder(CobroPolitica::generalParaApi($r[1]['general']));
+            break;
+
+        case 'politica_empresa':
+            // La excepcion de UNA empresa (avisar o no, y por que): solo en la plataforma. Reemplaza la excepcion entera; sin nada
+            // que ponerle vuelve a lo general. Una hermana de un grupo se rechaza (409): la excepcion va en su cabeza.
+            if (!$ambitoTenants) {
+                cobrosResponderError(['error', CobroReglas::MSG_RUTA, 404]);
+                break;
+            }
+            $v = CobroPolitica::validarExcepcion($body, $modelo->hoy());
+            if ($v[0] !== 'success') {
+                cobrosResponderError($v);
+                break;
+            }
+            $r = (new cobroPoliticaModel())->guardarExcepcion($ruta['client_id'], $v[1], $usuarioId);
+            if ($r[0] !== 'success') {
+                cobrosResponderError($r);
+                break;
+            }
+            if ($r[1]['cambio']) {
+                cobrosAuditar([
+                    'action' => 'POLITICA_EMPRESA',
+                    'entity_type' => 'cobro_politica_empresa', 'entity_id' => $ruta['client_id'],
+                    'old_values' => $r[1]['anterior'], 'new_values' => $r[1]['excepcion'],
+                    'description' => $r[1]['excepcion'] === null
+                        ? 'La empresa ' . $ruta['client_id'] . ' vuelve a lo general en el aviso de vencimiento (se quitó su excepción).'
+                        : 'Excepción de aviso de vencimiento de la empresa ' . $ruta['client_id'] . ($r[1]['anterior'] === null ? ' puesta.' : ' modificada.'),
+                ]);
+            }
+            cobrosResponder(['client_id' => $ruta['client_id'], 'excepcion' => CobroPolitica::excepcionParaApi($r[1]['excepcion'])]);
             break;
 
         case 'crear':
