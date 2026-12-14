@@ -395,27 +395,121 @@ wa_chk('validarGeneral: un texto que no es texto (un arreglo) da 422', $es422(Co
 wa_chk('validarGeneral: varias claves a la vez devuelven solo las que llegaron',
     CobroPolitica::validarGeneral($cuerpo(['aviso_activo' => false, 'aviso_dias_antes' => 7, 'otra' => 'x'])) === ['success', ['aviso_activo' => false, 'aviso_dias_antes' => 7]]);
 wa_chk('validarGeneral: un cuerpo sin ninguna clave conocida da 422', $es422(CobroPolitica::validarGeneral($cuerpo([]))) && $es422(CobroPolitica::validarGeneral($cuerpo(['otra' => 1]))));
-foreach ([[true, true], [false, false], [null, null]] as [$entra, $sale]) {
-    wa_chk('validarExcepcion: avisar ' . json_encode($entra), CobroPolitica::validarExcepcion($cuerpo(['avisar' => $entra]), '2026-12-14') === ['success', ['avisar' => $sale, 'motivo' => null]]);
+
+// --- validarGeneral(): los campos del bloqueo (Entrega 2) -------------------------------------------------------------------
+foreach ([5, '5', 0, '0', 60, '60', ' 7 '] as $bueno) {
+    $r = CobroPolitica::validarGeneral($cuerpo(['bloqueo_dias_gracia' => $bueno]));
+    wa_chk('validarGeneral: bloqueo_dias_gracia ' . json_encode($bueno) . ' es valido (0 a 60) y devuelve solo esa clave', $r === ['success', ['bloqueo_dias_gracia' => (int) trim((string) $bueno)]], $r);
 }
-wa_chk("validarExcepcion: avisar 'quizá' da 422", $es422(CobroPolitica::validarExcepcion($cuerpo(['avisar' => 'quizá']), '2026-12-14')));
-wa_chk('validarExcepcion: las claves ausentes valen null (reemplaza la excepcion entera)',
-    CobroPolitica::validarExcepcion($cuerpo([]), '2026-12-14') === ['success', ['avisar' => null, 'motivo' => null]]
-    && CobroPolitica::validarExcepcion($cuerpo(['motivo' => '  Paga tarde  ']), '2026-12-14') === ['success', ['avisar' => null, 'motivo' => 'Paga tarde']]);
+foreach ([-1, 61, 5.5, '5.5', '', null, 'abc', true, '-1', [], 1000, '1000'] as $malo) {
+    wa_chk('validarGeneral: bloqueo_dias_gracia ' . json_encode($malo) . ' da 422', $es422(CobroPolitica::validarGeneral($cuerpo(['bloqueo_dias_gracia' => $malo]))));
+}
+foreach ([[true, true], [false, false], ['si', true], ['0', false], [1, true]] as [$entra, $sale]) {
+    wa_chk('validarGeneral: bloqueo_activo ' . json_encode($entra), CobroPolitica::validarGeneral($cuerpo(['bloqueo_activo' => $entra])) === ['success', ['bloqueo_activo' => $sale]]);
+}
+foreach (['quizá', null, 2, []] as $malo) {
+    wa_chk('validarGeneral: bloqueo_activo ' . json_encode($malo) . ' da 422', $es422(CobroPolitica::validarGeneral($cuerpo(['bloqueo_activo' => $malo]))));
+}
+wa_chk('validarGeneral: un bloqueo_texto de 500 ñ es valido y uno de 501 da 422 (el limite cuenta caracteres, no bytes)',
+    CobroPolitica::validarGeneral($cuerpo(['bloqueo_texto' => str_repeat('ñ', 500)])) === ['success', ['bloqueo_texto' => str_repeat('ñ', 500)]]
+    && $es422(CobroPolitica::validarGeneral($cuerpo(['bloqueo_texto' => str_repeat('ñ', 501)]))));
+foreach (['', '   ', null] as $vacio) {
+    wa_chk('validarGeneral: bloqueo_texto ' . json_encode($vacio) . ' vuelve al texto por defecto (null)', CobroPolitica::validarGeneral($cuerpo(['bloqueo_texto' => $vacio])) === ['success', ['bloqueo_texto' => null]]);
+}
+wa_chk('validarGeneral: un bloqueo_texto que no es texto (un arreglo) da 422', $es422(CobroPolitica::validarGeneral($cuerpo(['bloqueo_texto' => ['x']]))));
+wa_chk('validarGeneral: el aviso y el bloqueo juntos devuelven solo las claves que llegaron, el aviso primero',
+    CobroPolitica::validarGeneral($cuerpo(['bloqueo_texto' => 'Paga ya', 'aviso_dias_antes' => 7, 'bloqueo_activo' => true, 'bloqueo_dias_gracia' => 3, 'otra' => 1]))
+        === ['success', ['aviso_dias_antes' => 7, 'bloqueo_activo' => true, 'bloqueo_dias_gracia' => 3, 'bloqueo_texto' => 'Paga ya']]);
+
+// --- validarExcepcion(): las CINCO claves (RF6) -----------------------------------------------------------------------------
+$hoyRD = '2026-12-14';
+$nulas = ['avisar' => null, 'bloquear' => null, 'dias_gracia' => null, 'prorroga_hasta' => null, 'motivo' => null];
+/** El cuerpo de una excepcion con las cinco claves (la clave tiene que venir, aunque sea null); $c cambia lo que haga falta. */
+$excepcion = static fn(array $c = []): object => (object) array_replace($nulas, $c);
+/** Lo que devuelve el validador para un cuerpo valido: las cinco claves, en el orden de la base. */
+$salida = static fn(array $c = []): array => ['success', array_replace($nulas, $c)];
+foreach ([[true, true], [false, false], [null, null]] as [$entra, $sale]) {
+    wa_chk('validarExcepcion: avisar ' . json_encode($entra), CobroPolitica::validarExcepcion($excepcion(['avisar' => $entra]), $hoyRD) === $salida(['avisar' => $sale]));
+}
+wa_chk("validarExcepcion: avisar 'quizá' da 422", $es422(CobroPolitica::validarExcepcion($excepcion(['avisar' => 'quizá']), $hoyRD)));
+foreach ([[true, true], [false, false], [null, null], ['si', true], ['0', false]] as [$entra, $sale]) {
+    wa_chk('validarExcepcion: bloquear ' . json_encode($entra), CobroPolitica::validarExcepcion($excepcion(['bloquear' => $entra]), $hoyRD) === $salida(['bloquear' => $sale]));
+}
+foreach (['quizá', 2, []] as $malo) {
+    wa_chk('validarExcepcion: bloquear ' . json_encode($malo) . ' da 422', $es422(CobroPolitica::validarExcepcion($excepcion(['bloquear' => $malo]), $hoyRD)));
+}
+foreach ([[null, null], [0, 0], [7, 7], ['7', 7], [60, 60], [' 7 ', 7]] as [$entra, $sale]) {
+    wa_chk('validarExcepcion: dias_gracia ' . json_encode($entra) . ' (el 0 es una gracia de 0, no "lo general")',
+        CobroPolitica::validarExcepcion($excepcion(['dias_gracia' => $entra]), $hoyRD) === $salida(['dias_gracia' => $sale]));
+}
+foreach ([-1, 61, 5.5, '5.5', '', 'abc', true, [], '-1'] as $malo) {
+    wa_chk('validarExcepcion: dias_gracia ' . json_encode($malo) . ' da 422', $es422(CobroPolitica::validarExcepcion($excepcion(['dias_gracia' => $malo]), $hoyRD)));
+}
+foreach (['2026-12-23', '2026-12-14', '2099-01-01'] as $buena) {
+    wa_chk("validarExcepcion: prorroga_hasta {$buena} es valida (hoy, el 2026-12-14, cuenta: es inclusive)",
+        CobroPolitica::validarExcepcion($excepcion(['prorroga_hasta' => $buena]), $hoyRD) === $salida(['prorroga_hasta' => $buena]));
+}
+foreach (['', '   ', null] as $vacia) {
+    wa_chk('validarExcepcion: prorroga_hasta ' . json_encode($vacia) . ' es "sin prorroga" (null)', CobroPolitica::validarExcepcion($excepcion(['prorroga_hasta' => $vacia]), $hoyRD) === $salida());
+}
+foreach (['2026-12-13', '2026-02-30', '2026-12-1', '23/12/2026', 20261223, '2026-12-23 ', ' 2026-12-23', '2026-12-23T00:00:00', true, [], '1999-12-31', '2101-01-01'] as $mala) {
+    wa_chk('validarExcepcion: prorroga_hasta ' . json_encode($mala) . ' da 422 (no es una fecha AAAA-MM-DD real de hoy en adelante)',
+        $es422(CobroPolitica::validarExcepcion($excepcion(['prorroga_hasta' => $mala]), $hoyRD)));
+}
+wa_chk('validarExcepcion: la prorroga se compara con el "hoy" que se le pasa (no con el reloj): con hoy el 20, el 19 da 422 y el 20 vale',
+    $es422(CobroPolitica::validarExcepcion($excepcion(['prorroga_hasta' => '2026-12-19']), '2026-12-20'))
+    && CobroPolitica::validarExcepcion($excepcion(['prorroga_hasta' => '2026-12-20']), '2026-12-20') === $salida(['prorroga_hasta' => '2026-12-20']));
+foreach (array_keys($nulas) as $falta) {
+    $r = CobroPolitica::validarExcepcion((object) array_diff_key($nulas, [$falta => true]), $hoyRD);
+    wa_chk("validarExcepcion: un cuerpo sin la clave {$falta} da 422 (la excepcion trae las cinco: lo ausente ya no vale \"lo general\")", $es422($r), $r);
+}
+wa_chk('validarExcepcion: {} y {"bloquear": true} dan 422 (antes quitaban la excepcion entera y respondian 200)',
+    $es422(CobroPolitica::validarExcepcion($cuerpo([]), $hoyRD)) && $es422(CobroPolitica::validarExcepcion($cuerpo(['bloquear' => true]), $hoyRD)));
+wa_chk('validarExcepcion: el cuerpo de la pantalla de la Entrega 1 (solo avisar y motivo) da 422: una pestana vieja no borra en silencio el bloqueo ni la prorroga',
+    $es422(CobroPolitica::validarExcepcion($cuerpo(['avisar' => false, 'motivo' => 'Paga tarde']), $hoyRD)));
+wa_chk('validarExcepcion: las cinco claves en null son validas (asi se quita una excepcion) y una clave de mas se ignora',
+    CobroPolitica::validarExcepcion($excepcion(), $hoyRD) === $salida() && CobroPolitica::validarExcepcion($excepcion(['otra' => 1]), $hoyRD) === $salida());
+wa_chk('validarExcepcion: un cuerpo completo devuelve las cinco claves en orden, con el motivo recortado',
+    CobroPolitica::validarExcepcion($excepcion(['avisar' => true, 'bloquear' => true, 'dias_gracia' => 0, 'prorroga_hasta' => '2026-12-23', 'motivo' => '  Paga tarde  ']), $hoyRD)
+        === ['success', ['avisar' => true, 'bloquear' => true, 'dias_gracia' => 0, 'prorroga_hasta' => '2026-12-23', 'motivo' => 'Paga tarde']]);
 wa_chk('validarExcepcion: un motivo de 150 caracteres es valido y uno de 151 da 422',
-    CobroPolitica::validarExcepcion($cuerpo(['motivo' => str_repeat('a', 150)]), '2026-12-14')[0] === 'success'
-    && $es422(CobroPolitica::validarExcepcion($cuerpo(['motivo' => str_repeat('a', 151)]), '2026-12-14')));
+    CobroPolitica::validarExcepcion($excepcion(['motivo' => str_repeat('a', 150)]), $hoyRD)[0] === 'success'
+    && $es422(CobroPolitica::validarExcepcion($excepcion(['motivo' => str_repeat('a', 151)]), $hoyRD)));
+wa_chk('validarExcepcion: un motivo en blanco es null', CobroPolitica::validarExcepcion($excepcion(['motivo' => '   ']), $hoyRD) === $salida());
+
+// --- validarSimulacion(): la consulta de GET /politica?bloqueo_activo=1&dias_gracia=5 ---------------------------------------
+$simOk = static fn(?bool $activo, ?int $gracia): array => ['success', ['bloqueo_activo' => $activo, 'bloqueo_dias_gracia' => $gracia]];
+wa_chk('validarSimulacion: bloqueo_activo=1 y dias_gracia=5 de la consulta', CobroPolitica::validarSimulacion(['bloqueo_activo' => '1', 'dias_gracia' => '5']) === $simOk(true, 5));
+wa_chk('validarSimulacion: sin nada en la consulta (la vista normal) los dos van null', CobroPolitica::validarSimulacion([]) === $simOk(null, null));
+wa_chk('validarSimulacion: con una sola clave la otra queda null, y lo demas de la consulta se ignora',
+    CobroPolitica::validarSimulacion(['dias_gracia' => '0', 'otra' => 'x']) === $simOk(null, 0) && CobroPolitica::validarSimulacion(['bloqueo_activo' => 'no']) === $simOk(false, null));
+foreach (['true' => true, 'false' => false, '0' => false, 'si' => true] as $texto => $valor) {
+    wa_chk("validarSimulacion: bloqueo_activo '{$texto}'", CobroPolitica::validarSimulacion(['bloqueo_activo' => $texto]) === $simOk($valor, null));
+}
+foreach ([['dias_gracia' => 'abc'], ['bloqueo_activo' => 'quizá'], ['dias_gracia' => ''], ['bloqueo_activo' => ''], ['dias_gracia' => '61'], ['dias_gracia' => '-1'],
+    ['dias_gracia' => '5.5'], ['dias_gracia' => ['5']], ['bloqueo_activo' => ['1']]] as $consulta) {
+    wa_chk('validarSimulacion: ' . json_encode($consulta) . ' da 422 (presente pero no valido; solo la clave ausente es "no simular eso")', $es422(CobroPolitica::validarSimulacion($consulta)));
+}
 
 // --- lo que se manda a la API -----------------------------------------------------------------------------------------------
 $g = CobroPolitica::generalParaApi(['aviso_activo' => '1', 'aviso_dias_antes' => '3', 'aviso_texto' => null, 'bloqueo_activo' => '0', 'bloqueo_dias_gracia' => '5', 'bloqueo_texto' => null]);
-wa_chk('generalParaApi: tipos reales y el texto efectivo es el por defecto cuando no hay texto propio',
-    $g === ['aviso_activo' => true, 'aviso_dias_antes' => 3, 'aviso_texto' => null, 'texto_aviso_efectivo' => 'Tu mensualidad {cuando}. {bloqueo}'], $g);
-$g = CobroPolitica::generalParaApi(['aviso_texto' => 'Paga ya'] + $general0);
-wa_chk('generalParaApi: con texto propio, ese es el efectivo', $trae($g, ['aviso_texto' => 'Paga ya', 'texto_aviso_efectivo' => 'Paga ya']), $g);
+wa_chk('generalParaApi: tipos reales y los dos textos efectivos son los por defecto cuando no hay texto propio',
+    $g === ['aviso_activo' => true, 'aviso_dias_antes' => 3, 'aviso_texto' => null, 'texto_aviso_efectivo' => 'Tu mensualidad {cuando}. {bloqueo}',
+        'bloqueo_activo' => false, 'bloqueo_dias_gracia' => 5, 'bloqueo_texto' => null, 'texto_bloqueo_efectivo' => CobroPolitica::TEXTO_BLOQUEO], $g);
+$g = CobroPolitica::generalParaApi(['aviso_texto' => 'Paga ya', 'bloqueo_texto' => '  Bloqueada desde el {bloqueo_desde}  ', 'bloqueo_activo' => true, 'bloqueo_dias_gracia' => 0] + $general0);
+wa_chk('generalParaApi: con textos propios, esos son los efectivos (recortados); el bloqueo encendido y la gracia 0 salen tal cual',
+    $trae($g, ['aviso_texto' => 'Paga ya', 'texto_aviso_efectivo' => 'Paga ya', 'bloqueo_texto' => 'Bloqueada desde el {bloqueo_desde}',
+        'texto_bloqueo_efectivo' => 'Bloqueada desde el {bloqueo_desde}', 'bloqueo_activo' => true, 'bloqueo_dias_gracia' => 0]), $g);
+wa_chk('generalParaApi: un bloqueo_texto en blanco es "sin texto propio": null, y el efectivo es el por defecto',
+    $trae(CobroPolitica::generalParaApi(['bloqueo_texto' => '   '] + $general0), ['bloqueo_texto' => null, 'texto_bloqueo_efectivo' => CobroPolitica::TEXTO_BLOQUEO]));
+wa_chk('generalParaApi: las claves, en orden: el aviso y despues el bloqueo',
+    array_keys($g) === ['aviso_activo', 'aviso_dias_antes', 'aviso_texto', 'texto_aviso_efectivo', 'bloqueo_activo', 'bloqueo_dias_gracia', 'bloqueo_texto', 'texto_bloqueo_efectivo'], array_keys($g));
 wa_chk('excepcionParaApi: sin fila es null', CobroPolitica::excepcionParaApi(null) === null);
-wa_chk('excepcionParaApi: una fila de la base sale con tipos reales',
-    CobroPolitica::excepcionParaApi(['client_id' => '7', 'avisar' => '0', 'motivo' => 'Paga tarde', 'bloquear' => null]) === ['avisar' => false, 'motivo' => 'Paga tarde']
-    && CobroPolitica::excepcionParaApi(['avisar' => null, 'motivo' => null]) === ['avisar' => null, 'motivo' => null]);
+wa_chk('excepcionParaApi: una fila de la base sale con las cinco claves, en orden y con tipos reales (la fecha sin hora, la gracia 0 sigue siendo 0)',
+    CobroPolitica::excepcionParaApi(['client_id' => '7', 'avisar' => '0', 'bloquear' => '1', 'dias_gracia' => '2', 'prorroga_hasta' => '2026-12-23 00:00:00', 'motivo' => 'Paga tarde'])
+        === ['avisar' => false, 'bloquear' => true, 'dias_gracia' => 2, 'prorroga_hasta' => '2026-12-23', 'motivo' => 'Paga tarde']
+    && CobroPolitica::excepcionParaApi(['avisar' => null, 'motivo' => null]) === $nulas
+    && CobroPolitica::excepcionParaApi(['bloquear' => '0', 'dias_gracia' => '0']) === ['avisar' => null, 'bloquear' => false, 'dias_gracia' => 0, 'prorroga_hasta' => null, 'motivo' => null]);
 
 // ===========================================================================
 // Parte 2 — Las rutas de soporte y su cableado en el controlador (el texto del codigo: el controlador no corre sin servidor).
@@ -447,8 +541,13 @@ foreach (['politica', 'politica_guardar', 'politica_empresa'] as $nombre) {
 }
 $t = $caso('politica');
 wa_chk("GET politica: responde la vista del modelo y, sin datos (la 027 no esta aplicada), un 500 con el texto llano de CobroReglas::MSG_POLITICA_SIN_DATOS",
-    str_contains($t, '->vista()') && str_contains($t, 'new cobroPoliticaModel(') && str_contains($t, '=== null')
+    str_contains($t, '->vista(') && str_contains($t, 'new cobroPoliticaModel(') && str_contains($t, '=== null')
     && str_contains($t, 'CobroReglas::MSG_POLITICA_SIN_DATOS, 500') && str_contains($t, 'cobrosResponder($vista)'), $t);
+$iSimulacion = strpos($t, 'CobroPolitica::validarSimulacion($_GET)');
+$iVista = strpos($t, '->vista(');
+wa_chk("GET politica: valida la consulta con CobroPolitica::validarSimulacion(\$_GET) ANTES de pedir la vista, un 422 sale por cobrosResponderError, y la vista se pide con la simulacion ya validada (nunca con la consulta cruda)",
+    $iSimulacion !== false && $iVista !== false && $iSimulacion < $iVista && str_contains($t, 'cobrosResponderError($sim)') && str_contains($t, '->vista($sim[1])')
+    && strpos($t, 'cobrosResponderError($sim)') < $iVista && !str_contains($t, '->vista($_GET'), $t);
 $t = $caso('politica_guardar');
 $iAuditar = strpos($t, 'cobrosAuditar(');
 wa_chk("PUT politica: valida el cuerpo con CobroPolitica::validarGeneral, guarda con el modelo y un error del modelo sale por cobrosResponderError",
@@ -458,6 +557,8 @@ wa_chk("PUT politica: la bitacora es POLITICA sobre cobro_politica con el valor 
     $iAuditar !== false && substr_count($t, 'cobrosAuditar(') === 1 && str_contains($t, "'action' => 'POLITICA'") && str_contains($t, "'entity_type' => 'cobro_politica'")
     && str_contains($t, "'old_values'") && str_contains($t, "'new_values'") && strpos($t, "if (\$r[1]['cambio'])") !== false && strpos($t, "if (\$r[1]['cambio'])") < $iAuditar
     && str_contains($t, 'cobrosResponder(CobroPolitica::generalParaApi('), $t);
+wa_chk('PUT politica: la descripcion de la bitacora dice que es del aviso Y del bloqueo de la emision (el cambio que enciende el bloqueo no se anota como un simple aviso)',
+    str_contains($t, 'aviso de vencimiento y del bloqueo de la emisión'), $t);
 $t = $caso('politica_empresa');
 $iAuditar = strpos($t, 'cobrosAuditar(');
 wa_chk("PUT clientes/{id}/politica: valida el cuerpo con CobroPolitica::validarExcepcion (con la fecha de hoy), guarda con el modelo y un error del modelo sale por cobrosResponderError",
@@ -467,6 +568,8 @@ wa_chk("PUT clientes/{id}/politica: la bitacora es POLITICA_EMPRESA sobre cobro_
     $iAuditar !== false && substr_count($t, 'cobrosAuditar(') === 1 && str_contains($t, "'action' => 'POLITICA_EMPRESA'") && str_contains($t, "'entity_type' => 'cobro_politica_empresa'")
     && str_contains($t, "'old_values'") && str_contains($t, "'new_values'") && strpos($t, "if (\$r[1]['cambio'])") !== false && strpos($t, "if (\$r[1]['cambio'])") < $iAuditar
     && str_contains($t, "'client_id' => \$ruta['client_id']") && str_contains($t, 'CobroPolitica::excepcionParaApi('), $t);
+wa_chk('PUT clientes/{id}/politica: la descripcion de la bitacora dice que es del aviso y del bloqueo de la emision',
+    substr_count($t, 'aviso de vencimiento y del bloqueo de la emisión') === 2, $t);
 wa_chk('MSG_POLITICA_SIN_DATOS es texto llano: dice que falta aplicar la migracion 027 y no trae SQL, nombres de tabla ni de clase',
     defined('CobroReglas::MSG_POLITICA_SIN_DATOS') && str_contains(CobroReglas::MSG_POLITICA_SIN_DATOS, '027')
     && !preg_match('/SQL|SELECT|cobro_politica|PDO|Exception/i', CobroReglas::MSG_POLITICA_SIN_DATOS));
@@ -474,6 +577,10 @@ $doc = $leer('docs/modules/cobros.md');
 wa_chk('docs/modules/cobros.md tiene la subseccion "Aviso de vencimiento" con las tres rutas de soporte y las dos acciones de la bitacora',
     str_contains($doc, "\n### Aviso de vencimiento") && str_contains($doc, 'GET /api/cobros-tenants/politica') && str_contains($doc, 'PUT /api/cobros-tenants/politica')
     && str_contains($doc, 'PUT /api/cobros-tenants/clientes/{id}/politica') && str_contains($doc, '`POLITICA`') && str_contains($doc, '`POLITICA_EMPRESA`'));
+wa_chk('docs/modules/cobros.md documenta los campos del bloqueo (general, excepcion y estado de cada empresa), la simulacion de la consulta y que la excepcion trae las cinco claves',
+    str_contains($doc, '`bloqueo_activo`') && str_contains($doc, '`bloqueo_dias_gracia`') && str_contains($doc, '`bloqueo_texto`') && str_contains($doc, '`texto_bloqueo_efectivo`')
+    && str_contains($doc, '`bloquear`') && str_contains($doc, '`dias_gracia`') && str_contains($doc, '`prorroga_hasta`') && str_contains($doc, '`bloquearia_desde`')
+    && str_contains($doc, 'politica?bloqueo_activo=1&dias_gracia=5') && str_contains($doc, 'cinco claves'));
 
 echo "\n== Parte 2: el endpoint del banner (GET /api/aviso-pago) ==\n";
 /** El codigo de un archivo PHP sin comentarios: lo que dice un comentario no cuenta como lo que hace el codigo. */
@@ -636,6 +743,22 @@ wa_chk('un valor fuera de rango que se cuele (99 dias) lo rechaza la base: 500 c
     $falla($r, 500) && !preg_match('/SQLSTATE|constraint|cobro_politica/i', (string) $r[1]) && $m->general()['aviso_dias_antes'] === 30 && $pdo->inTransaction() === false, $r);
 $r = $m->guardarGeneral(['aviso_dias_antes' => 3, 'aviso_texto' => null], 7);
 wa_chk('texto null y 3 dias: vuelve lo de fabrica (el texto por defecto)', $exito($r) && $m->general() === $defecto, $m->general());
+$bloqueoNuevo = array_replace($defecto, ['bloqueo_activo' => true, 'bloqueo_dias_gracia' => 3, 'bloqueo_texto' => 'Paga ya: vencio el {vence}']);
+$r = $m->guardarGeneral(['bloqueo_activo' => true, 'bloqueo_dias_gracia' => 3, 'bloqueo_texto' => 'Paga ya: vencio el {vence}'], 7);
+wa_chk('guardarGeneral con los campos del bloqueo: cambio true, el anterior con el bloqueo apagado y 5 de gracia, lo general con lo nuevo (la bitacora lleva los seis campos en old_values y new_values)',
+    $exito($r) && $r[1] === ['anterior' => $defecto, 'general' => $bloqueoNuevo, 'cambio' => true] && array_keys($r[1]['general']) === array_keys($defecto), $r);
+wa_chk('...y general() lo lee con tipos reales: bloqueo_activo booleano, la gracia entera y el texto', $m->general() === $bloqueoNuevo, $m->general());
+$r = $m->guardarGeneral(['bloqueo_activo' => true, 'bloqueo_dias_gracia' => 3, 'bloqueo_texto' => 'Paga ya: vencio el {vence}'], 8);
+wa_chk('repetir lo del bloqueo: cambio false, y no escribe (sigue figurando el 7)',
+    $exito($r) && $r[1]['cambio'] === false && (int) $filas('SELECT user_id FROM cobro_politica')[0]['user_id'] === 7, $r);
+$r = $m->guardarGeneral(['bloqueo_dias_gracia' => 0], 8);
+wa_chk('una gracia de 0 se guarda como 0 (no vuelve a 5) y no pisa el resto del bloqueo',
+    $exito($r) && $r[1]['cambio'] === true && $m->general() === array_replace($bloqueoNuevo, ['bloqueo_dias_gracia' => 0]), $m->general());
+$r = $m->guardarGeneral(['bloqueo_dias_gracia' => 61], 7);
+wa_chk('una gracia fuera de rango que se cuele (61) la rechaza la base: 500 con texto llano, nada cambia y no queda una transaccion abierta',
+    $falla($r, 500) && !preg_match('/SQLSTATE|constraint|cobro_politica/i', (string) $r[1]) && $m->general()['bloqueo_dias_gracia'] === 0 && $pdo->inTransaction() === false, $r);
+$r = $m->guardarGeneral(['bloqueo_activo' => false, 'bloqueo_dias_gracia' => 5, 'bloqueo_texto' => null], 7);
+wa_chk('apagar el bloqueo, 5 de gracia y sin texto propio: vuelve lo de fabrica', $exito($r) && $m->general() === $defecto, $m->general());
 
 echo "\n== Parte 3: la excepcion de una empresa ==\n";
 wa_chk('excepcion(): null si la empresa no tiene fila', $m->excepcion(1) === null);
@@ -704,6 +827,12 @@ $u = $m->unidades();
 wa_chk('una unidad inactiva sale al final y con activo false',
     $u !== null && array_column($u, 'id') === [3, 1, 2] && $u[2]['activo'] === false, $u);
 $pdo->exec('UPDATE tenants SET activo = 1 WHERE id = 2');
+$pdo->exec("UPDATE tenants SET ambiente = 'PROD' WHERE id = 1");
+$pdo->exec("UPDATE tenants SET ambiente = 'cert' WHERE id = 3");
+$porId = array_column($m->unidades() ?? [], null, 'id');
+wa_chk('(M1) unidades() trae el ambiente NORMALIZADO como lo normaliza el candado (AmbienteResolver::normalize): "PROD" es ecf y "cert" es certecf; el testecf de la 2 sigue igual',
+    ($porId[1]['ambiente'] ?? '') === 'ecf' && ($porId[3]['ambiente'] ?? '') === 'certecf' && ($porId[2]['ambiente'] ?? '') === 'testecf', array_column($porId, 'ambiente', 'id'));
+$pdo->exec("UPDATE tenants SET ambiente = 'ecf' WHERE id IN (1, 3)");
 $contador = new PdoContador('sqlite::memory:');
 cobros_politica_base($contador);
 cobros_politica_sembrar($contador);
@@ -773,12 +902,15 @@ $fx['politica'] = $v;
 $empresas = $v === null ? [] : array_column($v['empresas'], null, 'id');
 wa_chk('vista(): hoy, lo general con el texto que se usara (el de fabrica), y una fila por unidad en el orden de unidades()',
     $v !== null && array_keys($v) === ['hoy', 'general', 'empresas'] && $v['hoy'] === '2026-12-14'
-    && $v['general'] === ['aviso_activo' => true, 'aviso_dias_antes' => 3, 'aviso_texto' => null, 'texto_aviso_efectivo' => 'Tu mensualidad {cuando}. {bloqueo}']
+    && $v['general'] === ['aviso_activo' => true, 'aviso_dias_antes' => 3, 'aviso_texto' => null, 'texto_aviso_efectivo' => 'Tu mensualidad {cuando}. {bloqueo}',
+        'bloqueo_activo' => false, 'bloqueo_dias_gracia' => 5, 'bloqueo_texto' => null, 'texto_bloqueo_efectivo' => CobroPolitica::TEXTO_BLOQUEO]
     && array_column($v['empresas'], 'id') === [2, 3, 1], $v);
-wa_chk('vista(): cada fila trae las claves que lee la pantalla (y ningun monto)',
-    $v !== null && array_keys($v['empresas'][0]) === ['id', 'nombre', 'ambiente', 'activo', 'vence', 'nivel', 'dias_para_vencer', 'dias_atraso', 'excepcion'], $v['empresas'][0] ?? null);
+wa_chk('vista(): cada fila trae las claves que lee la pantalla, en orden: el estado, lo que bloquearia, lo efectivo y la excepcion (y ningun monto)',
+    $v !== null && array_keys($v['empresas'][0]) === ['id', 'nombre', 'ambiente', 'activo', 'vence', 'nivel', 'dias_para_vencer', 'dias_atraso',
+        'bloquearia_desde', 'bloqueo_desde', 'bloqueada', 'efectivo', 'excepcion'], $v['empresas'][0] ?? null);
 wa_chk('vista(): la 1 por vencer con su excepcion (sin avisos), la 2 al dia con SU ambiente (testecf), la 3 vencida hace 4 dias',
-    $trae($empresas[1] ?? [], ['nivel' => 'por_vencer', 'dias_para_vencer' => 1, 'dias_atraso' => 0, 'vence' => '2026-12-15', 'excepcion' => ['avisar' => false, 'motivo' => 'Prefiere llamada']])
+    $trae($empresas[1] ?? [], ['nivel' => 'por_vencer', 'dias_para_vencer' => 1, 'dias_atraso' => 0, 'vence' => '2026-12-15',
+        'excepcion' => ['avisar' => false, 'bloquear' => null, 'dias_gracia' => null, 'prorroga_hasta' => null, 'motivo' => 'Prefiere llamada']])
     && $trae($empresas[2] ?? [], ['nivel' => 'al_dia', 'ambiente' => 'testecf', 'vence' => null, 'excepcion' => null])
     && $trae($empresas[3] ?? [], ['nivel' => 'vencido', 'dias_para_vencer' => null, 'dias_atraso' => 4, 'vence' => '2026-12-10']), $empresas);
 $r = $m->guardarGeneral(['aviso_texto' => 'Paga ya'], 7);
@@ -791,6 +923,60 @@ wa_chk('vista(): con el bloqueo general encendido y sin gracia, cada empresa cue
     ($empresas[3]['nivel'] ?? '') === 'bloqueada' && ($empresas[2]['nivel'] ?? '') === 'vencido' && ($empresas[1]['nivel'] ?? '') === 'por_vencer', array_column($empresas, 'nivel', 'id'));
 $m->guardarGeneral(['bloqueo_activo' => false, 'bloqueo_dias_gracia' => 5], 7);
 wa_chk('...y con el bloqueo apagado otra vez, lo general vuelve a ser el de fabrica', $m->general() === $defecto, $m->general());
+
+echo "\n== Parte 3: vista() con el bloqueo y la simulacion (RF6) ==\n";
+$ahora = '2026-12-21 10:00:00';
+/** La fila de una empresa en la vista (con la simulacion si se pasa), por su id. */
+$fila = static fn(?array $v, int $id): array => array_column($v['empresas'] ?? [], null, 'id')[$id] ?? [];
+$simula = static fn(?bool $activo, ?int $gracia): array => ['bloqueo_activo' => $activo, 'bloqueo_dias_gracia' => $gracia];
+$v0 = $m->vista();
+$e1 = $fila($v0, 1);
+wa_chk('el 21, sin simulacion y con el bloqueo general apagado: la 1 (vence el 15) no esta bloqueada, esta vencida hace 6 dias y dice que bloquearia desde el 21; bloqueo_desde es null (no esta habilitado)',
+    $trae($e1, ['nivel' => 'vencido', 'dias_atraso' => 6, 'bloqueada' => false, 'bloquearia_desde' => '2026-12-21', 'bloqueo_desde' => null])
+    && $e1['efectivo'] === ['aplica_aviso' => false, 'dias_antes' => 3, 'bloquea' => false, 'gracia' => 5, 'prorroga_hasta' => null], $e1);
+$v1 = $m->vista($simula(true, 5));
+$e1 = $fila($v1, 1);
+wa_chk('con la simulacion {bloqueo_activo: true, gracia 5}: la 1 sale bloqueada el 21 (el borde: atraso 6 > gracia 5), con bloqueo_desde y su efectivo; y lo general de la respuesta sigue siendo lo guardado',
+    $trae($e1, ['nivel' => 'bloqueada', 'bloqueada' => true, 'bloqueo_desde' => '2026-12-21', 'bloquearia_desde' => '2026-12-21']) && ($e1['efectivo']['bloquea'] ?? null) === true
+    && ($v1['general']['bloqueo_activo'] ?? null) === false && ($v1['general']['bloqueo_dias_gracia'] ?? null) === 5, $e1);
+$fx['politica-simulacion'] = $v1;
+$e1 = $fila($m->vista($simula(true, 6)), 1);
+wa_chk('...con una gracia de 6 la misma empresa NO esta bloqueada el 21 (atraso 6 no pasa de 6) y bloquearia desde el 22',
+    $trae($e1, ['nivel' => 'vencido', 'bloqueada' => false, 'bloqueo_desde' => '2026-12-22', 'bloquearia_desde' => '2026-12-22']), $e1);
+$e2 = $fila($v1, 2);
+wa_chk('la 2, que esta en testecf y vencida desde el 20 de noviembre, nunca sale bloqueada aunque se simule el bloqueo; bloquearia_desde si se calcula (el 26 de noviembre) y bloqueo_desde es null',
+    $trae($e2, ['ambiente' => 'testecf', 'nivel' => 'vencido', 'bloqueada' => false, 'bloqueo_desde' => null, 'bloquearia_desde' => '2026-11-26']), $e2);
+$e3 = $fila($v1, 3);
+wa_chk('la 3 (ecf, vencida desde el 10) sale bloqueada con la simulacion: bloqueo_desde el 16', $trae($e3, ['nivel' => 'bloqueada', 'bloqueada' => true, 'bloqueo_desde' => '2026-12-16']), $e3);
+wa_chk('la simulacion con las dos claves en null es la vista normal', $m->vista($simula(null, null)) === $v0);
+wa_chk('la simulacion de solo la gracia (bloqueo_activo en null) usa lo que esta guardado: con el bloqueo apagado nadie se bloquea aunque la gracia sea 0',
+    ($fila($m->vista($simula(null, 0)), 3)['bloqueada'] ?? null) === false);
+wa_chk('...y la de solo bloqueo_activo usa la gracia guardada (5): la 1 sale bloqueada y la 3 tambien',
+    ($fila($m->vista($simula(true, null)), 1)['bloqueada'] ?? null) === true && ($fila($m->vista($simula(true, null)), 3)['bloqueada'] ?? null) === true);
+$m->guardarGeneral(['bloqueo_activo' => true], 7);
+wa_chk('con el bloqueo ya encendido en lo guardado, la simulacion {bloqueo_activo: false} lo apaga solo en la vista: nadie sale bloqueada, y lo general de la respuesta sigue diciendo true',
+    ($fila($m->vista(), 3)['bloqueada'] ?? null) === true && ($fila($m->vista($simula(false, null)), 3)['bloqueada'] ?? null) === false
+    && ($m->vista($simula(false, null))['general']['bloqueo_activo'] ?? null) === true);
+$m->guardarGeneral(['bloqueo_activo' => false], 7);
+$m->guardarExcepcion(1, $cinco(['bloquear' => true, 'dias_gracia' => 0, 'motivo' => 'A prueba']), 7);
+$e1 = $fila($m->vista(), 1);
+wa_chk('una excepcion bloquear = true con gracia 0 bloquea a la 1 aunque lo general este apagado (el 16 era el primer dia): bloqueada, bloqueo_desde 2026-12-16, y su efectivo lo dice',
+    $trae($e1, ['nivel' => 'bloqueada', 'bloqueada' => true, 'bloqueo_desde' => '2026-12-16']) && ($e1['efectivo']['bloquea'] ?? null) === true && ($e1['efectivo']['gracia'] ?? null) === 0, $e1);
+$m->guardarExcepcion(1, $cinco(['bloquear' => false, 'motivo' => 'Nunca']), 7);
+wa_chk('una excepcion bloquear = false la deja libre aunque se simule el bloqueo general: la excepcion manda sobre lo general y sobre la simulacion',
+    ($fila($m->vista($simula(true, 0)), 1)['bloqueada'] ?? null) === false && ($fila($m->vista($simula(true, 0)), 3)['bloqueada'] ?? null) === true);
+$m->guardarExcepcion(1, $cinco(['dias_gracia' => 10, 'motivo' => 'Gracia propia']), 7);
+$e1 = $fila($m->vista($simula(true, 0)), 1);
+wa_chk('una excepcion con su propia gracia (10) manda sobre la gracia simulada (0): vence el 15, bloquearia desde el 26 y el 21 no esta bloqueada',
+    $trae($e1, ['bloqueada' => false, 'bloquearia_desde' => '2026-12-26', 'bloqueo_desde' => '2026-12-26']) && ($e1['efectivo']['gracia'] ?? null) === 10, $e1);
+$m->guardarExcepcion(1, $cinco(['prorroga_hasta' => '2026-12-23', 'motivo' => 'Prorroga']), 7);
+$e1 = $fila($m->vista($simula(true, 5)), 1);
+wa_chk('una prorroga hasta el 23 (inclusive) con el bloqueo simulado: el 21 no esta bloqueada y el bloqueo llega el 24',
+    $trae($e1, ['bloqueada' => false, 'bloqueo_desde' => '2026-12-24', 'bloquearia_desde' => '2026-12-24']) && ($e1['efectivo']['prorroga_hasta'] ?? null) === '2026-12-23', $e1);
+$ahora = '2026-12-24 08:00:00';
+wa_chk('...y el 24 ya esta bloqueada', ($fila($m->vista($simula(true, 5)), 1)['bloqueada'] ?? null) === true);
+$m->guardarExcepcion(1, $cinco(['avisar' => false, 'motivo' => 'Prefiere llamada']), 7);
+$ahora = '2026-12-14 23:59:59';
 
 echo "\n== Parte 3: el modelo solo escribe sus dos tablas ==\n";
 $huella = static fn(): string => md5((string) json_encode([
@@ -910,6 +1096,7 @@ $r = $avisoDe($m4, 3);
 wa_chk('con el bloqueo encendido y sin gracia, la 3 (vencida, en ecf) sale bloqueada: se muestra siempre, con el texto de bloqueo y desde cuando',
     ($r['nivel'] ?? '') === 'bloqueada' && ($r['bloqueada'] ?? null) === true && ($r['bloqueo_desde'] ?? null) === '2026-12-11'
     && str_starts_with((string) ($r['mensaje'] ?? ''), 'La emisión de comprobantes electrónicos está suspendida'), $r);
+$fx['aviso-pago-bloqueada'] = $r;
 $r = $avisoDe($m4, 3, 'testecf');
 wa_chk('...y la misma empresa en testecf solo esta vencida: el candado es de produccion, cuenta el ambiente de la peticion',
     ($r['nivel'] ?? '') === 'vencido' && ($r['bloqueada'] ?? null) === false && array_key_exists('bloqueo_desde', $r) && $r['bloqueo_desde'] === null, $r);
@@ -945,6 +1132,17 @@ wa_chk('el banner (que se pide en cada pantalla que se abre) pide las mismas sen
     $pocas4 > 0 && $pocas4 === $muchas4, [$pocas4, $muchas4]);
 
 // --- --fixtures: las respuestas reales para la prueba de contrato de la web -----------------------------------------------
+$simuladas = array_values(array_filter($fx['politica-simulacion']['empresas'] ?? [], static fn(array $e): bool => ($e['bloqueada'] ?? false) === true));
+wa_chk('--fixtures vuelca politica-simulacion: la vista simulada, con lo general sin simular y al menos una empresa bloqueada, de un ambiente ecf, con su bloqueo_desde',
+    $simuladas !== [] && ($fx['politica-simulacion']['general']['bloqueo_activo'] ?? null) === false
+    && ($simuladas[0]['ambiente'] ?? '') === 'ecf' && is_string($simuladas[0]['bloqueo_desde'] ?? null) && ($simuladas[0]['efectivo']['bloquea'] ?? null) === true, $fx['politica-simulacion'] ?? null);
+wa_chk('--fixtures vuelca aviso-pago-bloqueada: nivel bloqueada, bloqueada true y el mensaje es el texto de bloqueo',
+    ($fx['aviso-pago-bloqueada']['nivel'] ?? '') === 'bloqueada' && ($fx['aviso-pago-bloqueada']['bloqueada'] ?? null) === true
+    && str_starts_with((string) ($fx['aviso-pago-bloqueada']['mensaje'] ?? ''), 'La emisión de comprobantes electrónicos está suspendida'), $fx['aviso-pago-bloqueada'] ?? null);
+wa_chk('--fixtures: politica, politica-general y politica-excepcion ya traen los campos nuevos (el bloqueo, lo que bloquearia y las cinco claves de la excepcion)',
+    isset($fx['politica']['general']['texto_bloqueo_efectivo']) && array_key_exists('bloquearia_desde', $fx['politica']['empresas'][0] ?? [])
+    && is_array($fx['politica']['empresas'][0]['efectivo'] ?? null) && array_key_exists('bloqueo_texto', $fx['politica-general'] ?? []) && ($fx['politica-excepcion']['excepcion'] ?? null) === ['avisar' => false, 'bloquear' => null, 'dias_gracia' => null, 'prorroga_hasta' => null, 'motivo' => 'Prefiere llamada']
+    && array_key_exists('bloqueo_dias_gracia', $fx['politica-general'] ?? []), array_keys($fx));
 $carpetaFixtures = wa_arg('fixtures');
 if ($carpetaFixtures !== null && $carpetaFixtures !== '') {
     if (!is_dir($carpetaFixtures)) {

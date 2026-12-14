@@ -1,6 +1,7 @@
 <?php
 require_once __DIR__ . '/cobroModel.php';
 require_once __DIR__ . '/../MasterDatabase.php';
+require_once __DIR__ . '/../AmbienteResolver.php';
 require_once __DIR__ . '/../Utils/Cobros/CobroReglas.php';
 require_once __DIR__ . '/../Utils/Cobros/CobroPolitica.php';
 
@@ -213,7 +214,7 @@ class cobroPoliticaModel
             return array_map(static fn(array $f): array => [
                 'id' => (int) $f['id'],
                 'nombre' => (string) $f['nombre'],
-                'ambiente' => (string) $f['ambiente'],
+                'ambiente' => self::ambienteDe((string) $f['ambiente']),
                 'activo' => (int) $f['activo'] === 1,
                 'vence' => $f['vence'] !== null ? substr((string) $f['vence'], 0, 10) : null,
                 'excepcion' => $f['e_id'] !== null ? self::excepcionTipada($f) : null,
@@ -280,22 +281,37 @@ class cobroPoliticaModel
     }
 
     /**
-     * Lo que ve soporte en la pestana Avisos: hoy, lo general (con el texto que se usara) y una fila por unidad con su estado de hoy y su
-     * excepcion, cada una en SU ambiente. Sin montos. null si no hay datos.
+     * Lo que ve soporte en la pestana Avisos y bloqueo: hoy, lo general (con los dos textos que se usaran) y una fila por unidad con su
+     * estado de hoy, lo que se le aplica (`efectivo`), desde cuando se la bloquearia (`bloquearia_desde`, siempre que haya cobro),
+     * desde cuando esta bloqueada (`bloqueo_desde`, solo si el bloqueo esta habilitado para ella) y su excepcion, cada una en SU
+     * ambiente. Sin montos. null si no hay datos.
      *
+     * `$simulacion` ({bloqueo_activo: ?bool, bloqueo_dias_gracia: ?int}, de CobroPolitica::validarSimulacion) es lo que soporte esta por
+     * guardar y quiere ver: SOLO sustituye esos dos valores de lo general con que se calcula el estado de cada empresa (una clave en
+     * null deja lo guardado; la excepcion de una empresa sigue mandando sobre las dos) y no escribe nada. `general` en la respuesta
+     * es siempre lo guardado, asi la pantalla compara lo que hay con lo que habria.
+     *
+     * @param array{bloqueo_activo?: ?bool, bloqueo_dias_gracia?: ?int}|null $simulacion
      * @return array{hoy: string, general: array, empresas: list<array>}|null
      */
-    public function vista(): ?array
+    public function vista(?array $simulacion = null): ?array
     {
         $general = $this->general();
         $unidades = $this->unidades();
         if ($general === null || $unidades === null) {
             return null;
         }
+        $simulado = $general;
+        if (($simulacion['bloqueo_activo'] ?? null) !== null) {
+            $simulado['bloqueo_activo'] = (bool) $simulacion['bloqueo_activo'];
+        }
+        if (($simulacion['bloqueo_dias_gracia'] ?? null) !== null) {
+            $simulado['bloqueo_dias_gracia'] = (int) $simulacion['bloqueo_dias_gracia'];
+        }
         $hoy = $this->hoy();
         $empresas = [];
         foreach ($unidades as $u) {
-            $efectivo = CobroPolitica::efectivo($general, $u['excepcion']);
+            $efectivo = CobroPolitica::efectivo($simulado, $u['excepcion']);
             $estado = CobroPolitica::estado($u['vence'], $hoy, $u['ambiente'], $efectivo);
             $empresas[] = [
                 'id' => $u['id'],
@@ -306,6 +322,10 @@ class cobroPoliticaModel
                 'nivel' => $estado['nivel'],
                 'dias_para_vencer' => $estado['dias_para_vencer'],
                 'dias_atraso' => $estado['dias_atraso'],
+                'bloquearia_desde' => $estado['bloquearia_desde'],
+                'bloqueo_desde' => $estado['bloqueo_desde'],
+                'bloqueada' => $estado['bloqueada'],
+                'efectivo' => $efectivo,
                 'excepcion' => CobroPolitica::excepcionParaApi($u['excepcion']),
             ];
         }
@@ -365,6 +385,15 @@ class cobroPoliticaModel
             'prorroga_hasta' => ($f['prorroga_hasta'] ?? null) === null ? null : substr((string) $f['prorroga_hasta'], 0, 10),
             'motivo' => ($f['motivo'] ?? null) === null ? null : (string) $f['motivo'],
         ];
+    }
+
+    /**
+     * El ambiente de una empresa como lo cuenta el candado de la emision: emitir() lo toma de AmbienteResolver::active(), que normaliza
+     * tenants.ambiente (un alias como "prod" es ecf), y la pantalla tiene que decir «Se bloquearia» con el mismo. Sin valor se queda sin valor.
+     */
+    private static function ambienteDe(string $crudo): string
+    {
+        return AmbienteResolver::normalize($crudo) ?? $crudo;
     }
 
     /** Un valor listo para la base: los booleanos van como 1 o 0 (un false por PDO llegaria como '' y MySQL lo rechaza). */

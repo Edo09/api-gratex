@@ -380,11 +380,25 @@ empresa que tiene una excepción; sin fila vale lo general). Las reglas puras (e
   como HTML**, y vacío vuelve al texto por defecto. Marcadores: `{cuando}` ("vence hoy", "vence mañana", "vence el 15 de diciembre (en 3 días)",
   "venció el 15 de diciembre (hace 3 días)"), `{vence}`, `{bloqueo_desde}`, `{gracia}` y `{bloqueo}` (la frase que avisa desde cuándo no podrá
   emitir, solo si el bloqueo está habilitado para esa empresa); uno desconocido se deja tal cual. El banner **nunca lleva montos**.
-- **Excepción por empresa:** `avisar` (`true`, `false` o `null` = lo general) y `motivo` (hasta 150 caracteres). Va en la unidad (la cabeza del
-  grupo): ponérsela a una hermana es 409 `MIEMBRO_DE_GRUPO`, con la cabeza en `data`, igual que el cobro mensual.
-- **El bloqueo de la emisión es la Entrega 2 y todavía no existe.** Las columnas de la 027 y la función de estado ya lo contemplan (nivel
-  `bloqueada`, que solo se da en el ambiente `ecf`), pero ningún endpoint de esta entrega lo enciende: con `bloqueo_activo = 0` (el valor por
-  defecto) nunca hay un `bloqueada`.
+- **Lo general del bloqueo:** `bloqueo_activo` (por defecto **apagado**), `bloqueo_dias_gracia` (entero de **0 a 60**, por defecto **5**) y `bloqueo_texto`
+  (hasta 500 caracteres, texto plano; vacío vuelve al texto por defecto). `texto_bloqueo_efectivo` es el que se usará de verdad, con sus marcadores
+  sin sustituir (los mismos del aviso). El plazo cuenta **siempre desde el vencimiento**: para darle respiro a una empresa se usa la prórroga.
+- **Excepción por empresa:** `avisar` y `bloquear` (`true`, `false` o `null` = lo general), `dias_gracia` (`null` = lo general, o un entero de 0 a 60; el
+  `0` es una gracia de 0, no «lo general»), `prorroga_hasta` (`null`, o una fecha `AAAA-MM-DD` real que **no sea anterior a hoy** —la fecha de RD—; hasta ese
+  día, **inclusive**, no se bloquea) y `motivo` (hasta 150 caracteres). Va en la unidad (la cabeza del grupo): ponérsela a una hermana es 409
+  `MIEMBRO_DE_GRUPO`, con la cabeza en `data`, igual que el cobro mensual. **Reemplaza la excepción entera y por eso el cuerpo trae las cinco claves**
+  (`null` es un valor; una clave ausente es 422): una pantalla que no conoce una clave no la manda, y tomarla por «lo general» borraría en silencio un
+  bloqueo o una prórroga puestos desde otra. Las cinco en `null` quitan la excepción. Una prórroga ya vencida que quedó guardada no se vuelve a validar
+  (solo se valida al escribir): al guardar la excepción otra vez hay que quitarla.
+- **Qué calcula el estado de cada empresa:** `bloquearia_desde` es el primer día sin emisión **si el bloqueo estuviera encendido** (vencimiento + gracia + 1,
+  o el día siguiente a la prórroga si es más tarde; existe siempre que haya un cobro abierto, aunque la empresa esté en `testecf`); `bloqueo_desde` es lo
+  mismo pero solo si el bloqueo está **habilitado** para ella (encendido, en general o por su excepción, y en el ambiente `ecf`); `bloqueada` es que hoy ya
+  no puede emitir. `efectivo` trae lo que se le aplica: `{ aplica_aviso, dias_antes, bloquea, gracia, prorroga_hasta }`. El ambiente de cada fila es el de la
+  empresa, normalizado como lo hace la emisión (`prod` es `ecf`).
+- **Simulación.** `GET /api/cobros-tenants/politica?bloqueo_activo=1&dias_gracia=5` calcula el estado de cada empresa como si lo general del bloqueo fuera
+  eso, **sin escribir nada**: solo sustituye esos dos valores de lo general (una clave ausente deja lo guardado; la excepción de una empresa sigue mandando) y
+  `general` en la respuesta sigue siendo lo guardado. Es lo que la pantalla usa para listar a quién se bloquearía antes de pedir la confirmación de
+  encenderlo. Un valor que no vale (o presente pero vacío) es 422.
 - **Sin datos no se detiene nada.** Si las tablas de la 027 no se pueden leer (la migración no se ha corrido o la master no responde), el
   modelo da "sin datos": no hay banner y la pantalla de soporte recibe un 500 con un texto llano que dice que falta aplicar la migración.
   Por eso el código puede subir antes que la migración.
@@ -393,9 +407,9 @@ Endpoints de soporte (solo en `/api/cobros-tenants`, con acceso global; en el á
 
 | Endpoint | Cuerpo | Responde (`data`) |
 |---|---|---|
-| `GET /api/cobros-tenants/politica` | — | `{ hoy, general: { aviso_activo, aviso_dias_antes, aviso_texto, texto_aviso_efectivo }, empresas: [{ id, nombre, ambiente, activo, vence, nivel, dias_para_vencer, dias_atraso, excepcion: { avisar, motivo } \| null }] }`: una fila por unidad app que se cobra, activas primero y por nombre, cada una con **su** ambiente |
-| `PUT /api/cobros-tenants/politica` | `{ aviso_activo?, aviso_dias_antes?, aviso_texto? }`: solo lo que cambia (al menos una clave) | lo general, como arriba (`general`) |
-| `PUT /api/cobros-tenants/clientes/{id}/politica` | `{ avisar?, motivo? }`: **reemplaza** la excepción entera (una clave ausente vale `null`); las dos en `null` la quitan | `{ client_id, excepcion: { avisar, motivo } \| null }` |
+| `GET /api/cobros-tenants/politica` (opcional `?bloqueo_activo=1&dias_gracia=5`: simulación) | — | `{ hoy, general: { aviso_activo, aviso_dias_antes, aviso_texto, texto_aviso_efectivo, bloqueo_activo, bloqueo_dias_gracia, bloqueo_texto, texto_bloqueo_efectivo }, empresas: [{ id, nombre, ambiente, activo, vence, nivel, dias_para_vencer, dias_atraso, bloquearia_desde, bloqueo_desde, bloqueada, efectivo: { aplica_aviso, dias_antes, bloquea, gracia, prorroga_hasta }, excepcion: { avisar, bloquear, dias_gracia, prorroga_hasta, motivo } \| null }] }`: una fila por unidad app que se cobra, activas primero y por nombre, cada una con **su** ambiente |
+| `PUT /api/cobros-tenants/politica` | `{ aviso_activo?, aviso_dias_antes?, aviso_texto?, bloqueo_activo?, bloqueo_dias_gracia?, bloqueo_texto? }`: solo lo que cambia (al menos una clave) | lo general, como arriba (`general`) |
+| `PUT /api/cobros-tenants/clientes/{id}/politica` | `{ avisar, bloquear, dias_gracia, prorroga_hasta, motivo }`: **reemplaza** la excepción entera y las cinco claves tienen que venir (`null` = lo general; una ausente es 422); las cinco en `null` la quitan | `{ client_id, excepcion: { avisar, bloquear, dias_gracia, prorroga_hasta, motivo } \| null }` |
 
 Un valor inválido es 422 con el texto que lo explica. Cada cambio **que cambia algo** deja `POLITICA` o `POLITICA_EMPRESA` en la bitácora (módulo
 `cobros-tenants`, `tenant_id` 0) con el valor anterior y el nuevo; guardar lo mismo que ya había no deja fila ni cambia quién lo tocó por última vez.

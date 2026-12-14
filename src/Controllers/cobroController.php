@@ -52,7 +52,7 @@ require_once(__DIR__ . '/../AccesoGlobal.php');
  *                          PUT /api/cobros-tenants/clientes/{id}/paga (marcar que una empresa de un grupo paga o no la mensualidad) y
  *                          el aviso de vencimiento (docs/modules/cobros.md, "Aviso de vencimiento"):
  *                          GET /api/cobros-tenants/politica (los ajustes y cada empresa con su estado de pago de hoy),
- *                          PUT /api/cobros-tenants/politica (cambiar lo general: el aviso) y
+ *                          PUT /api/cobros-tenants/politica (cambiar lo general: el aviso y el bloqueo de la emision) y
  *                          PUT /api/cobros-tenants/clientes/{id}/politica (la excepcion de una empresa).
  *
  * El modulo se exige SIEMPRE, aunque PERMISSIONS_ENFORCE este en modo sombra (como
@@ -337,13 +337,20 @@ try {
             break;
 
         case 'politica':
-            // Los ajustes del aviso de vencimiento y cada empresa APP con su estado de pago de hoy (pestana Avisos): solo en la
-            // plataforma. Sin las tablas de la migracion 027 no hay datos: un 500 con texto llano, nunca un error PHP.
+            // Los ajustes del aviso de vencimiento y del bloqueo y cada empresa APP con su estado de pago de hoy (pestana Avisos y
+            // bloqueo): solo en la plataforma. ?bloqueo_activo=1&dias_gracia=5 simula lo que soporte esta por guardar, para ver a quien
+            // bloquearia (no escribe nada): un valor que no vale es un 422. Sin las tablas de la migracion 027 no hay datos: un 500 con
+            // texto llano, nunca un error PHP.
             if (!$ambitoTenants) {
                 cobrosResponderError(['error', CobroReglas::MSG_RUTA, 404]);
                 break;
             }
-            $vista = (new cobroPoliticaModel())->vista();
+            $sim = CobroPolitica::validarSimulacion($_GET);
+            if ($sim[0] !== 'success') {
+                cobrosResponderError($sim);
+                break;
+            }
+            $vista = (new cobroPoliticaModel())->vista($sim[1]);
             if ($vista === null) {
                 cobrosResponderError(['error', CobroReglas::MSG_POLITICA_SIN_DATOS, 500]);
                 break;
@@ -352,8 +359,8 @@ try {
             break;
 
         case 'politica_guardar':
-            // Cambiar lo general del aviso (activo, dias antes, texto): solo en la plataforma. Solo viajan las claves que cambian.
-            // Lo que no cambia nada no deja fila en la bitacora.
+            // Cambiar lo general del aviso (activo, dias antes, texto) y del bloqueo (activo, dias de gracia, texto): solo en la
+            // plataforma. Solo viajan las claves que cambian. Lo que no cambia nada no deja fila en la bitacora.
             if (!$ambitoTenants) {
                 cobrosResponderError(['error', CobroReglas::MSG_RUTA, 404]);
                 break;
@@ -373,15 +380,16 @@ try {
                     'action' => 'POLITICA',
                     'entity_type' => 'cobro_politica', 'entity_id' => 1,
                     'old_values' => $r[1]['anterior'], 'new_values' => $r[1]['general'],
-                    'description' => 'Configuración del aviso de vencimiento de la mensualidad modificada.',
+                    'description' => 'Configuración del aviso de vencimiento y del bloqueo de la emisión modificada.',
                 ]);
             }
             cobrosResponder(CobroPolitica::generalParaApi($r[1]['general']));
             break;
 
         case 'politica_empresa':
-            // La excepcion de UNA empresa (avisar o no, y por que): solo en la plataforma. Reemplaza la excepcion entera; sin nada
-            // que ponerle vuelve a lo general. Una hermana de un grupo se rechaza (409): la excepcion va en su cabeza.
+            // La excepcion de UNA empresa (avisar, bloquear, dias de gracia, prorroga y el motivo): solo en la plataforma. Reemplaza la
+            // excepcion entera, por eso el cuerpo trae las cinco claves; las cinco en null vuelven a lo general. Una hermana de un grupo
+            // se rechaza (409): la excepcion va en su cabeza.
             if (!$ambitoTenants) {
                 cobrosResponderError(['error', CobroReglas::MSG_RUTA, 404]);
                 break;
@@ -402,8 +410,8 @@ try {
                     'entity_type' => 'cobro_politica_empresa', 'entity_id' => $ruta['client_id'],
                     'old_values' => $r[1]['anterior'], 'new_values' => $r[1]['excepcion'],
                     'description' => $r[1]['excepcion'] === null
-                        ? 'La empresa ' . $ruta['client_id'] . ' vuelve a lo general en el aviso de vencimiento (se quitó su excepción).'
-                        : 'Excepción de aviso de vencimiento de la empresa ' . $ruta['client_id'] . ($r[1]['anterior'] === null ? ' puesta.' : ' modificada.'),
+                        ? 'Se quitó la excepción del aviso de vencimiento y del bloqueo de la emisión de la empresa ' . $ruta['client_id'] . ': vuelve a lo general.'
+                        : 'Excepción del aviso de vencimiento y del bloqueo de la emisión de la empresa ' . $ruta['client_id'] . ($r[1]['anterior'] === null ? ' puesta.' : ' modificada.'),
                 ]);
             }
             cobrosResponder(['client_id' => $ruta['client_id'], 'excepcion' => CobroPolitica::excepcionParaApi($r[1]['excepcion'])]);

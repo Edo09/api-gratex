@@ -62,6 +62,12 @@ final class CobroPolitica
     public const MSG_AVISAR = 'El campo «avisar» tiene que ser sí, no o lo general.';
     public const MSG_MOTIVO = 'El motivo puede tener como máximo 150 caracteres.';
     public const MSG_SIN_AJUSTES = 'No hay nada que guardar. Cambia algún ajuste e inténtalo de nuevo.';
+    public const MSG_BLOQUEO_ACTIVO = 'El campo «bloquear la emisión» tiene que ser sí o no.';
+    public const MSG_BLOQUEO_GRACIA = 'Los días de gracia tienen que ser un número entero entre 0 y 60.';
+    public const MSG_BLOQUEAR = 'El campo «bloquear» tiene que ser sí, no o lo general.';
+    public const MSG_DIAS_GRACIA = 'Los días de gracia de la empresa tienen que ser un número entero entre 0 y 60, o dejarse en lo general.';
+    public const MSG_PRORROGA = 'La prórroga tiene que ser una fecha válida (año-mes-día) de hoy en adelante.';
+    public const MSG_EXCEPCION_INCOMPLETA = 'Faltan datos de la excepción. Recarga la pantalla e inténtalo de nuevo.';
 
     private const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
 
@@ -249,7 +255,8 @@ final class CobroPolitica
     /**
      * El cuerpo de PUT /api/cobros-tenants/politica (solo la plataforma): lo general. Devuelve SOLO las claves que llegaron
      * (el resto no se toca) y 422 si no llego ninguna conocida. Aqui: aviso_activo (bool), aviso_dias_antes (1 a 30) y
-     * aviso_texto (hasta 500 caracteres; '' = el texto por defecto).
+     * aviso_texto (hasta 500 caracteres; '' = el texto por defecto); y del bloqueo: bloqueo_activo (bool), bloqueo_dias_gracia
+     * (0 a 60) y bloqueo_texto (hasta 500 caracteres; '' = el texto por defecto).
      *
      * @return array ['success', array] | ['error', texto, 422]
      */
@@ -277,30 +284,97 @@ final class CobroPolitica
             }
             $datos['aviso_texto'] = $texto[1];
         }
+        if (property_exists($b, 'bloqueo_activo')) {
+            $activo = CobroReglas::booleano($b->bloqueo_activo);
+            if ($activo === null) {
+                return ['error', self::MSG_BLOQUEO_ACTIVO, 422];
+            }
+            $datos['bloqueo_activo'] = $activo;
+        }
+        if (property_exists($b, 'bloqueo_dias_gracia')) {
+            $gracia = self::enteroEnRango($b->bloqueo_dias_gracia, self::GRACIA_MIN, self::GRACIA_MAX);
+            if ($gracia === null) {
+                return ['error', self::MSG_BLOQUEO_GRACIA, 422];
+            }
+            $datos['bloqueo_dias_gracia'] = $gracia;
+        }
+        if (property_exists($b, 'bloqueo_texto')) {
+            $texto = CobroReglas::texto255($b->bloqueo_texto, self::MAX_TEXTO);
+            if ($texto[0] !== 'ok') {
+                return ['error', self::MSG_TEXTO, 422];
+            }
+            $datos['bloqueo_texto'] = $texto[1];
+        }
         return $datos === [] ? ['error', self::MSG_SIN_AJUSTES, 422] : ['success', $datos];
     }
 
     /**
      * El cuerpo de PUT /api/cobros-tenants/clientes/{id}/politica (solo la plataforma): la excepcion de UNA empresa. REEMPLAZA
-     * la excepcion entera: una clave ausente vale null (lo general), y todo en null borra la fila. Aqui: avisar (true,
-     * false o null) y motivo (hasta 150 caracteres). $hoy es la fecha de RD, para validar la prorroga.
+     * la excepcion entera, y por eso las CINCO claves tienen que venir (null es un valor: «lo general»; la ausencia no): una
+     * pantalla que no conoce una clave no la manda, y tomarla por «lo general» borraria en silencio un bloqueo o una prorroga
+     * puestos desde otra. Las cinco en null borran la fila. Aqui: avisar y bloquear (true, false o null), dias_gracia (null o 0 a 60),
+     * prorroga_hasta (null, o una fecha AAAA-MM-DD real que no sea anterior a $hoy, que es la fecha de RD) y motivo (hasta
+     * 150 caracteres). Devuelve las cinco, en el orden de la base.
      *
      * @return array ['success', array] | ['error', texto, 422]
      */
     public static function validarExcepcion(object $b, string $hoy): array
     {
-        $avisar = null;
-        if (property_exists($b, 'avisar') && $b->avisar !== null) {
-            $avisar = CobroReglas::booleano($b->avisar);
-            if ($avisar === null) {
-                return ['error', self::MSG_AVISAR, 422];
+        foreach (['avisar', 'bloquear', 'dias_gracia', 'prorroga_hasta', 'motivo'] as $clave) {
+            if (!property_exists($b, $clave)) {
+                return ['error', self::MSG_EXCEPCION_INCOMPLETA, 422];
             }
         }
-        $motivo = CobroReglas::texto255($b->motivo ?? null, self::MAX_MOTIVO);
+        $avisar = self::sino($b->avisar);
+        if ($avisar[0] !== 'ok') {
+            return ['error', self::MSG_AVISAR, 422];
+        }
+        $bloquear = self::sino($b->bloquear);
+        if ($bloquear[0] !== 'ok') {
+            return ['error', self::MSG_BLOQUEAR, 422];
+        }
+        $gracia = null;
+        if ($b->dias_gracia !== null) {
+            $gracia = self::enteroEnRango($b->dias_gracia, self::GRACIA_MIN, self::GRACIA_MAX);
+            if ($gracia === null) {
+                return ['error', self::MSG_DIAS_GRACIA, 422];
+            }
+        }
+        $prorroga = self::prorroga($b->prorroga_hasta, $hoy);
+        if ($prorroga[0] !== 'ok') {
+            return ['error', self::MSG_PRORROGA, 422];
+        }
+        $motivo = CobroReglas::texto255($b->motivo, self::MAX_MOTIVO);
         if ($motivo[0] !== 'ok') {
             return ['error', self::MSG_MOTIVO, 422];
         }
-        return ['success', ['avisar' => $avisar, 'motivo' => $motivo[1]]];
+        return ['success', ['avisar' => $avisar[1], 'bloquear' => $bloquear[1], 'dias_gracia' => $gracia, 'prorroga_hasta' => $prorroga[1], 'motivo' => $motivo[1]]];
+    }
+
+    /**
+     * La consulta de GET /api/cobros-tenants/politica?bloqueo_activo=1&dias_gracia=5 (solo la plataforma): lo que soporte esta por
+     * guardar y quiere ver antes, para saber a quien bloquearia. Una clave ausente es null («no simular eso»: vale lo guardado); una
+     * presente tiene que valer, vacia tambien (la pantalla manda las dos o ninguna). El resto de la consulta se ignora.
+     *
+     * @return array ['success', ['bloqueo_activo' => ?bool, 'bloqueo_dias_gracia' => ?int]] | ['error', texto, 422]
+     */
+    public static function validarSimulacion(array $consulta): array
+    {
+        $activo = null;
+        if (($consulta['bloqueo_activo'] ?? null) !== null) {
+            $activo = CobroReglas::booleano($consulta['bloqueo_activo']);
+            if ($activo === null) {
+                return ['error', self::MSG_BLOQUEO_ACTIVO, 422];
+            }
+        }
+        $gracia = null;
+        if (($consulta['dias_gracia'] ?? null) !== null) {
+            $gracia = self::enteroEnRango($consulta['dias_gracia'], self::GRACIA_MIN, self::GRACIA_MAX);
+            if ($gracia === null) {
+                return ['error', self::MSG_BLOQUEO_GRACIA, 422];
+            }
+        }
+        return ['success', ['bloqueo_activo' => $activo, 'bloqueo_dias_gracia' => $gracia]];
     }
 
     // ------------------------------------------------------------------------
@@ -308,28 +382,43 @@ final class CobroPolitica
     // ------------------------------------------------------------------------
 
     /**
-     * Lo general tal como lo ve la pantalla de soporte (tipos reales, no los de la base) con el texto que se usara de
-     * verdad: el propio o el por defecto.
+     * Lo general tal como lo ve la pantalla de soporte (tipos reales, no los de la base) con los dos textos que se usaran de
+     * verdad (el del aviso y el del bloqueo): el propio o el por defecto, con sus marcadores sin sustituir.
      */
     public static function generalParaApi(array $general): array
     {
         $g = $general + self::GENERAL_POR_DEFECTO;
         $texto = self::textoPropio($g['aviso_texto']);
+        $textoBloqueo = self::textoPropio($g['bloqueo_texto']);
         return [
             'aviso_activo' => self::activo($g['aviso_activo']),
             'aviso_dias_antes' => (int) $g['aviso_dias_antes'],
             'aviso_texto' => $texto,
             'texto_aviso_efectivo' => $texto ?? self::TEXTO_AVISO,
+            'bloqueo_activo' => self::activo($g['bloqueo_activo']),
+            'bloqueo_dias_gracia' => (int) $g['bloqueo_dias_gracia'],
+            'bloqueo_texto' => $textoBloqueo,
+            'texto_bloqueo_efectivo' => $textoBloqueo ?? self::TEXTO_BLOQUEO,
         ];
     }
 
-    /** La excepcion de una empresa tal como la ve la pantalla de soporte; null si no tiene (lo general). */
+    /**
+     * La excepcion de una empresa tal como la ve la pantalla de soporte (las cinco claves, con tipos reales; la fecha sin hora);
+     * null si no tiene (lo general).
+     */
     public static function excepcionParaApi(?array $e): ?array
     {
         if ($e === null) {
             return null;
         }
-        return ['avisar' => self::activoONulo($e['avisar'] ?? null), 'motivo' => self::textoPropio($e['motivo'] ?? null)];
+        $prorroga = $e['prorroga_hasta'] ?? null;
+        return [
+            'avisar' => self::activoONulo($e['avisar'] ?? null),
+            'bloquear' => self::activoONulo($e['bloquear'] ?? null),
+            'dias_gracia' => ($e['dias_gracia'] ?? null) === null ? null : (int) $e['dias_gracia'],
+            'prorroga_hasta' => is_string($prorroga) && $prorroga !== '' ? substr($prorroga, 0, 10) : null,
+            'motivo' => self::textoPropio($e['motivo'] ?? null),
+        ];
     }
 
     // ------------------------------------------------------------------------
@@ -352,6 +441,28 @@ final class CobroPolitica
     private static function textoPropio(mixed $t): ?string
     {
         return is_string($t) && trim($t) !== '' ? trim($t) : null;
+    }
+
+    /** Sí, no o «lo general»: ['ok', true|false|null] (null se queda null), o ['mal'] si no se entiende. */
+    private static function sino(mixed $v): array
+    {
+        if ($v === null) {
+            return ['ok', null];
+        }
+        $b = CobroReglas::booleano($v);
+        return $b === null ? ['mal'] : ['ok', $b];
+    }
+
+    /**
+     * La prorroga de una excepcion: ['ok', null] sin prorroga (null, '' o solo espacios), ['ok', 'AAAA-MM-DD'] si es una fecha real
+     * (ni con espacios ni con hora) que no es anterior a $hoy, o ['mal']. Las comparaciones son de texto: las dos son AAAA-MM-DD.
+     */
+    private static function prorroga(mixed $v, string $hoy): array
+    {
+        if ($v === null || (is_string($v) && trim($v) === '')) {
+            return ['ok', null];
+        }
+        return CobroReglas::fechaValida($v) && $v >= $hoy ? ['ok', $v] : ['mal'];
     }
 
     /** Un entero de $min a $max (numero o texto de digitos); null si es otra cosa (3.5, '', 'abc', true, un arreglo). */
