@@ -464,4 +464,45 @@ if (!is_file($raiz . '/src/Utils/Cobros/CobroBloqueoEmision.php')) {
         substr_count($gastoTxt, 'negacion(') === 1);
 }
 
+// ===========================================================================
+// Parte 4 — La bitacora del POS lleva el texto del bloqueo
+// ===========================================================================
+echo "\n== Parte 4: la venta del POS que sale como factura simple (bitacora) ==\n";
+
+if (!is_file($raiz . '/src/Utils/Cobros/CobroBloqueoEmision.php')) {
+    wa_chk('la Parte 4 necesita src/Utils/Cobros/CobroBloqueoEmision.php (todavia no existe)', false);
+} else {
+    require_once $raiz . '/src/Utils/Cobros/CobroBloqueoEmision.php';
+    require_once $raiz . '/src/Pos/PosVenta.php';
+
+    /** PosVenta::valoresFacturaSimple (privado) con esos datos; null si el metodo no existe todavia. */
+    $valores = static function (Throwable $causa): ?array {
+        try {
+            return (new ReflectionMethod('PosVenta', 'valoresFacturaSimple'))
+                ->invoke(null, ['request_id' => 'req-1', 'turno_id' => 7], 15, '31', $causa);
+        } catch (ReflectionException) {
+            return null;
+        }
+    };
+    $base = ['request_id' => 'req-1', 'turno_id' => 7, 'factura_id' => 15, 'tipo_ecf_pedido' => '31'];
+    $r = $valores(new EcfBloqueoPagoException('tecnico', 'Texto del dueño'));
+    wa_chk('un fallo del candado de pago suma mensaje_bloqueo (el texto que ve el usuario) y la clase en causa',
+        $r === $base + ['causa' => 'EcfBloqueoPagoException', 'mensaje_bloqueo' => 'Texto del dueño'], $r);
+    $r = $valores(new EcfUsuarioException('tecnico', 'Otro fallo'));
+    wa_chk('otro fallo del usuario (EcfUsuarioException) NO suma mensaje_bloqueo: la bitacora solo guarda la clase',
+        $r === $base + ['causa' => 'EcfUsuarioException'], $r);
+    $r = $valores(new RuntimeException('/ruta/del/servidor.php: clave secreta'));
+    wa_chk('un fallo cualquiera deja los valores como hoy: el contexto, la factura, el tipo pedido y la clase; sin mensaje ni rutas',
+        $r === $base + ['causa' => 'RuntimeException'], $r);
+
+    $posTxt = $leer('src/Pos/PosVenta.php');
+    $pAccion = strpos($posTxt, '\'accion\' => \'POS_VENTA_FACTURA_SIMPLE\'');
+    $tramo = $pAccion === false ? '' : substr($posTxt, $pAccion, 400);
+    wa_chk('ventaComoFacturaSimple arma los valores del entregarVenta con self::valoresFacturaSimple($auditBase, $facturaId, $tipoEcfPedido, $causa)',
+        str_contains($tramo, '\'valores\' => self::valoresFacturaSimple($auditBase, $facturaId, $tipoEcfPedido, $causa),'), $tramo);
+    wa_chk('POS_VENTA_FACTURA_SIMPLE sigue una sola vez como accion de la bitacora', substr_count($posTxt, 'POS_VENTA_FACTURA_SIMPLE') === 1);
+    wa_chk('el catch que manda cualquier fallo de emitir a la factura simple no cambia: sigue llamando a ventaComoFacturaSimple',
+        substr_count($posTxt, 'self::ventaComoFacturaSimple(') >= 1);
+}
+
 wa_fin();

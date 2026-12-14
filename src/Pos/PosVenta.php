@@ -764,7 +764,7 @@ final class PosVenta
         self::entregarVenta($pos, $facturaId, $facturas->getFacturaItems($facturaId), null, $userId, $cobro, [
             'accion' => 'POS_VENTA_FACTURA_SIMPLE',
             'entidad' => $numero,
-            'valores' => $auditBase + ['factura_id' => $facturaId, 'tipo_ecf_pedido' => $tipoEcfPedido, 'causa' => get_class($causa)],
+            'valores' => self::valoresFacturaSimple($auditBase, $facturaId, $tipoEcfPedido, $causa),
             'descripcion' => 'La venta del POS salió como factura simple: no se pudo generar el comprobante electrónico.',
         ]);
 
@@ -783,6 +783,21 @@ final class PosVenta
             'recibo' => self::recibo($facturaId, $ancho),
             'repetida' => false,
         ];
+    }
+
+    /**
+     * Los valores del evento de bitacora de la venta que sale como factura simple: el contexto de la venta, la factura, el tipo que se pidio y la CLASE del fallo
+     * (nunca su mensaje: puede traer rutas del servidor). Solo si el fallo es el candado de pago de la emision suma ademas
+     * mensaje_bloqueo, el texto que ve el usuario: lo escribe el dueno de la plataforma (no trae rutas) y le dice a soporte por que
+     * esta caja vende sin comprobante electronico. La venta sale igual: el candado no detiene la caja.
+     */
+    private static function valoresFacturaSimple(array $auditBase, int $facturaId, string $tipoEcfPedido, Throwable $causa): array
+    {
+        $valores = $auditBase + ['factura_id' => $facturaId, 'tipo_ecf_pedido' => $tipoEcfPedido, 'causa' => get_class($causa)];
+        if ($causa instanceof EcfBloqueoPagoException) {
+            $valores['mensaje_bloqueo'] = $causa->getMensajeUsuario();
+        }
+        return $valores;
     }
 
     /** Numero que imprime la venta: el e-NCF o, en una factura simple, su numero interno. */
