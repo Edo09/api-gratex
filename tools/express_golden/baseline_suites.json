@@ -1,8 +1,8 @@
 {
     "version": 1,
-    "git_sha": "83d2f20b67b14433abe8cd29466019ddf514e3dd",
+    "git_sha": "b7a89c9270bfb7d433ffae0ab7b71599e41672cc",
     "php": "8.5",
-    "capturado": "2026-11-28T11:57:50-04:00",
+    "capturado": "2026-12-14T12:13:06-04:00",
     "suites": {
         "test_write_ahead_puro.php": {
             "total": 459,
@@ -138,7 +138,14 @@
             "estado": "OK"
         },
         "test_cobros_tenants.php": {
-            "total": 236,
+            "total": 247,
+            "fallos": 0,
+            "saltadas": 0,
+            "pinned": false,
+            "estado": "OK"
+        },
+        "test_cobros_politica.php": {
+            "total": 252,
             "fallos": 0,
             "saltadas": 0,
             "pinned": false,
