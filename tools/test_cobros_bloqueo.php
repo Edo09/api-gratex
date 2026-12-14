@@ -505,4 +505,62 @@ if (!is_file($raiz . '/src/Utils/Cobros/CobroBloqueoEmision.php')) {
         substr_count($posTxt, 'self::ventaComoFacturaSimple(') >= 1);
 }
 
+// ===========================================================================
+// Parte 5 — La documentacion del candado (texto)
+// ===========================================================================
+echo "\n== Parte 5: la documentacion del candado ==\n";
+
+/** El tramo de $t que va de $inicio hasta $hasta (o hasta el final), con los espacios y saltos de linea en uno solo y sin las negritas de markdown. */
+$tramoDoc = static function (string $t, string $inicio, string $hasta): string {
+    $i = strpos($t, $inicio);
+    if ($i === false) {
+        return '';
+    }
+    $f = strpos($t, $hasta, $i + strlen($inicio));
+    return str_replace('**', '', (string) preg_replace('/\s+/', ' ', substr($t, $i, ($f === false ? strlen($t) : $f) - $i)));
+};
+/** Una prueba: el tramo existe y trae TODAS las frases (si no, muestra las que faltan). */
+$dice = static function (string $nombre, string $tramo, array $frases): void {
+    $faltan = array_values(array_filter($frases, static fn(string $f): bool => !str_contains($tramo, $f)));
+    wa_chk($nombre, $tramo !== '' && $faltan === [], $faltan);
+};
+$cobrosDoc = $leer('docs/modules/cobros.md');
+$sec = $tramoDoc($cobrosDoc, "\n### Bloqueo de la emisión", "\n## ");
+wa_chk('docs/modules/cobros.md tiene la subseccion «Bloqueo de la emisión» (dentro de Cobros de tenants, antes del Despliegue)',
+    $sec !== '' && strpos($cobrosDoc, "\n### Bloqueo de la emisión") > strpos($cobrosDoc, "\n### Aviso de vencimiento") && strpos($cobrosDoc, "\n### Bloqueo de la emisión") < strpos($cobrosDoc, "\n## Despliegue"));
+$dice('...dice que sale APAGADO y que solo cuenta en ecf (testecf y certecf nunca; un ambiente sin resolver cuenta como certecf)', $sec,
+    ['Sale apagado (`bloqueo_activo = 0`)', 'Solo `ecf`', 'ni siquiera con `bloquear` en `true` se bloquea `testecf` o `certecf`', 'un ambiente sin resolver cuenta como `certecf`']);
+$dice('...dice desde cuando bloquea (vencimiento + gracia + 1; con la gracia 5 de fabrica y el vencimiento el 15, desde el 21), que la prorroga es inclusive y que el plazo cuenta siempre desde el vencimiento', $sec,
+    ['`vencimiento + gracia + 1`', 'una mensualidad que vence el 15 bloquea desde el 21', 'Hasta el día de la prórroga, inclusive, no se bloquea', 'siempre desde el vencimiento']);
+$dice('...dice que un abono no desbloquea y el pago completo si, y que ni un cobro cancelado, ni una unidad «No es un cliente», ni una empresa «No paga», ni una que no es app se bloquean', $sec,
+    ['Un abono no desbloquea', 'desbloquea el pago completo', 'Un cobro cancelado no cuenta',
+     'Una unidad marcada «No es un cliente», una empresa marcada «No paga» y cualquiera que no sea `tipo = \'app\'` nunca se bloquean']);
+$dice('...lista los diez tipos de comprobante nuevo que caen en el candado', $sec,
+    array_map(static fn(string $tipo): string => '`' . $tipo . '`', ['E31', 'E32', 'E33', 'E34', 'E41', 'E43', 'E44', 'E45', 'E46', 'E47']));
+$dice('...dice que el candado esta DENTRO de emitir, antes de decidir de donde sale el e-NCF (un e_ncf en el cuerpo tampoco lo salta) y que solo retomar_secuencia (que fija el servidor) pasa', $sec,
+    ['`ECFEmissionService::emitir`', 'antes de decidir de dónde sale el e-NCF', 'un `e_ncf` puesto en el cuerpo de la petición tampoco lo salta',
+     'Lo único que pasa dentro de `emitir` es `retomar_secuencia`', 'la fija el servidor']);
+$dice('...dice lo que no cae: las consultas de estado, el reenvio automatico de pendientes del POS, la integracion y una peticion sin empresa', $sec,
+    ['Las consultas de estado', 'el reenvío automático de pendientes del POS', 'la integración (otro flujo: nunca consulta el candado)', 'una petición sin empresa']);
+$dice('...dice que FALLA ABIERTO (archivo ausente, master caida, 027 sin migrar, error del modelo), que escribe en el error_log y que la negativa en si nunca se traga', $sec,
+    ['Falla abierto.', 'la migración 027 no se ha corrido', '`[cobros] candado de emision: …`', '`error_log`', 'la negativa nunca se traga']);
+$dice('...dice los textos: el tecnico de la bitacora, el del usuario (el texto de bloqueo) y que en la app sale como 502 con EcfBloqueoPagoException', $sec,
+    ['`EcfBloqueoPagoException`', 'Emisión bloqueada por falta de pago: cobro vencido desde AAAA-MM-DD, N días de atraso, gracia G', 'el texto de bloqueo configurado', '`502` con el texto de bloqueo']);
+$dice('...dice lo de los gastos (uno nuevo se guarda «Por emitir»; el envio de uno «Por emitir» es 422 y sigue «Por emitir») y lo del POS (factura simple y mensaje_bloqueo en la bitacora)', $sec,
+    ['Se guarda «Por emitir»', '`422` con el texto; el gasto sigue «Por emitir»', 'La venta sale como factura simple', '`POS_VENTA_FACTURA_SIMPLE`', '`mensaje_bloqueo`']);
+$dice('...dice como se enciende: primero una sola empresa (su excepcion con bloquear en true), despues en general, mirando antes la simulacion', $sec,
+    ['Primero una sola empresa', 'su excepción con `bloquear` en `true`', 'mirando antes la simulación']);
+$dice('...y nombra las suites que lo prueban (test_cobros_bloqueo.php y test_cobros_politica.php)', $sec, ['`tools/test_cobros_bloqueo.php`', '`tools/test_cobros_politica.php`']);
+$pruebas = $tramoDoc($cobrosDoc, "\n## Pruebas", "\n## ");
+$dice('la seccion Pruebas de cobros.md lista test_cobros_bloqueo.php y dice que esta en la linea base', $pruebas,
+    ['`php tools/test_cobros_bloqueo.php`', 'y esta documentación. También está en la línea base.']);
+$dgiiDoc = $leer('docs/integrations/dgii-ecf.md');
+$dgii = $tramoDoc($dgiiDoc, "\n### El candado de pago de la emisión", "\n### ");
+wa_chk('docs/integrations/dgii-ecf.md tiene la subseccion «El candado de pago de la emisión» dentro de e-CF saliente',
+    $dgii !== '' && strpos($dgiiDoc, "\n### El candado de pago de la emisión") > strpos($dgiiDoc, "\n## e-CF saliente")
+    && strpos($dgiiDoc, "\n### El candado de pago de la emisión") < strpos($dgiiDoc, "\n## Bugs críticos resueltos"));
+$dice('...dice que emitir() lo consulta una vez en la rama de la app, antes de decidir de donde sale el e-NCF, que solo retomar_secuencia pasa, que solo cuenta en ecf, que falla abierto y remite a cobros.md', $dgii,
+    ['`ECFEmissionService::emitir()` consulta una vez', '`CobroBloqueoEmision::negacion($ambienteEarly)`', 'antes de decidir de dónde sale el e-NCF', 'solo `retomar_secuencia`',
+     'el ambiente es `ecf`', 'falla abierto', '../modules/cobros.md']);
+
 wa_fin();

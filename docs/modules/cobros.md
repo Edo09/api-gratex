@@ -428,6 +428,50 @@ petición, de la misma fuente que la emisión. Responde con `Cache-Control: no-s
 montos ni `bloquearia_desde`. **Falla abierto:** si la migración 027 no está aplicada, la master no responde o pasa cualquier error, responde 200 con "nada que
 mostrar" y el error va al `error_log` (`[aviso-pago]`); lo único que no es 200 es lo de cualquier ruta (401 sin sesión, 405 con otro método que `GET`).
 
+### Bloqueo de la emisión
+
+El candado frena **la emisión de comprobantes nuevos** de una empresa APP que no pagó: pasada su gracia desde el vencimiento de la mensualidad, la API le niega
+emitir en `ecf`. Lo configura soporte en la pestaña «Avisos y bloqueo» (los campos, la excepción y la simulación están en «Aviso de vencimiento», arriba). Sale
+**apagado** (`bloqueo_activo = 0`): mientras soporte no lo encienda, nadie queda bloqueado. Todo se deriva del cobro abierto; el candado no guarda nada.
+
+- **Desde cuándo.** El primer día sin emisión es `vencimiento + gracia + 1`: con la gracia de fábrica (5), una mensualidad que vence el 15 bloquea **desde el 21** (del
+  16 al 20 la empresa sigue emitiendo y ve el banner). Hasta el día de la prórroga, **inclusive**, no se bloquea; si cae después de ese cálculo, se bloquea al día
+  siguiente. El plazo cuenta **siempre desde el vencimiento** (no desde que se encendió el bloqueo ni desde el último aviso): para darle respiro a una empresa está
+  la prórroga.
+- **Qué cuenta como deuda.** El **cobro abierto** más antiguo de la unidad (no cancelado y con saldo; en un grupo, el de la cabeza, que vale para las empresas del grupo
+  que pagan). Un **abono** no desbloquea: desbloquea el **pago completo**, cancelar el cobro o bajarlo hasta lo ya pagado. El cobro siguiente se genera con el vencimiento de
+  su propio mes, no a partir de la fecha del pago: quien paga un atraso de más de un mes recibe un cobro que ya nace vencido y sigue bloqueada hasta pagar también ese. Un cobro
+  **cancelado** no cuenta, y cancelarlo por error desbloquea (y corta la cadena del mes siguiente: es una regla de Cobros de tenants, no del candado). Una unidad marcada
+  «No es un cliente», una empresa marcada «No paga» y cualquiera que no sea `tipo = 'app'` nunca se bloquean.
+- **Ambiente.** Solo `ecf`, la emisión real: ni siquiera con `bloquear` en `true` se bloquea `testecf` o `certecf` (aunque `bloquearia_desde` se siga calculando para verlo), y un
+  ambiente sin resolver cuenta como `certecf`: pasa. Por eso la cuenta Demo no sirve para probar el bloqueo.
+- **Qué bloquea.** Cualquier comprobante **nuevo**, de cualquier tipo: `E31`, `E32`, `E33`, `E34`, `E41`, `E43`, `E44`, `E45`, `E46` y `E47`. El candado está **dentro** de
+  `ECFEmissionService::emitir`, la única puerta de emisión de la app: se consulta una sola vez, justo después de resolver el ambiente y **antes de decidir de dónde sale
+  el e-NCF**, así que un `e_ncf` puesto en el cuerpo de la petición tampoco lo salta (con un `e_ncf` dado `emitir` no dispensa ningún número, y un candado junto al
+  dispensador se saltaría con solo añadirlo al JSON). Lo único que pasa dentro de `emitir` es `retomar_secuencia`, el reenvío de un rechazado, que ya existía: la fija
+  el servidor (en `POST /api/facturas/{id}/reenviar`, tras comprobar que es una factura de la empresa que la DGII rechazó), nunca el cuerpo.
+- **Qué no bloquea.** Las consultas de estado y todo lo que no sea emitir; el reenvío automático de pendientes del POS (reenvía el XML ya guardado, sin pasar por
+  `emitir`); la integración (otro flujo: nunca consulta el candado) y una petición sin empresa (herramientas de línea de comandos).
+- **Falla abierto.** Si el candado no puede saber (el archivo no está, la master no responde, la migración 027 no se ha corrido, el modelo lanza un error), deja emitir y escribe una línea
+  `[cobros] candado de emision: …` en el `error_log`. Solo la negativa deliberada corta: el `try` que protege al candado no envuelve el `throw`, así que la negativa nunca
+  se traga. Bloquear a quien sí pagó es el fallo que más se teme.
+- **Textos y qué ve cada quien.** La negativa es una `EcfBloqueoPagoException` (una `EcfUsuarioException`): el texto técnico («Emisión bloqueada por falta de pago:
+  cobro vencido desde AAAA-MM-DD, N días de atraso, gracia G») va a la bitácora y el que ve el usuario es el **texto de bloqueo** configurado (o el de fábrica), con sus
+  marcadores resueltos.
+
+  | Quien emite | Qué pasa cuando el candado niega |
+  |---|---|
+  | Facturas, notas y cotizaciones que se facturan | `502` con el texto de bloqueo y una fila `EMIT` fallida en la bitácora |
+  | POS | La venta sale como **factura simple** (la caja no se detiene), sin mensaje al cajero; la fila `POS_VENTA_FACTURA_SIMPLE` de la bitácora suma `mensaje_bloqueo` con el texto del bloqueo para distinguirlo de otro fallo |
+  | Gasto nuevo (`E41`, `E43`, `E47`) | Se guarda «Por emitir» (no en `ERROR`, que obliga a conciliar) con un aviso que lleva el texto, y se envía cuando se pague |
+  | Envío de un gasto «Por emitir» | `422` con el texto; el gasto sigue «Por emitir» |
+  | Integración | No aplica |
+
+- **Cómo se enciende.** Primero **una sola empresa**: su excepción con `bloquear` en `true` (vale aunque lo general esté apagado), que tiene que estar en `ecf`. Después,
+  en general, mirando antes la simulación (`GET /api/cobros-tenants/politica?bloqueo_activo=1&dias_gracia=5` lista a quién se bloquearía, sin escribir nada). Con los
+  números de fábrica el primer día de bloqueo de un ciclo es el 21.
+- **Pruebas.** `tools/test_cobros_bloqueo.php` (el candado, el gasto, el POS y esta documentación) y `tools/test_cobros_politica.php` (las reglas del plazo, los campos y la simulación).
+
 ## Despliegue
 
 El orden importa (regla del proyecto: **las migraciones de tenant van primero**):
@@ -482,7 +526,12 @@ Registro de aplicación en producción: ver el final de este archivo.
   `GET /api/aviso-pago` (controladores, Router, permisos y Express, leídos como texto), y el modelo real contra SQLite con las tablas traducidas
   de `db/master_schema.sql` (el cobro abierto más antiguo, los grupos, la marca "No paga", las unidades excluidas, "sin datos" cuando faltan las
   tablas y `avisoDeEmpresa()`, lo que ve cada empresa). También está en la línea base. Los helpers de la base de pruebas viven en
-  `tools/cobros_test_lib.php`. `--fixtures=<carpeta>` vuelca las respuestas reales para `fiscalo/scripts/test-cobros-tenants.ts`.
+  `tools/cobros_test_lib.php`. `--fixtures=<carpeta>` vuelca las respuestas reales para `fiscalo/scripts/test-cobros-tenants.ts`. Cubre también los campos del
+  bloqueo, la excepción de cinco claves y la simulación (`GET /api/cobros-tenants/politica?bloqueo_activo=1&dias_gracia=5`).
+- `php tools/test_cobros_bloqueo.php`: el candado de pago (Entrega 2), sin servidor y sin MySQL: el gancho en `ECFEmissionService::emitir` y el archivo del candado,
+  leídos como texto (dónde va, que solo `retomar_secuencia` lo salta y que la negativa queda fuera del `try`); el servicio real con dobles de `ncfModel` y del emisor (los
+  diez tipos, los bordes del plazo, la prórroga, el pago, los ambientes que no son `ecf`, la integración, el reenvío y que cualquier fallo del candado deja emitir) sobre una
+  master de SQLite en memoria; la pre-consulta de `gastoModel::createGasto`; la bitácora del POS (`mensaje_bloqueo`); y esta documentación. También está en la línea base.
 
 ## Límites conocidos
 

@@ -182,6 +182,15 @@ Referencia completa de payloads: [../api/facturas.md](../api/facturas.md). Datos
 - `FechaHoraFirma` del XML debe coincidir con `fecha_emision_dgii` en la BD — capturar el
   timestamp antes de construir el XML.
 
+### El candado de pago de la emisión
+
+`ECFEmissionService::emitir()` consulta una vez, en la rama de la app (no en la de integración), `CobroBloqueoEmision::negacion($ambienteEarly)`: si la empresa tiene la
+mensualidad vencida más allá de su gracia **y el ambiente es `ecf`**, lanza `EcfBloqueoPagoException` (una `EcfUsuarioException`: en la app sale como 502 con el texto de
+bloqueo configurado). La consulta va justo después de resolver el ambiente y **antes de decidir de dónde sale el e-NCF**, para que un `e_ncf` dado en el cuerpo tampoco la
+salte; solo `retomar_secuencia` (el reenvío de un rechazado, que fija el servidor y no el cliente) pasa. Con `testecf`, `certecf` o un ambiente sin resolver no hace nada, ni
+consulta la master, y **falla abierto**: cualquier error del propio candado se manda al `error_log` y la emisión sigue. Está apagado por defecto. Las reglas (quién cae, desde
+cuándo, qué ve cada quien) están en [../modules/cobros.md](../modules/cobros.md), sección «Bloqueo de la emisión».
+
 ### Recuperar un e-CF que DGII recibió pero no quedó guardado
 
 `php tools/consultar_ecf_dgii.php --rnc=<emisor> --encf=E340000000001[,E340000000002]`
