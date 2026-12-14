@@ -17,7 +17,7 @@ Migraciones incrementales para DBs de **tenant** (tipo app) **ya desplegados**.
      MySQL.
 - Si la DDL de producción puede no ser la del repo, la migración se escribe
   idempotente: cada cambio se condiciona a `information_schema` y se ejecuta con
-  `PREPARE/EXECUTE` (ver 018, 026, 027, 028, 029, 030, 031, 032, 033, 034, 035, 038, 039, 040, 042 y 043; en el master, 007, 008, 010, 011, 012, 013, 014, 015, 017, 018, 019, 020, 021, 022, 023, 024 y 026).
+  `PREPARE/EXECUTE` (ver 018, 026, 027, 028, 029, 030, 031, 032, 033, 034, 035, 038, 039, 040, 042 y 043; en el master, 007, 008, 010, 011, 012, 013, 014, 015, 017, 018, 019, 020, 021, 022, 023, 024, 026 y 027).
 - En phpMyAdmin, un `SELECT` sobre `information_schema` cambia la base actual a
   `information_schema` para las sentencias que siguen (la 028 falló así el
   2026-10-05: "#1109 - Unknown table 'FACTURAS' in information_schema"). Una
@@ -115,6 +115,12 @@ que ningún otro plan los tome:
   abrir la funcion: sin la tabla el contador queda apagado y no se lee nada (una sola linea `[IaLecturaUso]` en el
   `error_log`), al reves del cache de tokens, que sigue sin cache. Sin FK a proposito. Reversa: `DROP TABLE
   ia_lectura_uso`. No hay migracion de tenant.
+- **Master 027**: `db/master_migrations/027_cobro_politica.sql` (2026-12-14). Las tablas `cobro_politica` (una fila
+  con lo general) y `cobro_politica_empresa` (la excepcion de cada empresa) del aviso de vencimiento y del bloqueo de
+  emision de los tenants `app`: solo ajustes, el estado de pago se calcula del cobro abierto. Crea las dos tablas y la
+  fila general (`INSERT IGNORE`; el bloqueo nace apagado) y no borra nada. Antes o despues de subir el codigo que las
+  usa: sin ellas el codigo falla abierto (ni banner ni bloqueo). Reversa: `DROP TABLE cobro_politica_empresa` y
+  `DROP TABLE cobro_politica`. No hay migracion de tenant.
 - **Tenant 039**: `db/migrations/039_clients_lista_precio.sql` (2026-11-18). Agrega la
   columna `clients.lista_precio` (la lista de precio por defecto del cliente, 1 a 4;
   NULL = preguntar cada vez). Toma la 039 porque la 036 es de Express, la 037 del plan

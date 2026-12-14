@@ -578,6 +578,42 @@ CREATE TABLE IF NOT EXISTS ia_lectura_uso (
   PRIMARY KEY (tenant_id, periodo)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- cobro_politica (master_migrations/027): los ajustes del aviso de vencimiento y del bloqueo de emision de los tenants APP
+-- (src/Utils/Cobros/CobroPolitica.php). UNA sola fila (id = 1) con lo general. El estado de pago de una empresa NO se guarda: se
+-- calcula de su cobro abierto mas antiguo. El bloqueo nace apagado. Sin FK a users a proposito.
+CREATE TABLE IF NOT EXISTS cobro_politica (
+  id                   TINYINT UNSIGNED NOT NULL DEFAULT 1 COMMENT 'Siempre 1: una sola fila con lo general',
+  aviso_activo         TINYINT(1)       NOT NULL DEFAULT 1 COMMENT '1 = se muestra el banner de la mensualidad por vencer o vencida',
+  aviso_dias_antes     TINYINT UNSIGNED NOT NULL DEFAULT 3 COMMENT 'Cuantos dias antes del vencimiento empieza el aviso (1 a 30)',
+  aviso_texto          VARCHAR(500)     NULL COMMENT 'Texto del aviso; NULL = el texto por defecto',
+  bloqueo_activo       TINYINT(1)       NOT NULL DEFAULT 0 COMMENT '1 = se bloquea la emision de e-CF pasada la gracia (apagado por defecto)',
+  bloqueo_dias_gracia  TINYINT UNSIGNED NOT NULL DEFAULT 5 COMMENT 'Dias despues del vencimiento antes de bloquear (0 a 60)',
+  bloqueo_texto        VARCHAR(500)     NULL COMMENT 'Texto cuando la emision esta bloqueada; NULL = el texto por defecto',
+  user_id              INT(11)          NULL COMMENT 'users.id de quien lo cambio por ultima vez (sin FK a proposito)',
+  updated_at           DATETIME         NULL DEFAULT NULL COMMENT 'Cuando se cambio por ultima vez',
+  PRIMARY KEY (id),
+  CONSTRAINT cobro_politica_id_ck CHECK (id = 1),
+  CONSTRAINT cobro_politica_aviso_ck CHECK (aviso_dias_antes BETWEEN 1 AND 30),
+  CONSTRAINT cobro_politica_gracia_ck CHECK (bloqueo_dias_gracia BETWEEN 0 AND 60)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- cobro_politica_empresa (master_migrations/027): la excepcion de UNA empresa (la cabeza de su grupo, si tiene grupo). SIN FILA = lo
+-- general. NULL en avisar, bloquear y dias_gracia = lo general; prorroga_hasta es inclusive (hasta ese dia no se bloquea).
+CREATE TABLE IF NOT EXISTS cobro_politica_empresa (
+  client_id       INT(11)          NOT NULL COMMENT 'tenants.id: la empresa con una excepcion (sin fila = lo general)',
+  avisar          TINYINT(1)       NULL COMMENT 'NULL = lo general; 1 = avisar siempre; 0 = no avisar',
+  bloquear        TINYINT(1)       NULL COMMENT 'NULL = lo general; 1 = bloquear aunque lo general este apagado; 0 = nunca bloquear',
+  dias_gracia     TINYINT UNSIGNED NULL COMMENT 'NULL = lo general; dias de gracia propios (0 a 60)',
+  prorroga_hasta  DATE             NULL COMMENT 'Hasta esta fecha (inclusive) no se bloquea; NULL = sin prorroga',
+  motivo          VARCHAR(150)     NULL COMMENT 'Por que tiene la excepcion; lo escribe quien la pone',
+  user_id         INT(11)          NULL COMMENT 'users.id de quien la puso o la cambio (sin FK a proposito)',
+  created_at      DATETIME         NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at      DATETIME         NULL DEFAULT NULL COMMENT 'Cuando se cambio por ultima vez',
+  PRIMARY KEY (client_id),
+  CONSTRAINT cobro_politica_empresa_gracia_ck CHECK (dias_gracia IS NULL OR dias_gracia BETWEEN 0 AND 60),
+  CONSTRAINT cobro_politica_empresa_client_fk FOREIGN KEY (client_id) REFERENCES tenants (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- ============================================================================
 -- MIGRACION GRATEX = TENANT #1  (ejecutar tras crear el schema)
 -- ----------------------------------------------------------------------------

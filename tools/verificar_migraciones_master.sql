@@ -28,6 +28,8 @@
 -- La 025 (el formato de cotizacion estandar como default) cambia el DEFAULT de tenants.cotizacion_formato: su fila dice APLICADA
 -- cuando el default ya es estandar. Que los tenants app pasaran a estandar lo muestra el SELECT final de la propia 025.
 -- La 026 (el contador mensual de lecturas de facturas por foto) crea la tabla ia_lectura_uso: su fila dice APLICADA con la tabla y sus 6 columnas.
+-- La 027 (los ajustes del aviso de vencimiento y del bloqueo de emision de los tenants app) crea las tablas cobro_politica y
+-- cobro_politica_empresa: su fila dice APLICADA con las dos y sus 9 columnas cada una.
 --
 -- Solo mira information_schema: funciona aunque falte una tabla entera.
 -- =============================================================================
@@ -171,6 +173,12 @@ FROM (
   SELECT '026', '026_ia_lectura_uso.sql', 'tabla ia_lectura_uso (el contador mensual de lecturas de facturas por foto, 6 columnas)',
          (SELECT COUNT(*) FROM information_schema.COLUMNS
           WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'ia_lectura_uso') = 6
+  UNION ALL
+  SELECT '027', '027_cobro_politica.sql', 'tablas cobro_politica y cobro_politica_empresa (los ajustes del aviso de vencimiento y del bloqueo de emision, 9 columnas cada una)',
+         (SELECT COUNT(*) FROM information_schema.COLUMNS
+          WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'cobro_politica') = 9
+         AND (SELECT COUNT(*) FROM information_schema.COLUMNS
+              WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'cobro_politica_empresa') = 9
 ) m
 ORDER BY m.migracion;
 
