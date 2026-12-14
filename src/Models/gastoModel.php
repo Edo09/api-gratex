@@ -7,6 +7,8 @@ require_once(__DIR__ . '/tipoBienesServiciosModel.php');
 require_once(__DIR__ . '/../Utils/FacturacionElectronica/EcfUsuarioException.php');
 // Las decisiones del envio diferido (interruptor «emitir»): createGasto y gastosController las comparten.
 require_once(__DIR__ . '/../Utils/Gastos/GastoEnvioReglas.php');
+// El ambiente activo, el mismo que usa la emision, para preguntarle al candado de pago antes de emitir un gasto nuevo.
+require_once(__DIR__ . '/../AmbienteResolver.php');
 
 /**
  * Modulo de Gastos.
@@ -328,6 +330,30 @@ class gastoModel
                 // nombre de la variable de entorno ni estados internos.
                 $result[1]['aviso'] = 'El gasto se guardó, pero no se envió a la DGII porque el envío de comprobantes '
                     . 'electrónicos está desactivado. No se usó ningún número de comprobante.';
+            }
+            return $result;
+        }
+
+        // Candado de pago (docs/modules/cobros.md, "Bloqueo de la emision"): con la empresa bloqueada, un gasto de auto-emision NUEVO se
+        // guarda «Por emitir» (el mismo estado del interruptor apagado) en vez de quedar en ERROR con un fallo que el usuario no entiende,
+        // y se envia como cualquier gasto guardado cuando pague. Falla ABIERTO: sin respuesta sigue la emision normal, donde el candado
+        // de emitir() es la red. El envio diferido (emitirGastoGuardado) no tiene esta consulta: lo niega emitir().
+        $negacion = null;
+        try {
+            $candado = __DIR__ . '/../Utils/Cobros/CobroBloqueoEmision.php';
+            if (is_file($candado)) {
+                require_once $candado;
+                $negacion = CobroBloqueoEmision::negacion((string) (AmbienteResolver::active() ?? 'certecf'));
+            }
+        } catch (Throwable $falloCandado) {
+            error_log('[ECF GASTO] candado de pago: ' . $falloCandado->getMessage());
+        }
+        if ($negacion !== null) {
+            $g['estado_dgii'] = GastoEnvioReglas::PENDIENTE;
+            $g['ncf'] = null;
+            $result = $this->persistGasto($g, $items);
+            if ($result[0] === 'success') {
+                $result[1]['aviso'] = 'El gasto se guardó como «Por emitir» y no se envió a la DGII. ' . $negacion['usuario'];
             }
             return $result;
         }

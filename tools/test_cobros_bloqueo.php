@@ -418,4 +418,50 @@ if (!is_file($raiz . '/src/Utils/Cobros/CobroBloqueoEmision.php')) {
     RequestContext::set('tenant_id', null);
 }
 
+// ===========================================================================
+// Parte 3 — Un gasto nuevo bloqueado se guarda «Por emitir»
+// ===========================================================================
+echo "\n== Parte 3: los gastos (createGasto y el envio diferido) ==\n";
+
+if (!is_file($raiz . '/src/Utils/Cobros/CobroBloqueoEmision.php')) {
+    wa_chk('la Parte 3 necesita src/Utils/Cobros/CobroBloqueoEmision.php (todavia no existe)', false);
+} else {
+    require_once $raiz . '/src/Utils/Cobros/CobroBloqueoEmision.php';
+    require_once $raiz . '/src/Utils/Gastos/GastoEnvioReglas.php';
+
+    $r = GastoEnvioReglas::clasificarFallo(new EcfBloqueoPagoException('tec', 'Texto del dueño'));
+    wa_chk('el envio diferido de un gasto negado por el candado responde 422, lo deja «Por emitir» (restaurar) y muestra el texto del dueño',
+        $r === ['http' => 422, 'restaurar' => true, 'mensaje' => 'Texto del dueño'], $r);
+    $r = GastoEnvioReglas::clasificarFallo(new RuntimeException('x'));
+    wa_chk('(control) un fallo que no es del usuario sigue siendo 502 y no restaura', $r['http'] === 502 && $r['restaurar'] === false, $r);
+
+    $gastoTxt = $leer('src/Models/gastoModel.php');
+    $iniCrear = strpos($gastoTxt, 'public function createGasto(');
+    $finCrear = strpos($gastoTxt, 'private function avisoFalloEmision');
+    $crear = ($iniCrear !== false && $finCrear !== false && $finCrear > $iniCrear) ? substr($gastoTxt, $iniCrear, $finCrear - $iniCrear) : '';
+    $pRecibido = strpos($crear, '!$esAutoEmision');
+    $pGuardia = strpos($crear, '$this->emissionEnabled()');
+    $pNegacion = strpos($crear, 'CobroBloqueoEmision::negacion(');
+    $pEmision = strpos($crear, '$this->emitirGastoDgii(');
+    wa_chk('createGasto consulta el candado despues del gasto recibido (que sale antes) y del guard de emision, y antes de emitir',
+        $pRecibido !== false && $pGuardia !== false && $pNegacion !== false && $pEmision !== false
+        && $pRecibido < $pNegacion && $pGuardia < $pNegacion && $pNegacion < $pEmision, [$pRecibido, $pGuardia, $pNegacion, $pEmision]);
+    $pTry = $pGuardia === false ? false : strpos($crear, 'try {', $pGuardia);
+    $pCatch = $pNegacion === false ? false : strpos($crear, 'catch (Throwable', $pNegacion);
+    wa_chk('la consulta va en su propio try/catch (Throwable): sin respuesta sigue la emision normal, donde el candado de emitir() es la red',
+        $pTry !== false && $pNegacion !== false && $pTry < $pNegacion && $pCatch !== false && $pEmision !== false && $pCatch < $pEmision, [$pTry, $pNegacion, $pCatch, $pEmision]);
+    $antesDelTry = ($pTry !== false && $pNegacion !== false) ? substr($crear, $pTry, $pNegacion - $pTry) : '';
+    wa_chk('el candado se pide con un is_file() delante del require_once (un archivo ausente no es un fatal) y con el ambiente de AmbienteResolver',
+        $antes($antesDelTry, 'is_file(', 'require_once')
+        && str_contains(substr($crear, (int) $pNegacion, 160), 'AmbienteResolver::active()') && str_contains($gastoTxt, 'AmbienteResolver.php'));
+    $guardado = ($pCatch !== false && $pEmision !== false) ? substr($crear, $pCatch, $pEmision - $pCatch) : '';
+    wa_chk('un gasto negado se guarda PENDIENTE («Por emitir») y sin numero, por persistGasto, con el aviso y el texto del dueño',
+        str_contains($guardado, '$g[\'estado_dgii\'] = GastoEnvioReglas::PENDIENTE;') && str_contains($guardado, '$g[\'ncf\'] = null;')
+        && str_contains($guardado, '$result = $this->persistGasto($g, $items);') && str_contains($guardado, '$result[0] === \'success\'')
+        && str_contains($guardado, '$result[1][\'aviso\'] = \'El gasto se guardó como «Por emitir» y no se envió a la DGII. \' . $negacion[\'usuario\'];')
+        && preg_match('/\$result\[1\]\[\'aviso\'\][^\n]*\n\s*}\s*return \$result;\s*}/', $guardado) === 1);
+    wa_chk('en todo gastoModel.php la llamada a negacion( sale una sola vez: el envio diferido (emitirGastoGuardado) no tiene pre-consulta, lo niega emitir()',
+        substr_count($gastoTxt, 'negacion(') === 1);
+}
+
 wa_fin();
