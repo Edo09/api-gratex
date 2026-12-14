@@ -315,8 +315,9 @@ wa_chk('tools/verificar_migraciones_master.sql tiene la fila 026 (tabla y 6 colu
     preg_match("/SELECT '026', '026_ia_lectura_uso\\.sql', '[^']*',\\s*\\(SELECT COUNT\\(\\*\\) FROM information_schema\\.COLUMNS\\s+WHERE TABLE_SCHEMA = DATABASE\\(\\) AND TABLE_NAME = 'ia_lectura_uso'\\) = 6/", $verificador) === 1
     && str_contains($verificador, '-- La 026 '));
 $readme = $leer('db/migrations/README.md');
-wa_chk('el README de migraciones tiene el parrafo Master 026 y la lista de idempotentes con PREPARE termina en 024 y 026',
-    str_contains($readme, '- **Master 026**: `db/master_migrations/026_ia_lectura_uso.sql`') && str_contains($readme, '022, 023, 024 y 026)'));
+// La lista del README crece con cada migracion idempotente del master (hoy sigue la 027): aqui solo importa que la 026 este en ella.
+wa_chk('el README de migraciones tiene el parrafo Master 026 y la lista de idempotentes con PREPARE trae la 026 despues de la 022, 023 y 024',
+    str_contains($readme, '- **Master 026**: `db/master_migrations/026_ia_lectura_uso.sql`') && preg_match('/\b022, 023, 024(?: y |, )026\b/', $readme) === 1);
 wa_chk('docs/database/schema.md lista la tabla ia_lectura_uso del master', preg_match('/^\| `ia_lectura_uso` \|.*master_migration 026/m', $leer('docs/database/schema.md')) === 1);
 
 wa_fin();
