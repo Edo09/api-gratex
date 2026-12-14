@@ -10,7 +10,7 @@
 //   POST /api/gastos               -> crear (emitir:false lo guarda «Por emitir», sin enviarlo a la DGII)
 //   POST /api/gastos/{id}/emitir   -> envia a la DGII un gasto guardado «Por emitir» (sin cuerpo)
 //   POST /api/gastos/leer-factura  -> lee una factura de una foto o PDF con IA (multipart, campo «archivo») y devuelve los
-//                                     datos para rellenar la compra; no guarda nada (docs/integrations/ia-anthropic.md)
+//                                     datos para rellenar la compra; no guarda nada (docs/integrations/ia-proveedores.md)
 //
 // Dos categorias (campo `categoria`):
 //   - gastos_menores       -> E43 (peajes, suministros, pagos del personal).
@@ -328,8 +328,8 @@ function handleGastoEmitir(int $gastoId, gastoModel $gastoModel, ?int $userId): 
 /**
  * POST /api/gastos/leer-factura (multipart, campo «archivo»): lee una factura de una foto o PDF con IA y devuelve los datos
  * para rellenar la compra. No guarda nada: la persona revisa y registra la compra como siempre. Todo el flujo (puertas,
- * archivo, tope mensual, llamada a Claude, validacion) vive en LecturaFacturaServicio; aqui solo se arma con lo del entorno
- * y se responde. Spec: docs/specs/lectura-factura-foto.md; guia: docs/integrations/ia-anthropic.md.
+ * archivo, tope mensual, lectura con los proveedores de IA, validacion) vive en LecturaFacturaServicio; aqui solo se arma con lo del entorno
+ * y se responde. Spec: docs/specs/lectura-factura-foto.md y docs/specs/ia-varios-proveedores.md; guia: docs/integrations/ia-proveedores.md.
  *
  * Respuestas: 200 {status, data}; 400 sin archivo; 403 la empresa esta fuera del piloto; 413 el archivo pesa demasiado;
  * 422 un tipo que no se lee o no es un comprobante; 429 sin lecturas este mes; 502 el modelo no pudo leerlo; 503 la funcion
@@ -343,14 +343,14 @@ function handleGastoLeerFactura(?int $userId): void
         require_once __DIR__ . '/../TenantResolver.php';
         require_once __DIR__ . '/../AuditLogger.php';
         require_once __DIR__ . '/../Utils/Ia/LecturaFactura.php';
-        require_once __DIR__ . '/../Utils/Ia/AnthropicClient.php';
         require_once __DIR__ . '/../Utils/Ia/IaLecturaUso.php';
+        require_once __DIR__ . '/../Utils/Ia/LecturaFacturaCadena.php';
         require_once __DIR__ . '/../Utils/Ia/LecturaFacturaServicio.php';
 
-        // La lectura espera a Anthropic hasta 45 s: sin esto el limite de PHP (30 s por defecto) cortaria el script a medias.
+        // La lectura espera a los proveedores de IA hasta 45 s en total: sin esto el limite de PHP (30 s por defecto) cortaria el script a medias.
         @set_time_limit(60);
         $servicio = new LecturaFacturaServicio(
-            AnthropicClient::desdeEntorno(),
+            LecturaFacturaCadena::desdeEntorno(),
             new IaLecturaUso(),
             LecturaFactura::configuracionDeEntorno(),
             LecturaFactura::limiteBytes((string) ini_get('upload_max_filesize'), (string) ini_get('post_max_size')),

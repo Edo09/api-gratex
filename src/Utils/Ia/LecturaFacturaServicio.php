@@ -1,23 +1,25 @@
 <?php
 
-require_once __DIR__ . '/AnthropicClient.php';
 require_once __DIR__ . '/IaLecturaUso.php';
 require_once __DIR__ . '/LecturaFactura.php';
+require_once __DIR__ . '/LecturaFacturaCadena.php';
 
 /**
  * El flujo completo de una lectura de factura por foto (POST /api/gastos/leer-factura): de la subida a la respuesta.
- * El controlador solo le pasa $_FILES['archivo'] y la empresa; las reglas puras viven en LecturaFactura, el envio a
- * Claude en AnthropicClient y el tope mensual en IaLecturaUso. Spec: docs/specs/lectura-factura-foto.md.
+ * El controlador solo le pasa $_FILES['archivo'] y la empresa; las reglas puras viven en LecturaFactura, el envio a los
+ * proveedores de IA en LecturaFacturaCadena (que prueba uno tras otro los IaProveedor de IA_PROVEEDORES) y el tope mensual
+ * en IaLecturaUso. Spec: docs/specs/lectura-factura-foto.md y, para la cadena, docs/specs/ia-varios-proveedores.md.
  *
  * Orden de las puertas (cada una puede cortar, y ninguna llamada ni reserva ocurre antes de las anteriores):
- *   1. funcion activa para esta empresa (llaves, empresa, tope, piloto)      -> 503 / 403
- *   2. archivo: existe, no pasa el tope de bytes, tipo por CONTENIDO          -> 400 / 413 / 422
+ *   1. funcion activa para esta empresa (algun proveedor con llaves, empresa, tope, piloto)   -> 503 / 403
+ *   2. archivo: existe, no pasa el tope de bytes, tipo por CONTENIDO, y un PDF solo si algun proveedor lo lee -> 400 / 413 / 422
  *   3. reservar una lectura del mes (IaLecturaUso)                            -> 429 sin cupo, 503 sin contador
- *   4. llamar a Claude (AnthropicClient::crearMensaje)
- *   5. ninguna llave respondio: se devuelve el cupo                           -> 503
- *   6. Anthropic respondio 200: la lectura queda consumida y se suman sus tokens, DIGA LO QUE DIGA EL MODELO (el
- *      costo ya se pago); no comprobante -> 422, negativa / cortada / JSON ilegible -> 502
- *   7. interpretar y validar (LecturaFactura::interpretar) y responder con el cupo que queda.
+ *   4. leer con la cadena (LecturaFacturaCadena::leer): una sola reserva aunque se prueben varios proveedores
+ *   5. ningun proveedor dio un 2xx: se devuelve el cupo                       -> 503
+ *   6. algun proveedor dio un 2xx y ninguno una lectura que se pueda usar (negativa, cortada, JSON ilegible): la lectura
+ *      queda consumida y se suman los tokens de ese 2xx (el costo ya se pago)  -> 502
+ *   7. un proveedor dio una lectura legible: queda consumida y se suman sus tokens, DIGA LO QUE DIGA EL MODELO; no
+ *      comprobante -> 422; si no, los datos validados y el cupo que queda -> 200.
  *
  * Garantias:
  *   - Una lectura reservada se confirma o se devuelve, nunca ambas: ante cualquier excepcion despues de reservar el
@@ -25,16 +27,18 @@ require_once __DIR__ . '/LecturaFactura.php';
  *     (error fatal, tiempo agotado), cerrarPendiente() -- registrada con register_shutdown_function por el
  *     controlador -- la devuelve; es idempotente, asi que no importa cuantas veces se llame.
  *   - Una fila de bitacora (modulo gastos, accion LECTURA_FOTO) por cada lectura que llego a RESERVAR: tipo de archivo,
- *     bytes, modelo, tokens, llave usada, campos validos; si falla, solo el CODIGO del fallo. Las claves de esa fila no
- *     pueden contener ninguna subcadena que AuditLogger redacta ("token", "key"...): saldrian como ***REDACTED***.
- *     Una bitacora que falla no tumba una lectura ya pagada.
+ *     bytes, proveedor y modelo (el que respondio o, si nadie, el ultimo que se intento), intento, llave usada, tokens (uso),
+ *     los intentos que fallaron (proveedor, modelo, http, tipo y codigo: nunca un mensaje de error) y campos validos; si
+ *     falla, el CODIGO del fallo y el http del ultimo intento. Las claves de esa fila no pueden contener ninguna subcadena
+ *     que AuditLogger redacta ("token", "key"...): saldrian como ***REDACTED***. Una bitacora que falla no tumba una
+ *     lectura ya pagada.
  *   - Privacidad: la foto vive en memoria de la peticion (se suelta en cuanto se manda); ni al disco, ni a la base, ni
  *     a la bitacora, ni al error_log. Del error_log solo salen la clase y el mensaje (recortado) de una excepcion,
  *     nunca el pedido, la respuesta, las llaves ni el texto que leyo el modelo.
  */
 final class LecturaFacturaServicio
 {
-    private AnthropicClient $cliente;
+    private LecturaFacturaCadena $cadena;
     private IaLecturaUso $uso;
     private array $config;
     private int $topeBytes;
@@ -49,13 +53,15 @@ final class LecturaFacturaServicio
     private ?int $pendiente = null;
 
     /**
+     * @param LecturaFacturaCadena           $cadena          los proveedores de IA, en orden (LecturaFacturaCadena::desdeEntorno() en produccion)
      * @param array                          $config          lo de LecturaFactura::configuracion() (limite, empresas, modelo, esfuerzo, fallbacks)
+     * @param int                            $presupuestoSeg  segundos para TODOS los proveedores juntos
      * @param callable(array):void           $bitacora        recibe una fila de AuditLogger::log (la arma el controlador con el usuario)
      * @param callable(string):(string|false) $lector         bytes del archivo subido (defecto: is_uploaded_file + file_get_contents)
      * @param callable():string              $hoy             'Y-m-d' de hoy en hora de RD (defecto: America/Santo_Domingo)
      */
     public function __construct(
-        AnthropicClient $cliente,
+        LecturaFacturaCadena $cadena,
         IaLecturaUso $uso,
         array $config,
         int $topeBytes,
@@ -64,7 +70,7 @@ final class LecturaFacturaServicio
         ?callable $lector = null,
         ?callable $hoy = null
     ) {
-        $this->cliente = $cliente;
+        $this->cadena = $cadena;
         $this->uso = $uso;
         $this->config = $config;
         $this->topeBytes = $topeBytes;
@@ -124,7 +130,12 @@ final class LecturaFacturaServicio
         $empresaId = is_array($empresa) && isset($empresa['id']) ? (int) $empresa['id'] : null;
         $rnc = preg_replace('/\D+/', '', (string) (is_array($empresa) ? ($empresa['rnc'] ?? '') : '')) ?? '';
 
-        $puerta = LecturaFactura::disponibilidad($this->config, $this->cliente->tieneClaves(), $empresaId);
+        $hayProveedores = $this->cadena->hayProveedores();
+        if (!$hayProveedores) {
+            // Una lista escrita a mano que no deja ningun proveedor: el log es donde se ve por que (la ruta contesta lo mismo en cualquier caso).
+            $this->cadena->avisarSiApagada();
+        }
+        $puerta = LecturaFactura::disponibilidad($this->config, $hayProveedores, $empresaId);
         if (!$puerta['activa']) {
             return $this->fallo((int) $puerta['http'], (string) $puerta['motivo']);
         }
@@ -146,28 +157,41 @@ final class LecturaFacturaServicio
         $this->pendiente = (int) $empresaId;
 
         $inicio = microtime(true);
-        $detalle = ['archivo' => ['tipo' => $mime, 'bytes' => strlen($bytes)], 'modelo' => (string) $this->config['modelo']];
+        $detalle = ['archivo' => ['tipo' => $mime, 'bytes' => strlen($bytes)]];
         try {
-            $pedido = LecturaFactura::construirPedido($mime, $bytes, $rnc, $this->config);
-            unset($bytes);
-            $respuesta = $this->cliente->crearMensaje($pedido, $this->presupuestoSeg, LecturaFactura::cabecerasExtra($this->config));
-            unset($pedido);
-            $detalle['segundos'] = round(microtime(true) - $inicio, 1);
+            $resultado = $this->cadena->leer($mime, $bytes, $rnc, ($this->hoy)(), $this->presupuestoSeg);
+            unset($bytes, $archivo);
+            $detalle += [
+                'proveedor' => $resultado['proveedor'] ?? null,
+                'modelo' => $resultado['modelo'] ?? null,
+                'segundos' => round(microtime(true) - $inicio, 1),
+            ];
 
-            if ($respuesta['ok'] !== true) {
-                $this->liberarPendiente();
-                $this->anotar(false, $detalle + ['http' => (int) $respuesta['status']], (string) $respuesta['codigo']);
+            if ($resultado['ok'] !== true) {
+                $detalle += ['fallidos' => $resultado['fallidos'] ?? [], 'http' => (int) ($resultado['status'] ?? 0)];
+                $codigo = (string) ($resultado['codigo'] ?? 'ERROR_INTERNO');
+                if ($resultado['contesto'] !== true) {
+                    // Ningun proveedor dio un 2xx: no se gasto nada, el cupo vuelve.
+                    $this->liberarPendiente();
+                    $this->anotar(false, $detalle, $codigo);
 
-                return $this->fallo(503, LecturaFactura::MSG_NO_DISPONIBLE);
+                    return $this->fallo(503, LecturaFactura::MSG_NO_DISPONIBLE);
+                }
+                // Algun proveedor dio un 2xx que no sirvio: el costo ya se pago, la lectura queda gastada.
+                $this->uso->confirmar((int) $empresaId, (int) $resultado['entrada'], (int) $resultado['salida']);
+                $this->pendiente = null;
+                $detalle = self::conUso($detalle, $resultado);
+                $this->anotar(false, $detalle, $codigo);
+
+                return $this->fallo(502, LecturaFactura::MSG_NO_LEI);
             }
 
-            $tokens = LecturaFactura::tokensDe($respuesta['datos']);
-            $this->uso->confirmar((int) $empresaId, $tokens['entrada'], $tokens['salida']);
+            $this->uso->confirmar((int) $empresaId, (int) $resultado['entrada'], (int) $resultado['salida']);
             $this->pendiente = null;
-            $detalle['uso_anthropic'] = ['entrada' => $tokens['entrada'], 'salida' => $tokens['salida']];
-            $detalle['llave'] = (int) $respuesta['llave'];
+            $detalle += ['intento' => (int) $resultado['intento'], 'llave' => (int) $resultado['llave']];
+            $detalle = self::conUso($detalle, $resultado) + ['fallidos' => $resultado['fallidos'] ?? []];
 
-            $lectura = LecturaFactura::interpretar($respuesta['datos'], $rnc, ($this->hoy)());
+            $lectura = $resultado['lectura'];
             if ($lectura['ok'] !== true) {
                 $this->anotar(false, $detalle, (string) $lectura['codigo']);
 
@@ -232,8 +256,20 @@ final class LecturaFacturaServicio
         if ($mime === null) {
             return $this->fallo(422, LecturaFactura::MSG_TIPO);
         }
+        if ($mime === 'application/pdf' && !$this->cadena->algunoLeePdf()) {
+            // Ningun proveedor con llaves lee PDF: se dice antes de reservar cupo ni gastar nada (y sin bitacora, como los otros rechazos de archivo).
+            return $this->fallo(422, LecturaFactura::MSG_SOLO_FOTOS);
+        }
 
         return ['ok' => true, 'bytes' => $bytes, 'mime' => $mime];
+    }
+
+    /** $detalle con los tokens de la lectura (uso) tal como van a la bitacora. */
+    private static function conUso(array $detalle, array $resultado): array
+    {
+        $detalle['uso'] = ['entrada' => (int) $resultado['entrada'], 'salida' => (int) $resultado['salida']];
+
+        return $detalle;
     }
 
     /** Devuelve el cupo de la reserva abierta, si la hay (una sola vez). */
@@ -249,7 +285,7 @@ final class LecturaFacturaServicio
 
     /**
      * Una fila de bitacora. $detalle no puede llevar claves con las subcadenas que AuditLogger redacta ("token",
-     * "key"...), y $codigo es solo el codigo del fallo (nunca texto del modelo ni de Anthropic).
+     * "key"...), y $codigo es solo el codigo del fallo (nunca texto del modelo ni de un proveedor).
      */
     private function anotar(bool $ok, array $detalle, ?string $codigo): void
     {

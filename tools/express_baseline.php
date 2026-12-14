@@ -78,6 +78,12 @@ const BASELINE_SUITES = [
     ['archivo' => 'test_lectura_factura_servicio.php', 'pinned' => false],
     ['archivo' => 'test_lectura_factura_cableado.php', 'pinned' => false],
     ['archivo' => 'test_venta_solo_productos.php', 'pinned' => false],
+    ['archivo' => 'test_ia_proveedor_anthropic.php', 'pinned' => false],
+    ['archivo' => 'test_ia_proveedores.php', 'pinned' => false],
+    ['archivo' => 'test_lectura_factura_cadena.php', 'pinned' => false],
+    ['archivo' => 'test_ia_cliente_llaves.php', 'pinned' => false],
+    ['archivo' => 'test_ia_proveedor_compatible.php', 'pinned' => false],
+    ['archivo' => 'test_ia_proveedor_gemini.php', 'pinned' => false],
 ];
 
 /**

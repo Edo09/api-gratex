@@ -1,8 +1,10 @@
 <?php
 /**
- * LecturaFactura — Reglas PURAS de la lectura de facturas por foto (compras y gastos): que se le pide a Claude y que se
- * hace con lo que contesta. No toca la red, la base de datos ni el sistema de archivos; el envio es de AnthropicClient,
- * el cupo mensual de IaLecturaUso y el orden de todo de LecturaFacturaServicio.
+ * LecturaFactura — Reglas PURAS de la lectura de facturas por foto (compras y gastos): que se le pide al proveedor de IA y
+ * que se hace con lo que contesta. No toca la red, la base de datos ni el sistema de archivos; el envio es de los
+ * adaptadores de proveedor (IaProveedor) y de la cadena que los prueba en orden (LecturaFacturaCadena), el cupo mensual
+ * de IaLecturaUso y el orden de todo de LecturaFacturaServicio. Esta clase no habla el formato de ningun proveedor: arma el
+ * pedido neutro (pedidoNeutro) e interpreta el texto que dijo el modelo (interpretarTexto), venga de quien venga.
  *
  * Origen (2026-12-12, docs/specs/lectura-factura-foto.md): quien registra una compra sube la foto o el PDF y el formulario
  * se rellena con lo leido. El modelo NO decide que es valido: lo que devuelve se trata como un dato sin comprobar. Cada
@@ -20,8 +22,8 @@
  *   IA_LECTURAS_MES_MAX   lecturas por empresa y mes (defecto 100; 0 apaga la funcion para todas)
  *   IA_LECTURA_EMPRESAS   ids de empresa del piloto, separados por coma (vacio = todas; con texto pero sin ningun id
  *                         valido = ninguna: lo ilegible cierra la puerta, no la abre)
- *   IA_LECTURA_MODELO     modelo de Claude (defecto claude-opus-5-5)
- *   IA_LECTURA_ESFUERZO   low | medium | high | xhigh | max (defecto medium)
+ *   IA_LECTURA_MODELO     modelo de Anthropic (defecto claude-opus-5-5); el de los demas proveedores es IA_<NOMBRE>_MODELO
+ *   IA_LECTURA_ESFUERZO   esfuerzo de razonamiento de Anthropic: low | medium | high | xhigh | max (defecto medium)
  *   IA_LECTURA_FALLBACKS  0 | false | no | off apaga el respaldo en el servidor de Anthropic (defecto: activo)
  * Database::loadEnv() no quita las comillas ni los comentarios del valor: aqui se quitan.
  */
@@ -32,8 +34,9 @@ final class LecturaFactura
     public const ESFUERZO_DEFECTO = 'medium';
     /** Holgado a proposito: el pensamiento del modelo cuenta dentro de este tope. */
     public const MAX_TOKENS = 8000;
-    public const BETA_FALLBACKS = 'server-side-fallback-2026-07-01';
-    /** Segundos para todas las llaves juntas (AnthropicClient::crearMensaje). */
+    /** El texto del mensaje de usuario que acompana al archivo: el mismo para todos los proveedores. */
+    public const TEXTO_PEDIDO = 'Lee este comprobante y devuelve los datos.';
+    /** Segundos para toda la lectura: las llaves de cada proveedor y la cadena entera comparten este presupuesto. */
     public const PRESUPUESTO_SEG = 45;
     public const TOPE_BYTES = 3145728;
     public const LIMITE_MES_DEFECTO = 100;
@@ -43,6 +46,8 @@ final class LecturaFactura
     public const MSG_FUERA_PILOTO = 'Esta función no está activada para tu empresa.';
     public const MSG_SIN_ARCHIVO = 'Elige una foto o un PDF de la factura.';
     public const MSG_TIPO = 'Solo se leen fotos (JPG, PNG o WebP) y PDF.';
+    /** Un PDF cuando ninguno de los proveedores de la cadena lee PDF (docs/specs/ia-varios-proveedores.md). */
+    public const MSG_SOLO_FOTOS = 'Por ahora solo se leen fotos (JPG, PNG o WebP). Sube una foto de la factura.';
     public const MSG_NO_LEI = 'No pude leer este documento. Prueba con una foto más clara o regístralo a mano.';
 
     private const MSG_NO_COMPROBANTE = 'No parece una factura con comprobante fiscal.';
@@ -173,7 +178,7 @@ final class LecturaFactura
         return rtrim(rtrim(number_format($bytes / 1048576, 2, '.', ''), '0'), '.');
     }
 
-    /** Segundos para Anthropic: 45, sin pasar de lo que deje max_execution_time (0 o menos = sin limite). */
+    /** Segundos para la lectura: 45, sin pasar de lo que deje max_execution_time (0 o menos = sin limite). */
     public static function presupuestoSeg(int $maxEjecucion): int
     {
         if ($maxEjecucion <= 0) {
@@ -202,40 +207,24 @@ final class LecturaFactura
     // ------------------------------------------------------------------------------------------------ el pedido
 
     /**
-     * El cuerpo de POST /v1/messages. El archivo va SOLO en el mensaje del usuario; las reglas, en system.
+     * El pedido sin formato de proveedor: el archivo (mime y bytes, sin base64), las reglas, el esquema y el tope de
+     * tokens de salida. Cada adaptador (IaProveedor) lo traduce al dialecto de su proveedor.
      *
-     * @param array $config  lo de configuracion()
+     * @return array{mime:string,contenido:string,instrucciones:string,esquema:array,maxTokens:int}
      * @throws InvalidArgumentException si $mime no es de los que se leen
      */
-    public static function construirPedido(string $mime, string $contenido, string $rncEmpresa, array $config): array
+    public static function pedidoNeutro(string $mime, string $contenido, string $rncEmpresa): array
     {
         if (!in_array($mime, self::TIPOS_ARCHIVO, true)) {
             throw new InvalidArgumentException('Tipo de archivo no admitido para la lectura de facturas.');
         }
-        $fuente = ['type' => 'base64', 'media_type' => $mime, 'data' => base64_encode($contenido)];
-        $bloque = $mime === 'application/pdf' ? ['type' => 'document', 'source' => $fuente] : ['type' => 'image', 'source' => $fuente];
-
-        $esfuerzo = (string) ($config['esfuerzo'] ?? self::ESFUERZO_DEFECTO);
-        $pedido = ['model' => self::modeloDe($config), 'max_tokens' => self::MAX_TOKENS];
-        if (self::usaFallbacks($config)) {
-            $pedido['fallbacks'] = 'default';
-        }
-        $pedido['system'] = self::instrucciones($rncEmpresa);
-        $pedido['messages'] = [[
-            'role' => 'user',
-            'content' => [$bloque, ['type' => 'text', 'text' => 'Lee este comprobante y devuelve los datos.']],
-        ]];
-        $pedido['output_config'] = [
-            'effort' => in_array($esfuerzo, self::ESFUERZOS, true) ? $esfuerzo : self::ESFUERZO_DEFECTO,
-            'format' => ['type' => 'json_schema', 'schema' => self::esquema()],
+        return [
+            'mime' => $mime,
+            'contenido' => $contenido,
+            'instrucciones' => self::instrucciones($rncEmpresa),
+            'esquema' => self::esquema(),
+            'maxTokens' => self::MAX_TOKENS,
         ];
-        return $pedido;
-    }
-
-    /** La cabecera beta de los fallbacks, con el mismo criterio que el campo fallbacks del pedido. @return string[] */
-    public static function cabecerasExtra(array $config): array
-    {
-        return self::usaFallbacks($config) ? ['anthropic-beta: ' . self::BETA_FALLBACKS] : [];
     }
 
     /** El esquema de la respuesta (salida estructurada): additionalProperties:false en cada objeto, sin minimos ni maximos. */
@@ -306,37 +295,22 @@ final class LecturaFactura
         ]);
     }
 
-    /** @return array{entrada:int,salida:int}  usage.input_tokens y usage.output_tokens (0 si faltan o no son numeros) */
-    public static function tokensDe(array $respuestaApi): array
-    {
-        $uso = is_array($respuestaApi['usage'] ?? null) ? $respuestaApi['usage'] : [];
-        $entero = static fn ($v): int => is_numeric($v) && $v > 0 ? (int) $v : 0;
-        return ['entrada' => $entero($uso['input_tokens'] ?? 0), 'salida' => $entero($uso['output_tokens'] ?? 0)];
-    }
-
     // ------------------------------------------------------------------------------------------------ la respuesta
 
     /**
-     * Lo que dijo el modelo, ya validado. $respuestaApi es el JSON de Anthropic decodificado (AnthropicClient: 'datos');
+     * Lo que dijo el modelo, ya validado, venga de donde venga (cada adaptador le entrega su texto y como acabo). $termino es
+     * como acabo la respuesta: 'normal', 'cortado' (se quedo sin tokens) o 'rechazado' (el proveedor o el modelo la rehuso).
      * $hoy es la fecha de hoy en hora de RD ('Y-m-d').
      *
      * @return array{ok:true,data:array,validos:int}|array{ok:false,http:int,codigo:string,mensaje:string}
      */
-    public static function interpretar(array $respuestaApi, string $rncEmpresa, string $hoy): array
+    public static function interpretarTexto(?string $texto, string $termino, string $rncEmpresa, string $hoy): array
     {
-        $stop = $respuestaApi['stop_reason'] ?? null;
-        if ($stop === 'refusal') {
+        if ($termino === 'rechazado') {
             return self::fallo(502, 'REHUSO');
         }
-        if ($stop === 'max_tokens') {
+        if ($termino === 'cortado') {
             return self::fallo(502, 'TRUNCADA');
-        }
-        $texto = null;
-        foreach (is_array($respuestaApi['content'] ?? null) ? $respuestaApi['content'] : [] as $bloque) {
-            if (is_array($bloque) && ($bloque['type'] ?? null) === 'text' && is_string($bloque['text'] ?? null)) {
-                $texto = $bloque['text'];
-                break;
-            }
         }
         if ($texto === null || trim($texto) === '') {
             return self::fallo(502, 'SIN_CONTENIDO');
@@ -407,6 +381,15 @@ final class LecturaFactura
         ];
     }
 
+    /**
+     * ¿Se pudo leer de verdad? Si: salio bien, o el modelo contesto bien que no es un comprobante (eso es una lectura,
+     * no un fallo del proveedor). No: rehuso, quedo cortada, vino sin texto o ilegible (el lector fallo).
+     */
+    public static function esLegible(array $lectura): bool
+    {
+        return ($lectura['ok'] ?? false) === true || ($lectura['codigo'] ?? null) === 'NO_COMPROBANTE';
+    }
+
     // ------------------------------------------------------------------------------------------------ internos
 
     private static function fallo(int $http, string $codigo): array
@@ -414,20 +397,8 @@ final class LecturaFactura
         return ['ok' => false, 'http' => $http, 'codigo' => $codigo, 'mensaje' => self::MSG_NO_LEI];
     }
 
-    private static function modeloDe(array $config): string
-    {
-        $m = (string) ($config['modelo'] ?? '');
-        return $m !== '' ? $m : self::MODELO_DEFECTO;
-    }
-
-    /** Fallbacks del servidor de Anthropic: activos salvo que se apaguen y salvo en los modelos Haiku. */
-    private static function usaFallbacks(array $config): bool
-    {
-        return ($config['fallbacks'] ?? true) === true && stripos(self::modeloDe($config), 'haiku') === false;
-    }
-
-    /** Un valor del .env sin comillas ni comentario al final, ni espacios. */
-    private static function valorEnv($v): string
+    /** Un valor del .env sin comillas ni comentario al final, ni espacios. Publico: IaProveedores lee asi sus variables. */
+    public static function valorEnv($v): string
     {
         $sinComentario = (string) preg_replace('/#.*/s', '', is_scalar($v) ? (string) $v : '');
         return trim($sinComentario, " \t\r\n\0\x0B\"'");

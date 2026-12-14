@@ -1,17 +1,21 @@
 <?php
 /**
  * test_lectura_factura_servicio.php — El flujo completo de una lectura de factura por foto
- * (src/Utils/Ia/LecturaFacturaServicio.php): puertas, archivo, reserva del cupo, llamada a Claude, cierre y respuesta.
- * Sin red ni MySQL: AnthropicClient es el de verdad con un transporte falso, el contador (IaLecturaUso) corre sobre
+ * (src/Utils/Ia/LecturaFacturaServicio.php): puertas, archivo, reserva del cupo, lectura con la cadena de proveedores, cierre y respuesta.
+ * Sin red ni MySQL: la cadena (LecturaFacturaCadena) es la de verdad, con AnthropicClient y un transporte falso (y, en las pruebas de
+ * varios proveedores, proveedores de mentira); el contador (IaLecturaUso) corre sobre
  * SQLite en memoria (la suite se salta entera si falta pdo_sqlite), y el lector de archivos y la bitacora son de mentira.
  *
  * Origen (2026-12-12, docs/specs/lectura-factura-foto.md): leer una factura de una foto cuesta dinero de la plataforma.
  * Lo que fija esta suite:
- *   - el orden de las puertas (funcion activa -> archivo -> cupo -> Claude) y que ninguna llamada ni reserva ocurre antes
+ *   - el orden de las puertas (funcion activa -> archivo -> cupo -> proveedores) y que ninguna llamada ni reserva ocurre antes
  *     de que las anteriores pasen: un archivo malo o una empresa sin permiso no gastan cupo ni dinero;
- *   - una lectura queda consumida si Anthropic respondio 200, diga lo que diga el modelo (el costo ya se pago); si
- *     ninguna llave respondio, o algo fallo antes de confirmar, el cupo se devuelve una sola vez (cerrarPendiente es
+ *   - una lectura queda consumida si algun proveedor respondio 2xx, diga lo que diga el modelo (el costo ya se pago); si
+ *     ninguno respondio, o algo fallo antes de confirmar, el cupo se devuelve una sola vez (cerrarPendiente es
  *     idempotente);
+ *   - la cadena de proveedores (2026-12-13, docs/specs/ia-varios-proveedores.md): una sola reserva por lectura aunque se prueben
+ *     varios proveedores; un PDF sin ningun proveedor que lo lea es 422 antes de reservar; la fila de bitacora dice quien respondio,
+ *     en que intento y quienes fallaron (proveedor, modelo, http, tipo y codigo; nunca un mensaje de error);
  *   - una fila de bitacora (modulo gastos, accion LECTURA_FOTO) por cada lectura que llego a reservar, sin ninguna
  *     clave que AuditLogger redactaria (el nombre de una clave que contenga "token" saldria como ***REDACTED***);
  *   - privacidad: ni el error_log, ni la bitacora, ni los errores llevan las llaves, el archivo ni lo que dijo el modelo;
@@ -24,6 +28,7 @@
 
 require_once __DIR__ . '/write_ahead_test_lib.php';
 require_once __DIR__ . '/../src/Utils/Ia/LecturaFacturaServicio.php';
+require_once __DIR__ . '/../src/Utils/Ia/LecturaFacturaCadena.php';
 
 if (!extension_loaded('pdo_sqlite')) {
     echo "(SALTADA: falta pdo_sqlite; esta suite corre el contador real sobre SQLite)\n";
@@ -97,13 +102,15 @@ function lfs_error(int $status): array
  * @param array $guion     las respuestas del transporte, en orden
  * @param array $opciones  claves, limite, empresas (IA_LECTURA_EMPRESAS), tope, archivos (ruta => bytes), reloj, tabla, bitacora (callable),
  *                         lector (callable que reemplaza al de mentira), lector_defecto / hoy_defecto (usar el lector y el reloj de verdad),
- *                         presupuesto (segundos para Anthropic; 20, distinto del defecto de 45, para que se note si se ignora)
+ *                         presupuesto (segundos para la cadena; 20, distinto del defecto de 45, para que se note si se ignora),
+ *                         proveedores (callable que recibe el IaProveedorAnthropic y devuelve la lista de la cadena; por defecto, solo ese),
+                         omitidos y explicita (los omitidos de la cadena y si la lista se escribio a mano en IA_PROVEEDORES: para la puerta cerrada)
  * @return array{0:LecturaFacturaServicio,1:PDO,2:ArrayObject,3:ArrayObject}  servicio, base, llamadas al transporte, filas de bitacora
  */
 function lfs_nuevo(array $guion, array $opciones = []): array
 {
     $o = $opciones + ['claves' => [LFS_K1], 'limite' => '100', 'empresas' => '', 'tope' => LecturaFactura::TOPE_BYTES, 'archivos' => [], 'reloj' => null, 'tabla' => true,
-        'bitacora' => null, 'lector' => null, 'lector_defecto' => false, 'hoy_defecto' => false, 'presupuesto' => 20];
+        'bitacora' => null, 'lector' => null, 'lector_defecto' => false, 'hoy_defecto' => false, 'presupuesto' => 20, 'proveedores' => null, 'omitidos' => [], 'explicita' => false];
     $pdo = lfs_pdo();
     if ($o['tabla']) {
         lfs_tabla($pdo);
@@ -117,13 +124,15 @@ function lfs_nuevo(array $guion, array $opciones = []): array
     };
     $cliente = new AnthropicClient($o['claves'], $transporte, $o['reloj']);
     $config = LecturaFactura::configuracion(['IA_LECTURAS_MES_MAX' => $o['limite'], 'IA_LECTURA_EMPRESAS' => $o['empresas']]);
+    $anthropic = new IaProveedorAnthropic($cliente, $config);
+    $cadena = new LecturaFacturaCadena($o['proveedores'] === null ? [$anthropic] : ($o['proveedores'])($anthropic), $o['omitidos'], $o['reloj'], $o['explicita']);
     $filas = new ArrayObject();
     $bitacora = $o['bitacora'] ?? static function (array $fila) use ($filas): void {
         $filas[] = $fila;
     };
     $archivos = $o['archivos'];
     $lector = $o['lector'] ?? static fn (string $ruta) => $archivos[$ruta] ?? false;
-    $servicio = new LecturaFacturaServicio($cliente, $uso, $config, $o['tope'], $o['presupuesto'], $bitacora,
+    $servicio = new LecturaFacturaServicio($cadena, $uso, $config, $o['tope'], $o['presupuesto'], $bitacora,
         $o['lector_defecto'] ? null : $lector, $o['hoy_defecto'] ? null : static fn (): string => '2026-12-12');
 
     return [$servicio, $pdo, $llamadas, $filas];
@@ -133,6 +142,64 @@ function lfs_nuevo(array $guion, array $opciones = []): array
 function lfs_subida(string $ruta, string $bytes): array
 {
     return ['name' => 'foto.jpg', 'type' => 'image/jpeg', 'tmp_name' => $ruta, 'error' => UPLOAD_ERR_OK, 'size' => strlen($bytes)];
+}
+
+/**
+ * Un proveedor de mentira para las cadenas de varios proveedores: contesta lo que diga su guion (un resultado neutro, o una
+ * excepcion, que se lanza) y anota cada llamada que recibe.
+ */
+final class LfsProveedor implements IaProveedor
+{
+    /** @var list<array{pedido:array,presupuesto:int}> */
+    public array $llamadas = [];
+
+    public function __construct(private string $nombre, private string $modelo, private array $guion, private bool $llaves = true, private bool $pdf = true)
+    {
+    }
+
+    public function nombre(): string
+    {
+        return $this->nombre;
+    }
+
+    public function modelo(): string
+    {
+        return $this->modelo;
+    }
+
+    public function tieneLlaves(): bool
+    {
+        return $this->llaves;
+    }
+
+    public function leePdf(): bool
+    {
+        return $this->pdf;
+    }
+
+    public function leer(array $pedido, int $presupuestoSeg): array
+    {
+        $this->llamadas[] = ['pedido' => $pedido, 'presupuesto' => $presupuestoSeg];
+        $paso = array_shift($this->guion);
+        if ($paso instanceof Throwable) {
+            throw $paso;
+        }
+
+        return $paso ?? lfs_neutral_fallo(599);
+    }
+}
+
+/** Un 2xx neutro de un proveedor de mentira, con ese texto del modelo (un arreglo se vuelve JSON) y esos tokens. */
+function lfs_neutral($texto, int $entrada = 900, int $salida = 80, int $llave = 1, string $termino = 'normal'): array
+{
+    return ['ok' => true, 'status' => 200, 'texto' => is_array($texto) ? json_encode($texto, JSON_UNESCAPED_UNICODE) : $texto, 'termino' => $termino,
+        'entrada' => $entrada, 'salida' => $salida, 'llave' => $llave, 'intentos' => []];
+}
+
+/** Ninguna llave del proveedor de mentira dio un 2xx. */
+function lfs_neutral_fallo(int $status = 503, string $codigo = 'FALLARON_TODAS', array $intentos = []): array
+{
+    return ['ok' => false, 'codigo' => $codigo, 'status' => $status, 'error' => 'fallo simulado', 'intentos' => $intentos];
 }
 
 $empresa = ['id' => 5, 'rnc' => '130-00000-1'];
@@ -172,9 +239,13 @@ wa_chk('el presupuesto que se le pasa al servicio (20 s) es el que llega al tran
 $fila = $filas[0] ?? [];
 $nv = $fila['new_values'] ?? [];
 wa_chk('UNA fila de bitacora: modulo gastos, accion LECTURA_FOTO, success true', count($filas) === 1 && ($fila['module'] ?? null) === 'gastos' && ($fila['action'] ?? null) === 'LECTURA_FOTO' && ($fila['success'] ?? null) === true, $fila);
-wa_chk('la fila lleva el tipo, los bytes, los tokens, la llave usada y cuantos campos salieron validos',
-    ($nv['archivo']['tipo'] ?? null) === 'image/jpeg' && ($nv['archivo']['bytes'] ?? null) === strlen($jpeg) && ($nv['uso_anthropic']['entrada'] ?? null) === 1200
-    && ($nv['uso_anthropic']['salida'] ?? null) === 340 && ($nv['llave'] ?? null) === 1 && ($nv['campos_validos'] ?? null) === 6, $nv);
+wa_chk('la fila lleva el tipo, los bytes, el proveedor y su modelo, el intento, los tokens, la llave usada, ningun fallido y cuantos campos salieron validos',
+    ($nv['archivo']['tipo'] ?? null) === 'image/jpeg' && ($nv['archivo']['bytes'] ?? null) === strlen($jpeg) && ($nv['proveedor'] ?? null) === 'anthropic' && ($nv['modelo'] ?? null) === 'claude-opus-5-5'
+    && ($nv['intento'] ?? null) === 1 && ($nv['fallidos'] ?? null) === [] && ($nv['uso']['entrada'] ?? null) === 1200 && ($nv['uso']['salida'] ?? null) === 340
+    && ($nv['llave'] ?? null) === 1 && ($nv['campos_validos'] ?? null) === 6, $nv);
+$clavesDeLaFila = array_keys($nv);
+sort($clavesDeLaFila);
+wa_chk('la fila lleva exactamente estas claves (y ya no uso_anthropic)', $clavesDeLaFila === ['archivo', 'campos_validos', 'fallidos', 'intento', 'llave', 'modelo', 'proveedor', 'segundos', 'uso'], $clavesDeLaFila);
 $sensibles = [];
 if (preg_match('/SENSITIVE\s*=\s*\[(.*?)\];/s', (string) file_get_contents(__DIR__ . '/../src/AuditLogger.php'), $mSens)) {
     preg_match_all("/'([^']+)'/", $mSens[1], $nSens);
@@ -220,6 +291,8 @@ foreach ([
     'tope 0 (la funcion apagada)' => [['limite' => '0'], $empresa, 503, LecturaFactura::MSG_NO_DISPONIBLE],
     'fuera del piloto (solo la empresa 7)' => [['empresas' => '7'], $empresa, 403, LecturaFactura::MSG_FUERA_PILOTO],
     'piloto con texto pero sin ningun id valido' => [['empresas' => 'abc'], $empresa, 403, LecturaFactura::MSG_FUERA_PILOTO],
+    'una cadena sin ningun proveedor' => [['proveedores' => static fn (): array => []], $empresa, 503, LecturaFactura::MSG_NO_DISPONIBLE],
+    'una cadena con proveedores pero ninguno con llaves' => [['proveedores' => static fn (): array => [new LfsProveedor('sin-llaves', 'm', [], false)]], $empresa, 503, LecturaFactura::MSG_NO_DISPONIBLE],
 ] as $nombre => [$opciones, $quien, $http, $texto]) {
     [$s, $pdo, $llamadas, $filas] = lfs_nuevo([lfs_ok()], $opciones + ['archivos' => $archivos]);
     [$r, $log] = $conLog(static fn (): array => $s->leer($subida, $quien));
@@ -231,6 +304,8 @@ wa_chk('una empresa dentro del piloto (5 en "5,7") si lee', $s->leer($subida, $e
 // El orden: la puerta de la funcion va ANTES que el archivo (un archivo malo no cambia el motivo de que la funcion no este).
 [$s] = lfs_nuevo([lfs_ok()], ['claves' => []]);
 wa_chk('sin llaves y sin archivo: 503 (la puerta primero, no 400)', $s->leer(null, $empresa) === ['ok' => false, 'http' => 503, 'payload' => LecturaFactura::MSG_NO_DISPONIBLE]);
+[$s] = lfs_nuevo([lfs_ok()], ['proveedores' => static fn (): array => []]);
+wa_chk('una cadena sin proveedores y sin archivo: 503 (la puerta primero, no 400)', $s->leer(null, $empresa) === ['ok' => false, 'http' => 503, 'payload' => LecturaFactura::MSG_NO_DISPONIBLE]);
 [$s] = lfs_nuevo([lfs_ok()], ['empresas' => '7', 'archivos' => ['/tmp/g.jpg' => 'GIF89a' . str_repeat('x', 50)]]);
 wa_chk('fuera del piloto y con un GIF: 403 (la puerta primero, no 422)', $s->leer(lfs_subida('/tmp/g.jpg', 'GIF89a' . str_repeat('x', 50)), $empresa) === ['ok' => false, 'http' => 403, 'payload' => LecturaFactura::MSG_FUERA_PILOTO]);
 
@@ -441,6 +516,148 @@ wa_chk('200: el total fuera de rango sale invalido y con valor null (existe la c
 wa_chk('el nombre del proveedor sale como texto plano acotado (sin saltos ni control, <= 150)', is_string($p['nombre_proveedor'] ?? null) && mb_strlen($p['nombre_proveedor']) <= 150
     && !preg_match('/[\x00-\x1F\x7F]/', $p['nombre_proveedor']), $p['nombre_proveedor'] ?? null);
 wa_chk('la respuesta no lleva claves fuera del contrato (ni la instruccion extra del modelo)', array_keys($p) === ['tipo_comprobante', 'moneda', 'nombre_proveedor', 'campos', 'cuadre', 'avisos', 'uso'] && !str_contains((string) json_encode($p), 'malo.example'), array_keys($p));
+
+// ---------------------------------------------------------------------------
+echo "10b) La cadena de varios proveedores: una sola reserva, un solo cierre\n";
+$sensiblesDe = static function (array $fila) use ($sensibles, $todasLasClaves): array {
+    $malas = [];
+    foreach ($todasLasClaves($fila['new_values'] ?? []) as $clave) {
+        foreach ($sensibles as $aguja) {
+            if (str_contains(strtolower($clave), $aguja)) {
+                $malas[] = "$clave ~ $aguja";
+            }
+        }
+    }
+    return $malas;
+};
+$clavesOrdenadas = static function (array $nv): array {
+    $k = array_keys($nv);
+    sort($k);
+    return $k;
+};
+
+// a) La primera falla sin ningun 2xx (401 en su unica llave) y responde la segunda.
+$segundo = new LfsProveedor('otro', 'modelo-otro', [lfs_neutral(lfs_modelo(), 900, 80, 2)]);
+[$s, $pdo, $llamadas, $filas] = lfs_nuevo([lfs_error(401)], ['archivos' => $archivos, 'proveedores' => static fn (IaProveedorAnthropic $a): array => [$a, $segundo]]);
+[$r, $log] = $conLog(static fn (): array => $s->leer($subida, $empresa));
+$privado .= $log . json_encode($filas);
+$f = lfs_fila($pdo);
+$nv = $filas[0]['new_values'] ?? [];
+wa_chk('401 en el primero y responde el segundo: 200 con el NCF leido y el cupo que queda (99)',
+    $r['ok'] === true && $r['http'] === 200 && ($r['payload']['campos']['ncf']['valor'] ?? null) === 'E310000000123' && ($r['payload']['uso'] ?? null) === ['limite' => 100, 'restantes' => 99], $r);
+wa_chk('una sola reserva y una sola confirmacion: el contador en 1 con los tokens del SEGUNDO (900 y 80)',
+    $f !== null && (int) $f['usadas'] === 1 && (int) $f['tokens_entrada'] === 900 && (int) $f['tokens_salida'] === 80, $f);
+wa_chk('el primero se llamo una vez (su unica llave) y el segundo una vez, con el mismo archivo', count($llamadas) === 1 && count($segundo->llamadas) === 1 && ($segundo->llamadas[0]['pedido']['contenido'] ?? null) === $jpeg, [count($llamadas), count($segundo->llamadas)]);
+wa_chk('al segundo le llega parte del presupuesto de 20 s (el del servicio), no los 45 del defecto', ($segundo->llamadas[0]['presupuesto'] ?? 0) >= 18 && ($segundo->llamadas[0]['presupuesto'] ?? 99) <= 20, $segundo->llamadas[0]['presupuesto'] ?? null);
+wa_chk('UNA fila de bitacora: quien respondio (otro, modelo-otro, intento 2, llave 2), sus tokens en uso y los campos validos',
+    count($filas) === 1 && ($filas[0]['success'] ?? null) === true && ($nv['proveedor'] ?? null) === 'otro' && ($nv['modelo'] ?? null) === 'modelo-otro' && ($nv['intento'] ?? null) === 2 && ($nv['llave'] ?? null) === 2
+    && ($nv['uso'] ?? null) === ['entrada' => 900, 'salida' => 80] && ($nv['campos_validos'] ?? null) === 6, $nv);
+wa_chk('...y quien fallo antes: UN elemento con proveedor, modelo, http, tipo y codigo, y nada mas (ningun mensaje)',
+    ($nv['fallidos'] ?? null) === [['proveedor' => 'anthropic', 'modelo' => 'claude-opus-5-5', 'http' => 401, 'tipo' => 'authentication_error', 'codigo' => 'FALLARON_TODAS']], $nv['fallidos'] ?? null);
+wa_chk('ninguna clave de la fila (ni las de fallidos) es de las que AuditLogger redacta', $sensibles !== [] && $sensiblesDe($filas[0] ?? []) === [], $sensiblesDe($filas[0] ?? []));
+
+// b) Ningun proveedor da un 2xx: el cupo se devuelve y la fila lleva los dos fallos.
+$segundo = new LfsProveedor('otro', 'modelo-otro', [lfs_neutral_fallo(503, 'FALLARON_TODAS', [['llave' => 1, 'status' => 503, 'tipo' => 'overloaded_error', 'mensaje' => 'sobrecargado ' . LFS_K2 . ' ' . LFS_PROVEEDOR]])]);
+[$s, $pdo, $llamadas, $filas] = lfs_nuevo([lfs_error(500)], ['archivos' => $archivos, 'proveedores' => static fn (IaProveedorAnthropic $a): array => [$a, $segundo]]);
+[$r, $log] = $conLog(static fn (): array => $s->leer($subida, $empresa));
+$privado .= $log . json_encode($filas);
+$f = lfs_fila($pdo);
+$nv = $filas[0]['new_values'] ?? [];
+wa_chk('ninguno da un 2xx: 503 con el texto fijo', $r === ['ok' => false, 'http' => 503, 'payload' => LecturaFactura::MSG_NO_DISPONIBLE], $r);
+wa_chk('el cupo se devolvio (el contador en 0) y no se sumo ningun token', $f !== null && (int) $f['usadas'] === 0 && (int) $f['tokens_entrada'] === 0 && (int) $f['tokens_salida'] === 0, $f);
+wa_chk('UNA fila: success false con el codigo FALLARON_TODAS, el ultimo proveedor y su http, los dos fallos en orden y sin uso, llave ni intento',
+    count($filas) === 1 && ($filas[0]['success'] ?? null) === false && ($filas[0]['error_message'] ?? null) === 'FALLARON_TODAS' && ($nv['proveedor'] ?? null) === 'otro' && ($nv['modelo'] ?? null) === 'modelo-otro'
+    && ($nv['http'] ?? null) === 503 && $clavesOrdenadas($nv) === ['archivo', 'fallidos', 'http', 'modelo', 'proveedor', 'segundos']
+    && ($nv['fallidos'] ?? null) === [
+        ['proveedor' => 'anthropic', 'modelo' => 'claude-opus-5-5', 'http' => 500, 'tipo' => 'api_error', 'codigo' => 'FALLARON_TODAS'],
+        ['proveedor' => 'otro', 'modelo' => 'modelo-otro', 'http' => 503, 'tipo' => 'overloaded_error', 'codigo' => 'FALLARON_TODAS'],
+    ], $nv);
+wa_chk('...sin claves redactables y sin el mensaje que dio el segundo (con una llave y un nombre dentro)', $sensiblesDe($filas[0] ?? []) === [] && !str_contains(json_encode($filas) . $log, 'sobrecargado'), json_encode($nv));
+
+// c) Un proveedor da un 2xx inutilizable (una negativa) y el otro falla sin 2xx: la lectura queda gastada.
+$segundo = new LfsProveedor('otro', 'modelo-otro', [lfs_neutral_fallo(503)]);
+[$s, $pdo, $llamadas, $filas] = lfs_nuevo([lfs_respuesta(null, 'refusal', 500, 0)], ['archivos' => $archivos, 'proveedores' => static fn (IaProveedorAnthropic $a): array => [$a, $segundo]]);
+[$r, $log] = $conLog(static fn (): array => $s->leer($subida, $empresa));
+$privado .= $log . json_encode($filas);
+$f = lfs_fila($pdo);
+$nv = $filas[0]['new_values'] ?? [];
+wa_chk('un 2xx inutilizable y otro que falla: 502 con el texto fijo (sin lo que dijo el modelo)', $r === ['ok' => false, 'http' => 502, 'payload' => LecturaFactura::MSG_NO_LEI], $r);
+wa_chk('la lectura queda gastada (1) y se suman los tokens del 2xx (500 y 0)', $f !== null && (int) $f['usadas'] === 1 && (int) $f['tokens_entrada'] === 500 && (int) $f['tokens_salida'] === 0, $f);
+wa_chk('la fila: success false con el codigo del 2xx (REHUSO), el ultimo intento (otro, http 503), los tokens del 2xx en uso y los dos fallidos',
+    count($filas) === 1 && ($filas[0]['success'] ?? null) === false && ($filas[0]['error_message'] ?? null) === 'REHUSO' && ($nv['proveedor'] ?? null) === 'otro' && ($nv['http'] ?? null) === 503
+    && ($nv['uso'] ?? null) === ['entrada' => 500, 'salida' => 0] && $clavesOrdenadas($nv) === ['archivo', 'fallidos', 'http', 'modelo', 'proveedor', 'segundos', 'uso']
+    && ($nv['fallidos'] ?? null) === [
+        ['proveedor' => 'anthropic', 'modelo' => 'claude-opus-5-5', 'http' => 200, 'tipo' => null, 'codigo' => 'REHUSO'],
+        ['proveedor' => 'otro', 'modelo' => 'modelo-otro', 'http' => 503, 'tipo' => null, 'codigo' => 'FALLARON_TODAS'],
+    ], $nv);
+// ...y en el otro orden: falla el primero y el 2xx inutilizable (cortado) es el ultimo intento.
+$primero = new LfsProveedor('primero', 'modelo-primero', [lfs_neutral_fallo(429)]);
+[$s, $pdo, $llamadas, $filas] = lfs_nuevo([lfs_respuesta('{"es_comp', 'max_tokens', 900, 8000)], ['archivos' => $archivos, 'proveedores' => static fn (IaProveedorAnthropic $a): array => [$primero, $a]]);
+[$r, $log] = $conLog(static fn (): array => $s->leer($subida, $empresa));
+$privado .= $log . json_encode($filas);
+$f = lfs_fila($pdo);
+$nv = $filas[0]['new_values'] ?? [];
+wa_chk('falla el primero y el segundo da un 2xx cortado: 502, el contador en 1 con 900 y 8000 y la fila con TRUNCADA, anthropic y http 200',
+    $r === ['ok' => false, 'http' => 502, 'payload' => LecturaFactura::MSG_NO_LEI] && $f !== null && (int) $f['usadas'] === 1 && (int) $f['tokens_entrada'] === 900 && (int) $f['tokens_salida'] === 8000
+    && ($filas[0]['error_message'] ?? null) === 'TRUNCADA' && ($nv['proveedor'] ?? null) === 'anthropic' && ($nv['http'] ?? null) === 200 && ($nv['uso'] ?? null) === ['entrada' => 900, 'salida' => 8000], [$r, $f, $nv]);
+
+// d) Un PDF: se rechaza antes de reservar si ningun proveedor de la cadena lo lee.
+$compat = new LfsProveedor('compat', 'modelo-compat', [lfs_neutral(lfs_modelo())], true, false);
+[$s, $pdo, $llamadas, $filas] = lfs_nuevo([], ['archivos' => $archivos, 'proveedores' => static fn (): array => [$compat]]);
+[$r, $log] = $conLog(static fn (): array => $s->leer(lfs_subida('/tmp/ok.pdf', $pdf), $empresa));
+wa_chk('un PDF con una cadena que no lo lee: 422 con el texto de solo fotos', $r === ['ok' => false, 'http' => 422, 'payload' => LecturaFactura::MSG_SOLO_FOTOS], $r);
+wa_chk('...sin reservar, sin llamar a nadie, sin fila de bitacora y sin log', lfs_fila($pdo) === null && $compat->llamadas === [] && count($llamadas) === 0 && count($filas) === 0 && $log === '', [lfs_fila($pdo), count($compat->llamadas), $log]);
+$r2 = $s->leer($subida, $empresa);
+wa_chk('...pero una foto con esa misma cadena si se lee: 200 y el proveedor la recibio', $r2['http'] === 200 && count($compat->llamadas) === 1 && ($compat->llamadas[0]['pedido']['mime'] ?? null) === 'image/jpeg', $r2['http']);
+$compat = new LfsProveedor('compat', 'modelo-compat', [lfs_neutral(lfs_modelo())], true, false);
+[$s, $pdo, $llamadas, $filas] = lfs_nuevo([lfs_ok()], ['archivos' => $archivos, 'proveedores' => static fn (IaProveedorAnthropic $a): array => [$compat, $a]]);
+[$r, $log] = $conLog(static fn (): array => $s->leer(lfs_subida('/tmp/ok.pdf', $pdf), $empresa));
+$nv = $filas[0]['new_values'] ?? [];
+wa_chk('[compat (no lee PDF), anthropic (lo lee)] con un PDF: 200, compat no se llama, anthropic recibe el PDF y es el intento 1 sin fallidos',
+    $r['http'] === 200 && $compat->llamadas === [] && ($llamadas[0]['json']['messages'][0]['content'][0]['type'] ?? null) === 'document' && ($nv['proveedor'] ?? null) === 'anthropic' && ($nv['intento'] ?? null) === 1 && ($nv['fallidos'] ?? null) === [], [$r['http'], $nv]);
+$privado .= $log . json_encode($filas);
+
+// e) Lo que cuenta un proveedor que falla no llega a la bitacora ni al log: el tipo lo escribe el servidor remoto y una excepcion puede llevar una llave.
+$hostil = new LfsProveedor('hostil', 'modelo-hostil', [lfs_neutral_fallo(500, 'FALLARON_TODAS', [['llave' => 1, 'status' => 500, 'tipo' => "api_error\n" . LFS_MARCA . ' ' . LFS_PROVEEDOR, 'mensaje' => 'llave ' . LFS_K1]])]);
+$rompe = new LfsProveedor('rompe', 'modelo-rompe', [new RuntimeException('se cayo con la llave ' . LFS_K1 . ' despues de leer')]);
+$bueno = new LfsProveedor('bueno', 'modelo-bueno', [lfs_neutral(lfs_modelo())]);
+[$s, $pdo, $llamadas, $filas] = lfs_nuevo([], ['archivos' => $archivos, 'proveedores' => static fn (): array => [$hostil, $rompe, $bueno]]);
+[$r, $log] = $conLog(static fn (): array => $s->leer($subida, $empresa));
+$privado .= $log . json_encode($filas);
+$nv = $filas[0]['new_values'] ?? [];
+wa_chk('un proveedor con un tipo hostil y otro que lanza una excepcion con una llave: 200 con el tercero (intento 3)', $r['http'] === 200 && ($nv['proveedor'] ?? null) === 'bueno' && ($nv['intento'] ?? null) === 3, [$r['http'], $nv]);
+wa_chk('...el tipo hostil sale como null, la excepcion como ERROR_INTERNO (http 0) y ninguno lleva mensajes',
+    ($nv['fallidos'] ?? null) === [
+        ['proveedor' => 'hostil', 'modelo' => 'modelo-hostil', 'http' => 500, 'tipo' => null, 'codigo' => 'FALLARON_TODAS'],
+        ['proveedor' => 'rompe', 'modelo' => 'modelo-rompe', 'http' => 0, 'tipo' => null, 'codigo' => 'ERROR_INTERNO'],
+    ], $nv['fallidos'] ?? null);
+wa_chk('...y el log dice quien fallo y como (la clase de la excepcion) sin la llave', str_contains($log, 'proveedor "rompe"') && str_contains($log, 'RuntimeException') && !str_contains($log, LFS_K1), $log);
+
+// ---------------------------------------------------------------------------
+echo "10c) Una lista escrita a mano que no deja ningun proveedor: el log lo dice (y la funcion sin configurar, no)\n";
+// La ruta cierra la puerta ANTES de la cadena; el boton tampoco aparece, asi que el log es el unico lugar donde ver el porque.
+$omitidoTorcido = [['nombre' => 'antropic', 'motivo' => 'Faltan las llaves: pon IA_ANTROPIC_LLAVES.']];
+$sinProveedores = static fn (): array => [];
+[$s, $pdo, $llamadas, $filas] = lfs_nuevo([lfs_ok()], ['archivos' => $archivos, 'proveedores' => $sinProveedores, 'omitidos' => $omitidoTorcido, 'explicita' => true]);
+[$r, $log] = $conLog(static fn (): array => $s->leer($subida, $empresa));
+$privado .= $log;
+wa_chk('IA_PROVEEDORES escrito a mano sin ningun proveedor usable: 503 con el texto fijo y el log dice por que (el omitido y que esta apagada)',
+    $r === ['ok' => false, 'http' => 503, 'payload' => LecturaFactura::MSG_NO_DISPONIBLE] && str_contains($log, 'proveedor "antropic" omitido') && str_contains($log, 'IA_ANTROPIC_LLAVES') && str_contains($log, 'apagada'), [$r, $log]);
+wa_chk('...sin llamar a nadie, sin reservar cupo y sin fila de bitacora', count($llamadas) === 0 && lfs_fila($pdo) === null && count($filas) === 0, [count($llamadas), lfs_fila($pdo), count($filas)]);
+[$s, $pdo, $llamadas, $filas] = lfs_nuevo([lfs_ok()], ['archivos' => $archivos, 'proveedores' => $sinProveedores, 'omitidos' => $omitidoTorcido]);
+[$r, $log] = $conLog(static fn (): array => $s->leer($subida, $empresa));
+wa_chk('la misma cadena vacia pero NO escrita a mano (la funcion sin configurar): el mismo 503 y ni una linea de log', $r['http'] === 503 && $log === '', [$r, $log]);
+[$s, $pdo, $llamadas, $filas] = lfs_nuevo([lfs_ok()], ['archivos' => $archivos, 'limite' => '0', 'omitidos' => $omitidoTorcido, 'explicita' => true]);
+[$r, $log] = $conLog(static fn (): array => $s->leer($subida, $empresa));
+wa_chk('con proveedores sanos y el tope del mes en 0 la puerta tambien cierra, pero no es la lista: sin aviso de «apagada»', $r['http'] === 503 && !str_contains($log, 'apagada'), [$r, $log]);
+// La forma de la fila que lee la consulta de la guia: new_values nombra a los que fallaron (dentro de «fallidos») y el proveedor de
+// primer nivel es el que respondio; un LIKE sobre el texto contaria al que fallo como si hubiera leido.
+$respondio = new LfsProveedor('respondio', 'modelo-r', [lfs_neutral(lfs_modelo(), 900, 80, 1)]);
+[$s, $pdo, $llamadas, $filas] = lfs_nuevo([lfs_error(401)], ['archivos' => $archivos, 'proveedores' => static fn (IaProveedorAnthropic $a): array => [$a, $respondio]]);
+[$r, $log] = $conLog(static fn (): array => $s->leer($subida, $empresa));
+$nv = $filas[0]['new_values'] ?? [];
+wa_chk('en la fila de un respaldo el texto de new_values nombra al que fallo (en «fallidos») y el proveedor de primer nivel es el que respondio',
+    ($nv['proveedor'] ?? null) === 'respondio' && str_contains((string) json_encode($nv), '"proveedor":"anthropic"') && str_contains((string) json_encode($nv), '"proveedor":"respondio"'), $nv);
 
 // ---------------------------------------------------------------------------
 echo "11) Privacidad: ni el log, ni la bitacora, ni los errores llevan llaves, archivo ni lo que dijo el modelo\n";

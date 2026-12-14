@@ -103,8 +103,9 @@ function brCurrent(int $tenantId): array
         // DGII un comprobante que la persona quiso dejar sin enviar. Capacidad del codigo, no del tenant.
         'gastos_envio_diferido' => true,
         // Este backend lee una factura de una foto o PDF (POST /api/gastos/leer-factura). El front solo ofrece «Leer factura»
-        // en el formulario de compra si lee esto en true. Es capacidad del codigo Y de la empresa: hay llaves de Anthropic en
-        // el servidor, la empresa esta en el piloto (IA_LECTURA_EMPRESAS) y el tope del mes (IA_LECTURAS_MES_MAX) no es 0.
+        // en el formulario de compra si lee esto en true. Es capacidad del codigo Y de la empresa:
+        // hay al menos un proveedor con llaves y modelo en el servidor (IA_PROVEEDORES; sin esa variable, solo Anthropic con
+        // ANTHROPIC_API_KEYS), la empresa esta en el piloto (IA_LECTURA_EMPRESAS) y el tope del mes (IA_LECTURAS_MES_MAX) no es 0.
         // Ante cualquier duda es false. El front la lee al cargar: un cambio de llaves, de piloto o de tope se ve al recargar.
         'lectura_factura_foto' => brLecturaFacturaFoto($tenantId),
         // POS activo para la empresa (master.tenants.pos_enabled, migracion
@@ -124,18 +125,29 @@ function brCurrent(int $tenantId): array
 
 /**
  * ¿Esta empresa puede leer facturas por foto? Es la bandera `lectura_factura_foto`: las mismas puertas de la ruta
- * POST /api/gastos/leer-factura (LecturaFactura::disponibilidad: llaves de Anthropic en el servidor, empresa, tope del mes
- * distinto de 0 y empresa dentro del piloto). Ante cualquier duda (un archivo que falta porque el servidor se sube a mano y
+ * POST /api/gastos/leer-factura (LecturaFactura::disponibilidad: al menos un proveedor con llaves y modelo en el servidor,
+ * empresa, tope del mes distinto de 0 y empresa dentro del piloto). Ante cualquier duda (un archivo que falta porque el servidor se sube a mano y
  * por partes, un entorno ilegible, un error) es false: un boton que no aparece cuesta menos que uno que da error.
+ * Si IA_PROVEEDORES se escribio a mano y no deja ningun proveedor con llaves y modelo, el boton desaparece sin mas: la cadena lo
+ * anota en el log (avisarSiApagada), que es el unico lugar donde se ve el porque; sin IA_PROVEEDORES no escribe nada.
  */
 function brLecturaFacturaFoto(int $tenantId): bool
 {
     try {
+        // Todo lo que necesita la cadena de proveedores (la ruta pide LecturaFacturaCadena y esta trae al resto): si falta uno
+        // solo, la bandera es false en vez de un error fatal.
         $archivos = [
             __DIR__ . '/../Utils/Ia/LecturaFactura.php',
+            __DIR__ . '/../Utils/Ia/LecturaFacturaCadena.php',
             __DIR__ . '/../Utils/Ia/AnthropicClient.php',
             __DIR__ . '/../Utils/Ia/IaLecturaUso.php',
             __DIR__ . '/../Utils/Ia/LecturaFacturaServicio.php',
+            __DIR__ . '/../Utils/Ia/IaProveedor.php',
+            __DIR__ . '/../Utils/Ia/IaProveedorAnthropic.php',
+            __DIR__ . '/../Utils/Ia/IaClienteLlaves.php',
+            __DIR__ . '/../Utils/Ia/IaProveedorCompatible.php',
+            __DIR__ . '/../Utils/Ia/IaProveedorGemini.php',
+            __DIR__ . '/../Utils/Ia/IaProveedores.php',
         ];
         foreach ($archivos as $archivo) {
             // is_file antes del require: uno fallido es fatal y el try no lo atrapa.
@@ -145,7 +157,12 @@ function brLecturaFacturaFoto(int $tenantId): bool
         }
         require_once $archivos[0];
         require_once $archivos[1];
-        $puerta = LecturaFactura::disponibilidad(LecturaFactura::configuracionDeEntorno(), AnthropicClient::desdeEntorno()->tieneClaves(), $tenantId);
+        $cadena = LecturaFacturaCadena::desdeEntorno();
+        $hayProveedores = $cadena->hayProveedores();
+        if (!$hayProveedores) {
+            $cadena->avisarSiApagada();
+        }
+        $puerta = LecturaFactura::disponibilidad(LecturaFactura::configuracionDeEntorno(), $hayProveedores, $tenantId);
         return $puerta['activa'] === true;
     } catch (Throwable $e) {
         return false;

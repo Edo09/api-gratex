@@ -354,19 +354,22 @@ log**, no en la fila: hay que conciliarlo a mano contra la DGII antes de tocar n
 
 ## Lectura de factura por foto (IA)
 
-`POST /api/gastos/leer-factura` lee la **foto o el PDF de una factura de proveedor** con IA (Claude, de Anthropic) y devuelve
+`POST /api/gastos/leer-factura` lee la **foto o el PDF de una factura de proveedor** con IA y devuelve
 los datos para **rellenar** el formulario de compra. **No guarda nada**: la persona revisa y registra la compra como siempre
 (`POST /api/gastos`). Los permisos son los del módulo `gastos`: quien puede registrar compras puede leer facturas, y no hay
-mapeo nuevo en `config/permissions.php`. Guía de operación (llaves, tope, piloto, costo, privacidad, despliegue):
-[integrations/ia-anthropic.md](../integrations/ia-anthropic.md). Diseño y decisiones:
-[specs/lectura-factura-foto.md](../specs/lectura-factura-foto.md).
+mapeo nuevo en `config/permissions.php`. La lectura la hace una **cadena de proveedores de IA** que se configura en el
+servidor (`IA_PROVEEDORES`): se prueba el primero y, si falla, el siguiente; quien sube la factura no ve cuál la leyó. Guía
+de operación (proveedores, llaves, tope, piloto, costo, privacidad, despliegue):
+[integrations/ia-proveedores.md](../integrations/ia-proveedores.md). Diseño y decisiones:
+[specs/lectura-factura-foto.md](../specs/lectura-factura-foto.md) (la lectura) y
+[specs/ia-varios-proveedores.md](../specs/ia-varios-proveedores.md) (la cadena).
 
 ### Pedido
 
 `multipart/form-data` con **un solo campo**, `archivo`: JPG, PNG, WebP o PDF. El tipo se decide por el **contenido** del
 archivo, no por la extensión ni por lo que declare el navegador. Máximo **3 MB** (menos, si `upload_max_filesize` o
 `post_max_size` del servidor son menores). Hay un **tope de lecturas por empresa y mes** (`IA_LECTURAS_MES_MAX`, 100 por
-defecto) y un piloto por lista de empresas (`IA_LECTURA_EMPRESAS`). Una lectura espera a Anthropic hasta 45 segundos.
+defecto) y un piloto por lista de empresas (`IA_LECTURA_EMPRESAS`). Una lectura espera a los proveedores de IA, todos juntos, hasta 45 segundos.
 
 ### Respuestas
 
@@ -377,13 +380,19 @@ defecto) y un piloto por lista de empresas (`IA_LECTURA_EMPRESAS`). Una lectura 
 | 403 | La empresa está fuera del piloto | Esta función no está activada para tu empresa. |
 | 413 | El archivo pasa el tope de bytes | El archivo pesa demasiado (máximo N MB). |
 | 422 | Un tipo que no se lee | Solo se leen fotos (JPG, PNG o WebP) y PDF. |
+| 422 | Un PDF y ningún proveedor con llaves lo lee | Por ahora solo se leen fotos (JPG, PNG o WebP). Sube una foto de la factura. |
 | 422 | El modelo dice que no es un comprobante fiscal | No parece una factura con comprobante fiscal. {motivo} |
 | 429 | Sin lecturas este mes | Se acabaron las lecturas por foto de este mes (N). Registra la compra a mano. |
-| 502 | Negativa del modelo, `max_tokens` o JSON ilegible | No pude leer este documento. Prueba con una foto más clara o regístralo a mano. |
-| 503 | Sin llaves, sin empresa, sin contador o ninguna llave respondió | La lectura por foto no está disponible ahora. Registra la compra a mano. |
+| 502 | Un proveedor respondió pero no se pudo leer (negativa del modelo, `max_tokens` o JSON ilegible) | No pude leer este documento. Prueba con una foto más clara o regístralo a mano. |
+| 503 | La lectura no pudo hacerse: sin proveedores, sin empresa, sin contador o ningún proveedor respondió | La lectura por foto no está disponible ahora. Registra la compra a mano. |
 
 Los textos son llanos y los ve la persona tal cual; el detalle técnico va a la bitácora y al `error_log`, sin el archivo
 ni lo que leyó el modelo. Un `{motivo}` lo escribió el modelo: se limpia y se acota antes de salir.
+
+El cupo del mes se **reserva** antes de llamar a un proveedor. Si **ningún proveedor respondió** (el 503) el cupo se devuelve;
+si **alguno respondió** aunque no se pudiera leer (el 502), o si leyó y dijo que no era un comprobante (el 422), la lectura
+queda gastada: el costo ya se pagó. Los rechazos que se deciden antes de reservar (400, 403, 413, los 422 de tipo y de «solo
+fotos», y el 429) no gastan cupo ni dejan fila en la bitácora.
 
 ### Respuesta 200
 
@@ -420,16 +429,19 @@ ni lo que leyó el modelo. Un `{motivo}` lo escribió el modelo: se limpia y se 
 
 ### Bandera de capacidad — `lectura_factura_foto`
 
-`GET /api/branding` devuelve `lectura_factura_foto: boolean`: `true` si hay llaves de Anthropic en el servidor, la empresa
-está en el piloto y el tope del mes no es 0; **`false` ante cualquier duda**. A diferencia de `gastos_envio_diferido`, es
+`GET /api/branding` devuelve `lectura_factura_foto: boolean`: `true` si hay **al menos un proveedor con llaves y modelo** en
+el servidor (los de `IA_PROVEEDORES`, que explica la guía), la empresa está en el piloto y el tope del mes
+no es 0; **`false` ante cualquier duda**. A diferencia de `gastos_envio_diferido`, es
 capacidad del código **y** de la empresa. El front solo ofrece «Leer factura» si la lee en `true`, y la lee al cargar: un
 cambio de llaves, de piloto o de tope se ve al recargar la página.
 
 ### Bitácora
 
 Una fila `LECTURA_FOTO` (módulo `gastos`) por cada lectura que llegó a reservar cupo, con el tipo y los bytes del archivo,
-los tokens, la llave que respondió y cuántos campos salieron válidos; si falla, el código del fallo. Ver
-[auditoria.md](auditoria.md#vocabulario-de-acciones).
+el proveedor y el modelo que leyeron, cuál intento y cuál llave respondió, los tokens, los intentos fallidos antes de él (solo
+con códigos) y cuántos campos salieron válidos; si falla, el código del fallo. Ver
+[auditoria.md](auditoria.md#vocabulario-de-acciones) y, para leerla,
+[Qué mirar si falla](../integrations/ia-proveedores.md#qué-mirar-si-falla).
 
 ## Estadísticas — `GET /api/gastos/stats`
 
