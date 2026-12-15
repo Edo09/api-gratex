@@ -143,7 +143,7 @@ es lo **visual**; el contenido obligatorio DGII lo sigue poniendo el motor (ver
 
 | Se puede calcar (visual) | Fijo por norma (no se mueve/cubre/quita) |
 |---|---|
-| Logo y su posición/tamaño | QR del timbre (y=205, x=8, 30 mm) y, debajo, Código de Seguridad + Fecha de Firma (hasta y≈243, x 8–100) |
+| Logo y su posición/tamaño | QR del timbre (y=205, x=20, 30 mm) y, debajo, Código de Seguridad + Fecha de Firma (hasta y≈243, x 20–110) |
 | Colores (acento) y tipografías core | Cuadro de totales (anclado a y=-40) |
 | Disposición del encabezado y del pie | Las 6 columnas obligatorias de items |
 | Firmas/sello, reglas, banda de tabla | Paginación "Página X de Y" |
@@ -203,9 +203,9 @@ explica el límite, no se fuerza.
 - Fuentes: solo core de FPDF (Arial/Helvetica/Times/Courier) + la Arial Narrow
   vendorizada (`vendor/fpdf/font/arial-narrow.php`); cargarla con guard
   (`is_file` + try/catch), como hace `CompactoTemplate::narrowFont()`.
-- No mover/cubrir/escalar la zona del QR del timbre (y=205, x=8, 30 mm), las dos
+- No mover/cubrir/escalar la zona del QR del timbre (y=205, x=20, 30 mm), las dos
   líneas de Código de Seguridad y Fecha de Firma que van debajo (hasta y≈243,
-  x 8–100; la DGII exige que vayan bajo el QR) ni el cuadro de totales (anclado
+  x 20–110; la DGII exige que vayan bajo el QR) ni el cuadro de totales (anclado
   a y=-40): el motor los dibuja en posición fija. Un `drawFooter` no dibuja nada
   en x < 100 por encima de y=244.
 - Texto sobre acento: usar `textOver()` — nunca un color de texto fijo.

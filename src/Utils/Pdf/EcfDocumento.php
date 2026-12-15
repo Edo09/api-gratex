@@ -974,15 +974,39 @@ final class EcfDocumento
     /**
      * Genera el PNG del QR en un temporal y devuelve su ruta (null si la
      * libreria o GD no estan). El llamador debe borrarlo tras insertarlo.
+     *
+     * $quietZone3mm reserva un margen blanco de al menos 3 mm por lado cuando
+     * el PNG se imprime a 30 mm: el tamano util del codigo queda >=22 mm y la
+     * zona cumple el informe tecnico DGII para la hoja carta. La tirilla conserva
+     * su proporcion anterior porque su ancho impreso es distinto.
      */
-    public static function generarQrPng(string $contenido): ?string
+    public static function generarQrPng(string $contenido, bool $quietZone3mm = false): ?string
     {
         if (!class_exists('QRcode')) {
             return null;
         }
+
+        $margenModulos = 1;
+        if ($quietZone3mm) {
+            try {
+                // Primero medimos los modulos negros/blancos del QR sin borde;
+                // QRcode::png usa el mismo nivel de correccion para dibujarlo.
+                $matriz = QRcode::text($contenido, false, QR_ECLEVEL_M, 4, 0);
+                $modulos = is_array($matriz) ? count($matriz) : 0;
+                if ($modulos < 1) {
+                    return null;
+                }
+                // El PNG se imprime a 30 mm: quedan 24 mm para la matriz si
+                // reservamos 3 mm de quiet zone a cada lado.
+                $margenModulos = max(1, (int) ceil($modulos * 3 / 24));
+            } catch (\Throwable $e) {
+                return null;
+            }
+        }
+
         $tmp = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'qr_' . bin2hex(random_bytes(8)) . '.png';
         try {
-            @QRcode::png($contenido, $tmp, QR_ECLEVEL_M, 4, 1);
+            @QRcode::png($contenido, $tmp, QR_ECLEVEL_M, 4, $margenModulos);
         } catch (\Throwable $e) {
             return null;
         }

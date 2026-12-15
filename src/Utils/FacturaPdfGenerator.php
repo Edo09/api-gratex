@@ -11,15 +11,15 @@ require_once __DIR__ . '/Pdf/EcfDocumento.php';
 class FacturaPdfGenerator extends FPDF
 {
     /**
-     * Timbre en la hoja carta (mm): QR de 30 mm en x=8, y=205, con el Codigo
-     * de Seguridad y la Fecha de Firma debajo (texto hasta x~72, celda hasta
-     * x=100). Va en la ultima hoja, en posicion fija; la tabla no baja hasta
-     * ahi (ver tablaInvadeCierre()).
+     * Timbre en la hoja carta (mm): QR de 30 mm en x=20, y=205, con quiet
+     * zone normativo de 3 mm, Codigo de Seguridad y Fecha de Firma debajo.
+     * Va en la ultima hoja, en posicion fija; la tabla no baja hasta ahi
+     * (ver tablaInvadeCierre()).
      */
-    private const QR_X = 8;
+    private const QR_X = 20;
     private const QR_Y = 205;
     private const QR_LADO = 30;
-    private const TIMBRE_X_FIN = 100;
+    private const TIMBRE_X_FIN = 110;
 
     /**
      * Cuadro de totales, tambien fijo en la ultima hoja: cada plantilla pone
@@ -453,13 +453,12 @@ class FacturaPdfGenerator extends FPDF
         $qrX = self::QR_X;
         $qrY = self::QR_Y;
         $qrSize = self::QR_LADO;
-        // Sin la imagen (sin phpqrcode o sin GD) el codigo y la fecha salen
-        // igual: son datos de la norma, como en la tirilla POS.
-        $png = EcfDocumento::generarQrPng($timbre['url']);
-        if ($png !== null) {
-            $this->Image($png, $qrX, $qrY, $qrSize, $qrSize, 'PNG');
-            @unlink($png);
+        $png = EcfDocumento::generarQrPng($timbre['url'], true);
+        if ($png === null) {
+            throw new RuntimeException('No se pudo generar el código QR DGII. Verifica que phpqrcode y GD estén habilitados.');
         }
+        $this->Image($png, $qrX, $qrY, $qrSize, $qrSize, 'PNG');
+        @unlink($png);
 
         // Codigo de Seguridad y Fecha de Firma DEBAJO del QR: la DGII observo
         // la RI que los tenia a la derecha. Etiqueta y valor en la misma linea

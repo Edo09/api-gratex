@@ -34,6 +34,11 @@ require_once __DIR__ . '/../src/Utils/Pdf/EcfDocumento.php';
 require_once __DIR__ . '/../src/Utils/Pdf/BrandingResolver.php';
 require_once __DIR__ . '/../src/Utils/Pdf/RepresentacionImpresa.php';
 
+if (!class_exists('QRcode') || !function_exists('imagecreate')) {
+    fwrite(STDERR, "No se puede generar la RI: activa phpqrcode y la extension GD de PHP. La RI DGII debe incluir el codigo QR.\n");
+    exit(1);
+}
+
 // ---------------------------------------------------------------------------
 // Argumentos
 // ---------------------------------------------------------------------------
@@ -304,7 +309,4 @@ if ($factura['ncf_modificado'] !== '') {
 echo 'PDF:      ' . $out . ' (' . strlen($pdf) . ' bytes, ' . ($anchoPos !== null ? "tirilla {$anchoPos} mm" : 'hoja carta') . ")\n";
 if ($timbre !== null) {
     echo "Timbre:   {$timbre['url']}\n";
-}
-if (!class_exists('QRcode')) {
-    echo "Aviso:    sin vendor/phpqrcode (o sin GD) el timbre se imprime sin la imagen del QR.\n";
 }

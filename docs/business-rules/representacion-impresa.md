@@ -21,6 +21,10 @@ conservan el suyo (`FacturaTemplate::usaDisposicionNorma()`):
 *   **Pie:** QR a la izquierda con *Código de Seguridad* y *Fecha Firma* debajo; a la derecha el cuadro de
     totales (Subtotal Gravado, Total ITBIS, Total), con borde.
 
+Para hoja carta, la RI reserva al QR 30 mm de caja, deja un quiet zone blanco de
+al menos 3 mm por lado (matriz de al menos 22 mm) y lo inicia a 20 mm del borde
+izquierdo, según el Informe Técnico e-CF v1.0 vigente.
+
 Un diseño a la medida que extiende `clasico` (toda `Tenant<id>` generada con
 `tools/new_custom_template.php`) hereda este modelo; para conservar el suyo sobreescribe
 `usaDisposicionNorma()` a `false`. Gratex (`custom:tenant1`, `Tenant1Template`) lo hereda: usa este
