@@ -292,19 +292,19 @@ $aviso = static fn(string $hoy, array $efectivo, array $general = [], string $am
 $sinBloqueo = $ef(['bloquea' => false]);
 $frase = ' Desde el 21 de diciembre no podrás emitir comprobantes electrónicos si sigue pendiente.';
 foreach ([
-    ['vence hoy', '2026-12-15', $sinBloqueo, 'Tu mensualidad vence hoy.'],
-    ['vence mañana', '2026-12-14', $sinBloqueo, 'Tu mensualidad vence mañana.'],
-    ['vence en 3 días', '2026-12-12', $sinBloqueo, 'Tu mensualidad vence el 15 de diciembre (en 3 días).'],
-    ['vencida hace 1 día', '2026-12-16', $sinBloqueo, 'Tu mensualidad venció el 15 de diciembre (hace 1 día).'],
-    ['vencida hace 3 días', '2026-12-18', $sinBloqueo, 'Tu mensualidad venció el 15 de diciembre (hace 3 días).'],
-    ['con el bloqueo habilitado, a 1 día, anuncia desde cuándo', '2026-12-14', $ef(), 'Tu mensualidad vence mañana.' . $frase],
-    ['con el bloqueo habilitado y vencida, también lo anuncia', '2026-12-18', $ef(), 'Tu mensualidad venció el 15 de diciembre (hace 3 días).' . $frase],
+    ['vence hoy', '2026-12-15', $sinBloqueo, 'Tu suscripción vence hoy.'],
+    ['vence mañana', '2026-12-14', $sinBloqueo, 'Tu suscripción vence mañana.'],
+    ['vence en 3 días', '2026-12-12', $sinBloqueo, 'Tu suscripción vence el 15 de diciembre (en 3 días).'],
+    ['vencida hace 1 día', '2026-12-16', $sinBloqueo, 'Tu suscripción venció el 15 de diciembre (hace 1 día).'],
+    ['vencida hace 3 días', '2026-12-18', $sinBloqueo, 'Tu suscripción venció el 15 de diciembre (hace 3 días).'],
+    ['con el bloqueo habilitado, a 1 día, anuncia desde cuándo', '2026-12-14', $ef(), 'Tu suscripción vence mañana.' . $frase],
+    ['con el bloqueo habilitado y vencida, también lo anuncia', '2026-12-18', $ef(), 'Tu suscripción venció el 15 de diciembre (hace 3 días).' . $frase],
 ] as [$titulo, $hoy, $efectivo, $esperado]) {
     $t = $aviso($hoy, $efectivo);
     wa_chk("textoAviso: {$titulo}", $t === $esperado, $t);
 }
-wa_chk('textoAviso: en testecf no promete un bloqueo que no llegara', $aviso('2026-12-14', $ef(), [], 'testecf') === 'Tu mensualidad vence mañana.');
-wa_chk('textoAviso: con el bloqueo apagado no promete un bloqueo que no llegara', $aviso('2026-12-14', $sinBloqueo) === 'Tu mensualidad vence mañana.');
+wa_chk('textoAviso: en testecf no promete un bloqueo que no llegara', $aviso('2026-12-14', $ef(), [], 'testecf') === 'Tu suscripción vence mañana.');
+wa_chk('textoAviso: con el bloqueo apagado no promete un bloqueo que no llegara', $aviso('2026-12-14', $sinBloqueo) === 'Tu suscripción vence mañana.');
 $t = $aviso('2026-12-12', $ef(), ['aviso_texto' => 'Paga el {vence} ({gracia} días) {inventado}']);
 wa_chk('textoAviso: un texto propio sustituye {vence} y {gracia} y deja un marcador desconocido tal cual', $t === 'Paga el 15 de diciembre (5 días) {inventado}', $t);
 $t = $aviso('2026-12-12', $ef(), ['aviso_texto' => '{cuando}|{vence}|{bloqueo_desde}|{gracia}|{bloqueo}']);
@@ -313,11 +313,11 @@ wa_chk('textoAviso: los cinco marcadores, con el bloqueo habilitado',
 $t = $aviso('2026-12-12', $sinBloqueo, ['aviso_texto' => '{cuando}|{bloqueo_desde}|{bloqueo}|']);
 wa_chk('textoAviso: con el bloqueo apagado {bloqueo_desde} y {bloqueo} quedan vacíos y no sobran espacios', $t === 'vence el 15 de diciembre (en 3 días)|||', $t);
 foreach (['', '   ', "\n"] as $vacio) {
-    wa_chk('textoAviso: un texto propio vacío (' . json_encode($vacio) . ') cae en el texto por defecto', $aviso('2026-12-14', $sinBloqueo, ['aviso_texto' => $vacio]) === 'Tu mensualidad vence mañana.');
+    wa_chk('textoAviso: un texto propio vacío (' . json_encode($vacio) . ') cae en el texto por defecto', $aviso('2026-12-14', $sinBloqueo, ['aviso_texto' => $vacio]) === 'Tu suscripción vence mañana.');
 }
 foreach (['{bloqueo}', '{bloqueo_desde}', ' {bloqueo} {bloqueo_desde} ', '{bloqueo}{bloqueo}'] as $enBlanco) {
     wa_chk('textoAviso: un texto propio que queda en blanco al sustituir (' . json_encode($enBlanco) . ' con el bloqueo apagado) cae en el texto por defecto: el banner nunca sale vacío',
-        $aviso('2026-12-14', $sinBloqueo, ['aviso_texto' => $enBlanco]) === 'Tu mensualidad vence mañana.', $aviso('2026-12-14', $sinBloqueo, ['aviso_texto' => $enBlanco]));
+        $aviso('2026-12-14', $sinBloqueo, ['aviso_texto' => $enBlanco]) === 'Tu suscripción vence mañana.', $aviso('2026-12-14', $sinBloqueo, ['aviso_texto' => $enBlanco]));
 }
 wa_chk('textoAviso: ...pero con el bloqueo habilitado ese mismo {bloqueo} sí dice algo y se queda (no cae en el texto por defecto)',
     str_starts_with($aviso('2026-12-14', $ef(), ['aviso_texto' => '{bloqueo}']), 'Desde el 21 de diciembre'), $aviso('2026-12-14', $ef(), ['aviso_texto' => '{bloqueo}']));
@@ -326,7 +326,7 @@ wa_chk('textoAviso: el HTML de un texto propio pasa como texto, sin tocarlo (la 
 $bloqueada = CobroPolitica::estado('2026-12-15', '2026-12-21', 'ecf', $ef());
 $t = CobroPolitica::textoBloqueo($bloqueada, $ef(), $general0);
 wa_chk('textoBloqueo: el texto por defecto',
-    $t === 'La emisión de comprobantes electrónicos está suspendida porque tu mensualidad venció el 15 de diciembre. Se reactiva cuando se registre el pago; contacta a soporte.', $t);
+    $t === 'La emisión de comprobantes electrónicos está suspendida porque tu suscripción venció el 15 de diciembre. Se reactiva cuando se registre el pago; contacta a soporte.', $t);
 $t = CobroPolitica::textoBloqueo($bloqueada, $ef(), ['bloqueo_texto' => 'Bloqueada desde el {bloqueo_desde} ({vence}).'] + $general0);
 wa_chk('textoBloqueo: un texto propio con sus marcadores', $t === 'Bloqueada desde el 21 de diciembre (15 de diciembre).', $t);
 
@@ -338,7 +338,7 @@ $respuesta = static function (string $hoy, array $efectivo, string $ambiente = '
 $r = $respuesta('2026-12-14', $sinBloqueo);
 wa_chk('aviso: por vencer trae el estado, el mensaje y el dia, en ese orden',
     $r === ['mostrar' => true, 'nivel' => 'por_vencer', 'vence' => '2026-12-15', 'dias_para_vencer' => 1, 'dias_atraso' => 0,
-        'bloqueo_desde' => null, 'bloqueada' => false, 'mensaje' => 'Tu mensualidad vence mañana.', 'hoy' => '2026-12-14'], $r);
+        'bloqueo_desde' => null, 'bloqueada' => false, 'mensaje' => 'Tu suscripción vence mañana.', 'hoy' => '2026-12-14'], $r);
 $r = $respuesta('2026-12-21', $ef());
 wa_chk('aviso: bloqueada trae el texto de bloqueo y bloqueada true',
     $trae($r, ['mostrar' => true, 'nivel' => 'bloqueada', 'bloqueada' => true, 'bloqueo_desde' => '2026-12-21', 'dias_atraso' => 6])
@@ -348,7 +348,7 @@ $r = $respuesta('2026-12-21', $ef(['aplica_aviso' => false]));
 wa_chk('aviso: bloqueada se muestra siempre, aunque el aviso este apagado', $trae($r, ['mostrar' => true, 'nivel' => 'bloqueada']), $r);
 $r = CobroPolitica::aviso(CobroPolitica::estado('2026-12-15', '2026-12-14', 'ecf', $sinBloqueo), $sinBloqueo, ['aviso_texto' => '{bloqueo}'] + $general0, '2026-12-14');
 wa_chk('aviso: con un texto propio que queda en blanco se muestra el texto por defecto: el mensaje de un banner mostrado nunca es vacío',
-    ($r['mostrar'] ?? null) === true && ($r['mensaje'] ?? '') === 'Tu mensualidad vence mañana.', $r);
+    ($r['mostrar'] ?? null) === true && ($r['mensaje'] ?? '') === 'Tu suscripción vence mañana.', $r);
 wa_chk('aviso: al dia no muestra nada', $respuesta('2026-12-01', $ef()) === ['mostrar' => false, 'nivel' => 'al_dia', 'hoy' => '2026-12-01']);
 wa_chk('sinAviso: la respuesta de "nada que mostrar" se define una sola vez y es la que da aviso() cuando no hay nada',
     method_exists('CobroPolitica', 'sinAviso') && CobroPolitica::sinAviso('2026-12-14') === ['mostrar' => false, 'nivel' => 'al_dia', 'hoy' => '2026-12-14']
@@ -494,7 +494,7 @@ foreach ([['dias_gracia' => 'abc'], ['bloqueo_activo' => 'quizá'], ['dias_graci
 // --- lo que se manda a la API -----------------------------------------------------------------------------------------------
 $g = CobroPolitica::generalParaApi(['aviso_activo' => '1', 'aviso_dias_antes' => '3', 'aviso_texto' => null, 'bloqueo_activo' => '0', 'bloqueo_dias_gracia' => '5', 'bloqueo_texto' => null]);
 wa_chk('generalParaApi: tipos reales y los dos textos efectivos son los por defecto cuando no hay texto propio',
-    $g === ['aviso_activo' => true, 'aviso_dias_antes' => 3, 'aviso_texto' => null, 'texto_aviso_efectivo' => 'Tu mensualidad {cuando}. {bloqueo}',
+    $g === ['aviso_activo' => true, 'aviso_dias_antes' => 3, 'aviso_texto' => null, 'texto_aviso_efectivo' => 'Tu suscripción {cuando}. {bloqueo}',
         'bloqueo_activo' => false, 'bloqueo_dias_gracia' => 5, 'bloqueo_texto' => null, 'texto_bloqueo_efectivo' => CobroPolitica::TEXTO_BLOQUEO], $g);
 $g = CobroPolitica::generalParaApi(['aviso_texto' => 'Paga ya', 'bloqueo_texto' => '  Bloqueada desde el {bloqueo_desde}  ', 'bloqueo_activo' => true, 'bloqueo_dias_gracia' => 0] + $general0);
 wa_chk('generalParaApi: con textos propios, esos son los efectivos (recortados); el bloqueo encendido y la gracia 0 salen tal cual',
@@ -902,7 +902,7 @@ $fx['politica'] = $v;
 $empresas = $v === null ? [] : array_column($v['empresas'], null, 'id');
 wa_chk('vista(): hoy, lo general con el texto que se usara (el de fabrica), y una fila por unidad en el orden de unidades()',
     $v !== null && array_keys($v) === ['hoy', 'general', 'empresas'] && $v['hoy'] === '2026-12-14'
-    && $v['general'] === ['aviso_activo' => true, 'aviso_dias_antes' => 3, 'aviso_texto' => null, 'texto_aviso_efectivo' => 'Tu mensualidad {cuando}. {bloqueo}',
+    && $v['general'] === ['aviso_activo' => true, 'aviso_dias_antes' => 3, 'aviso_texto' => null, 'texto_aviso_efectivo' => 'Tu suscripción {cuando}. {bloqueo}',
         'bloqueo_activo' => false, 'bloqueo_dias_gracia' => 5, 'bloqueo_texto' => null, 'texto_bloqueo_efectivo' => CobroPolitica::TEXTO_BLOQUEO]
     && array_column($v['empresas'], 'id') === [2, 3, 1], $v);
 wa_chk('vista(): cada fila trae las claves que lee la pantalla, en orden: el estado, lo que bloquearia, lo efectivo y la excepcion (y ningun monto)',
@@ -1044,12 +1044,12 @@ $porVencer = $avisoDe($m4, 1);
 $fx['aviso-pago-por-vencer'] = $porVencer;
 wa_chk('por vencer: la 1, con un cobro que vence manana (el bloqueo apagado): se muestra, a 1 dia, con el texto por defecto y sin bloqueo',
     $porVencer === ['mostrar' => true, 'nivel' => 'por_vencer', 'vence' => '2026-12-15', 'dias_para_vencer' => 1, 'dias_atraso' => 0,
-        'bloqueo_desde' => null, 'bloqueada' => false, 'mensaje' => 'Tu mensualidad vence mañana.', 'hoy' => '2026-12-14'], $porVencer);
+        'bloqueo_desde' => null, 'bloqueada' => false, 'mensaje' => 'Tu suscripción vence mañana.', 'hoy' => '2026-12-14'], $porVencer);
 $vencido = $avisoDe($m4, 3);
 $fx['aviso-pago-vencido'] = $vencido;
 wa_chk('vencido: la 3, cuyo cobro vencio el 10: vencido hace 4 dias, con su mensaje y sin bloqueo (esta apagado)',
     $vencido === ['mostrar' => true, 'nivel' => 'vencido', 'vence' => '2026-12-10', 'dias_para_vencer' => null, 'dias_atraso' => 4,
-        'bloqueo_desde' => null, 'bloqueada' => false, 'mensaje' => 'Tu mensualidad venció el 10 de diciembre (hace 4 días).', 'hoy' => '2026-12-14'], $vencido);
+        'bloqueo_desde' => null, 'bloqueada' => false, 'mensaje' => 'Tu suscripción venció el 10 de diciembre (hace 4 días).', 'hoy' => '2026-12-14'], $vencido);
 $e = $m4->estadoDeEmpresa(1, 'ecf', '2026-12-16');
 wa_chk('estadoDeEmpresa() cuenta con el "hoy" que se le pasa y no con el reloj: la 1, cuyo cobro vence el 15, un 16 esta vencida hace 1 dia',
     $e !== null && ($e['estado']['nivel'] ?? '') === 'vencido' && ($e['estado']['dias_atraso'] ?? null) === 1, $e);
@@ -1083,12 +1083,12 @@ wa_chk('el borde de los dias antes: con 1 dia de aviso, un cobro que vence en 3 
     $avisoDe($m4, 2, 'testecf') === $nada() && ($avisoDe($m4, 1)['nivel'] ?? '') === 'por_vencer');
 $m4->guardarGeneral(['aviso_dias_antes' => 3], 7);
 wa_chk('...y con 3 dias de aviso (lo de fabrica) el de la 2, que vence en 3 dias, se muestra: faltan 3 dias o menos',
-    ($avisoDe($m4, 2, 'testecf')['dias_para_vencer'] ?? null) === 3 && ($avisoDe($m4, 2, 'testecf')['mensaje'] ?? '') === 'Tu mensualidad vence el 17 de diciembre (en 3 días).', $avisoDe($m4, 2, 'testecf'));
+    ($avisoDe($m4, 2, 'testecf')['dias_para_vencer'] ?? null) === 3 && ($avisoDe($m4, 2, 'testecf')['mensaje'] ?? '') === 'Tu suscripción vence el 17 de diciembre (en 3 días).', $avisoDe($m4, 2, 'testecf'));
 $ahora4 = '2026-12-14 23:59:59';
 wa_chk('a las 23:59:59 sigue siendo el mismo dia, el 14', ($avisoDe($m4, 1)['hoy'] ?? '') === '2026-12-14' && ($avisoDe($m4, 1)['dias_para_vencer'] ?? null) === 1);
 $ahora4 = '2026-12-15 00:00:00';
 $r = $avisoDe($m4, 1);
-wa_chk('a las 00:00:00 es el 15: el cobro vence hoy', ($r['hoy'] ?? '') === '2026-12-15' && ($r['dias_para_vencer'] ?? null) === 0 && ($r['mensaje'] ?? '') === 'Tu mensualidad vence hoy.', $r);
+wa_chk('a las 00:00:00 es el 15: el cobro vence hoy', ($r['hoy'] ?? '') === '2026-12-15' && ($r['dias_para_vencer'] ?? null) === 0 && ($r['mensaje'] ?? '') === 'Tu suscripción vence hoy.', $r);
 $ahora4 = '2026-12-14 10:00:00';
 
 $m4->guardarGeneral(['bloqueo_activo' => true, 'bloqueo_dias_gracia' => 0], 7);

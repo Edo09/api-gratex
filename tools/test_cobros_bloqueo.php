@@ -336,7 +336,7 @@ if (!is_file($raiz . '/src/Utils/Cobros/CobroBloqueoEmision.php')) {
         && $exc->getMessage() === 'Emisión bloqueada por falta de pago: cobro vencido desde 2026-12-15, 6 días de atraso, gracia 5', $exc?->getMessage());
     wa_chk('el texto del usuario es el de bloqueo por defecto, con la fecha de vencimiento',
         $exc instanceof EcfBloqueoPagoException
-        && $exc->getMensajeUsuario() === 'La emisión de comprobantes electrónicos está suspendida porque tu mensualidad venció el 15 de diciembre. Se reactiva cuando se registre el pago; contacta a soporte.',
+        && $exc->getMensajeUsuario() === 'La emisión de comprobantes electrónicos está suspendida porque tu suscripción venció el 15 de diciembre. Se reactiva cuando se registre el pago; contacta a soporte.',
         $exc instanceof EcfUsuarioException ? $exc->getMensajeUsuario() : null);
     $r = $caso(['hoy' => '2026-12-21', 'texto' => 'Paga ya: venció el {vence}']);
     wa_chk('con bloqueo_texto propio sale ese texto, con sus marcadores resueltos',

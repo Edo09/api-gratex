@@ -42,8 +42,8 @@ final class CobroPolitica
      * {bloqueo_desde}, {gracia} y {bloqueo} (la frase que avisa desde cuando no podra emitir, solo si el bloqueo esta
      * habilitado para la empresa). Un marcador desconocido se deja tal cual.
      */
-    public const TEXTO_AVISO = 'Tu mensualidad {cuando}. {bloqueo}';
-    public const TEXTO_BLOQUEO = 'La emisión de comprobantes electrónicos está suspendida porque tu mensualidad venció el {vence}. Se reactiva cuando se registre el pago; contacta a soporte.';
+    public const TEXTO_AVISO = 'Tu suscripción {cuando}. {bloqueo}';
+    public const TEXTO_BLOQUEO = 'La emisión de comprobantes electrónicos está suspendida porque tu suscripción venció el {vence}. Se reactiva cuando se registre el pago; contacta a soporte.';
 
     /** Lo general mientras soporte no lo cambie: aviso 3 dias antes, bloqueo APAGADO y 5 dias de gracia. */
     public const GENERAL_POR_DEFECTO = [

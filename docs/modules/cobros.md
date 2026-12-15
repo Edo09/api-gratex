@@ -375,7 +375,7 @@ empresa que tiene una excepción; sin fila vale lo general). Las reglas puras (e
   días o menos, contando el día del vencimiento), `vencido` y `bloqueada`. Sin cobro abierto es `al_dia`.
 - **Quién lo ve.** Solo las empresas de tipo `app`. Una hermana de un grupo ve el estado de su **cabeza** (la unidad que se cobra); una empresa
   marcada "No paga" (con la marca aplicando), una unidad marcada "No es un cliente" y una de integración no ven nada.
-- **Valores por defecto:** aviso activo, **3** días antes (de 1 a 30) y el texto `Tu mensualidad {cuando}. {bloqueo}`; sin la fila de lo general
+- **Valores por defecto:** aviso activo, **3** días antes (de 1 a 30) y el texto `Tu suscripción {cuando}. {bloqueo}`; sin la fila de lo general
   valen esos mismos. Un texto propio puede tener hasta **500 caracteres** (cuentan caracteres, no bytes), se guarda y se pinta como **texto, nunca
   como HTML**, y vacío vuelve al texto por defecto. Marcadores: `{cuando}` ("vence hoy", "vence mañana", "vence el 15 de diciembre (en 3 días)",
   "venció el 15 de diciembre (hace 3 días)"), `{vence}`, `{bloqueo_desde}`, `{gracia}` y `{bloqueo}` (la frase que avisa desde cuándo no podrá
