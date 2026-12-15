@@ -43,6 +43,11 @@ final class LecturaFactura
 
     // Textos que ve la persona (tabla "Ruta y respuestas" del spec). Una sola fuente: el servicio y las pruebas los usan.
     public const MSG_NO_DISPONIBLE = 'La lectura por foto no está disponible ahora. Registra la compra a mano.';
+    /** Lo que se lee: una factura de compra (por defecto) o el ticket, recibo o factura de un gasto menor (docs/specs/lectura-factura-gastos.md). */
+    public const PERFIL_COMPRA = 'compra';
+    public const PERFIL_GASTO = 'gasto';
+    public const MSG_PERFIL = 'No se reconoce el tipo de lectura.';
+    public const MSG_NO_DISPONIBLE_GASTO = 'La lectura por foto no está disponible ahora. Registra el gasto a mano.';
     public const MSG_FUERA_PILOTO = 'Esta función no está activada para tu empresa.';
     public const MSG_SIN_ARCHIVO = 'Elige una foto o un PDF de la factura.';
     public const MSG_TIPO = 'Solo se leen fotos (JPG, PNG o WebP) y PDF.';
@@ -56,10 +61,10 @@ final class LecturaFactura
     private const TIPOS_ARCHIVO = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
     private const FECHA_MIN = '2019-01-01';
     private const TOTAL_MAX = 999999999.99;
-    /** Tolerancia del cuadre: 0.05, en centavos. */
-    private const TOLERANCIA_CENTAVOS = 5;
-    private const NOMBRE_MAX = 150;
-    private const MOTIVO_MAX = 200;
+    /** Tolerancia del cuadre: 0.05, en centavos. Publica, igual que los dos topes de texto: las reglas del perfil gasto (LecturaGasto) usan las mismas. */
+    public const TOLERANCIA_CENTAVOS = 5;
+    public const NOMBRE_MAX = 150;
+    public const MOTIVO_MAX = 200;
 
     // ------------------------------------------------------------------------------------------------ configuracion
 
@@ -119,15 +124,33 @@ final class LecturaFactura
     }
 
     /**
+     * El perfil que pide la subida. null (el campo no vino: un front de antes del perfil) = compra; "compra" o "gasto", sin
+     * espacios en los bordes = ese; cualquier otra cosa (vacio, otra palabra, otra mayuscula, un arreglo) = null, y el
+     * servicio contesta 400 antes de gastar cupo ni llamar a un proveedor.
+     */
+    public static function perfilDe(mixed $valor): ?string
+    {
+        if ($valor === null) {
+            return self::PERFIL_COMPRA;
+        }
+        if (!is_string($valor)) {
+            return null;
+        }
+        $perfil = trim($valor);
+        return $perfil === self::PERFIL_COMPRA || $perfil === self::PERFIL_GASTO ? $perfil : null;
+    }
+
+    /**
      * Las puertas, en orden: llaves, empresa, tope, piloto. Las tres primeras son "no disponible" (503); estar fuera del
-     * piloto es otro mensaje (403). Que el contador funcione se sabe al reservar, no aqui.
+     * piloto es otro mensaje (403). Que el contador funcione se sabe al reservar, no aqui. El perfil solo cambia el texto
+     * del 503 ("Registra la compra a mano" o "Registra el gasto a mano").
      *
      * @return array{activa:bool,http:?int,motivo:?string}
      */
-    public static function disponibilidad(array $config, bool $hayLlaves, ?int $empresaId): array
+    public static function disponibilidad(array $config, bool $hayLlaves, ?int $empresaId, string $perfil = self::PERFIL_COMPRA): array
     {
         if (!$hayLlaves || $empresaId === null || $empresaId <= 0 || (int) ($config['limite'] ?? 0) <= 0) {
-            return ['activa' => false, 'http' => 503, 'motivo' => self::MSG_NO_DISPONIBLE];
+            return ['activa' => false, 'http' => 503, 'motivo' => self::msgNoDisponible($perfil)];
         }
         $empresas = $config['empresas'] ?? null;
         if (is_array($empresas) && !in_array($empresaId, $empresas, true)) {
@@ -192,9 +215,16 @@ final class LecturaFactura
         return 'El archivo pesa demasiado (máximo ' . self::textoMb($topeBytes) . ' MB).';
     }
 
-    public static function msgSinCupo(int $limite): string
+    public static function msgSinCupo(int $limite, string $perfil = self::PERFIL_COMPRA): string
     {
-        return 'Se acabaron las lecturas por foto de este mes (' . $limite . '). Registra la compra a mano.';
+        $que = $perfil === self::PERFIL_GASTO ? 'el gasto' : 'la compra';
+        return 'Se acabaron las lecturas por foto de este mes (' . $limite . '). Registra ' . $que . ' a mano.';
+    }
+
+    /** El 503 de "no disponible" con el texto del perfil: solo cambia la ultima palabra de la frase. */
+    public static function msgNoDisponible(string $perfil = self::PERFIL_COMPRA): string
+    {
+        return $perfil === self::PERFIL_GASTO ? self::MSG_NO_DISPONIBLE_GASTO : self::MSG_NO_DISPONIBLE;
     }
 
     /** El motivo lo escribio el modelo: se limpia y se acota antes de llegar a la persona. */
@@ -392,7 +422,9 @@ final class LecturaFactura
 
     // ------------------------------------------------------------------------------------------------ internos
 
-    private static function fallo(int $http, string $codigo): array
+    // Publicos solo los que usa LecturaGasto (las reglas del perfil gasto): su comportamiento es el de siempre.
+
+    public static function fallo(int $http, string $codigo): array
     {
         return ['ok' => false, 'http' => $http, 'codigo' => $codigo, 'mensaje' => self::MSG_NO_LEI];
     }
@@ -416,7 +448,7 @@ final class LecturaFactura
     }
 
     /** Una linea de texto sin caracteres de control ni de direccion, de $max caracteres como maximo; null si queda vacia. */
-    private static function limpiarTexto($texto, int $max): ?string
+    public static function limpiarTexto($texto, int $max): ?string
     {
         if (!is_string($texto)) {
             return null;
@@ -443,7 +475,7 @@ final class LecturaFactura
      * @return array{pub:array,valido:bool,rechazado:bool,norm:mixed}  pub es lo que sale; norm sirve a las reglas que comparan
      *         datos; rechazado: el modelo SI dio un valor y no pasa las reglas (distinto de un dato que no se leyo)
      */
-    private static function evaluar($crudo, callable $validar): array
+    public static function evaluar($crudo, callable $validar): array
     {
         $valor = null;
         $confianza = 'baja';
@@ -466,7 +498,7 @@ final class LecturaFactura
     }
 
     /** @return array{0:string,1:bool}  [codigo de moneda, es pesos dominicanos]; agrega a $avisos lo que la persona debe saber */
-    private static function moneda($crudo, array &$avisos): array
+    public static function moneda($crudo, array &$avisos): array
     {
         $s = is_string($crudo) ? strtoupper(str_replace(['.', ' '], '', trim($crudo))) : '';
         if ($s === '') {
@@ -493,7 +525,7 @@ final class LecturaFactura
     }
 
     /** Un monto impreso que no se compara con reglas propias (subtotal y otros cargos): redondeado a 2 decimales; null si no sirve. */
-    private static function montoImpreso($crudo, bool $permitirCero): ?float
+    public static function montoImpreso($crudo, bool $permitirCero): ?float
     {
         $n = self::numero(is_array($crudo) ? ($crudo['valor'] ?? null) : null);
         if ($n === null || $n < 0 || ($n == 0 && !$permitirCero)) {
@@ -502,7 +534,7 @@ final class LecturaFactura
         return round($n, 2);
     }
 
-    private static function validarRnc($v, string $rncPropio): array
+    public static function validarRnc($v, string $rncPropio): array
     {
         if (!is_string($v) && !is_int($v)) {
             return [false, null, 'No parece un RNC ni una cédula.'];
@@ -556,7 +588,7 @@ final class LecturaFactura
         return [true, $s, null];
     }
 
-    private static function validarTotal($v, bool $enPesos): array
+    public static function validarTotal($v, bool $enPesos): array
     {
         if (!$enPesos) {
             return [false, null, 'La factura no está en pesos dominicanos.'];
@@ -575,7 +607,7 @@ final class LecturaFactura
         return [true, $n, null];
     }
 
-    private static function validarItbis($v, ?float $total, bool $enPesos): array
+    public static function validarItbis($v, ?float $total, bool $enPesos): array
     {
         if (!$enPesos) {
             return [false, null, 'La factura no está en pesos dominicanos.'];
@@ -600,7 +632,7 @@ final class LecturaFactura
         return [true, $n, null];
     }
 
-    private static function validarBienServicio($v): array
+    public static function validarBienServicio($v): array
     {
         if (is_string($v) && is_numeric(trim($v))) {
             $v = 0 + trim($v);

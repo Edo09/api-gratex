@@ -7,6 +7,9 @@ verde); ninguna ruta la usa todavía y **nunca se ha hecho una llamada real a An
 
 Repos: el front es `fiscalo-react` (`C:\Users\omare\Documents\facturacion\fiscalo-react`, rama `main`); la API es este repo.
 
+Extensión (2026-12-14): «Registrar gasto» lee un ticket o recibo con un perfil propio (`perfil=gasto`) sobre esta misma lectura:
+ver [lectura-factura-gastos.md](lectura-factura-gastos.md).
+
 ## Qué se pidió y por qué
 
 En palabras del usuario: "que el cliente pueda subir una foto de la factura que quiera registrar y que el sistema la lea,

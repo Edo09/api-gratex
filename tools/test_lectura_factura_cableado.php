@@ -726,4 +726,92 @@ if ($pendientes !== []) {
 }
 wa_chk('test_anthropic_client.php NO esta en la linea base (su ultima seccion lee el entorno de la maquina)', !str_contains($base, 'test_anthropic_client.php'));
 
+// ---------------------------------------------------------------------------
+echo "G) El perfil «gasto» (docs/specs/lectura-factura-gastos.md): la misma ruta con el campo perfil, y la bandera lectura_factura_gasto\n";
+wa_chk('G: el controlador lee $_POST[\'perfil\'] DENTRO de handleGastoLeerFactura (y es la unica vez en todo el archivo)', str_contains($fn, "\$_POST['perfil']") && substr_count($gc, "\$_POST['perfil']") === 1);
+wa_chk('G: ...tal cual, sin convertirlo (un arreglo perfil[]=... debe llegar al servicio para dar 400): ni (string), ni strval, ni trim sobre $_POST',
+    preg_match('~\(string\)\s*\$_POST|strval\s*\(|trim\s*\(\s*\$_POST~', $fn) === 0);
+$posLeer = (int) strpos($fn, '->leer(');
+$llamadaLeer = substr($fn, $posLeer, (int) strpos($fn, ';', $posLeer) - $posLeer + 1);
+wa_chk('G: lo pasa como TERCER argumento de ->leer(', str_starts_with($llamadaLeer, '->leer($subida, ') && str_ends_with($llamadaLeer, ', $perfil);'), $llamadaLeer);
+wa_chk('G: se lee ANTES del try (el catch lo necesita) y antes de ->leer(', lfc_antes($fn, "\$perfil = \$_POST['perfil'] ?? null;", 'try {') && lfc_antes($fn, "\$perfil = \$_POST['perfil'] ?? null;", '->leer('));
+wa_chk('G: ninguna otra funcion del controlador usa $perfil', substr_count($gc, '$perfil') === substr_count($fn, '$perfil') && substr_count($fn, '$perfil') >= 3);
+$literalCompra = "gastoRespond(false, '" . LecturaFactura::MSG_NO_DISPONIBLE . "', 503)";
+$literalGasto = "gastoRespond(false, '" . LecturaFactura::MSG_NO_DISPONIBLE_GASTO . "', 503)";
+wa_chk('G: el catch tiene los dos textos de 503 (compra y gasto), cada uno IDENTICO a su constante', substr_count($fn, $literalCompra) === 1 && substr_count($fn, $literalGasto) === 1);
+wa_chk('G: ...el del gasto va primero y solo si el valor crudo es el texto «gasto» (is_string y trim, sin convertirlo)',
+    lfc_antes($fn, "is_string(\$perfil) && trim(\$perfil) === 'gasto'", $literalGasto) && lfc_antes($fn, $literalGasto, $literalCompra));
+wa_chk('G: la funcion documenta el campo perfil y el 400 (los dos valores y que es opcional)', preg_match('~perfil~i', (string) substr($gc, (int) strpos($gc, '/**' . "\n" . ' * POST /api/gastos/leer-factura'), 1800)) === 1
+    && str_contains((string) substr($gc, (int) strpos($gc, '/**' . "\n" . ' * POST /api/gastos/leer-factura'), 1800), '«gasto»'));
+wa_chk('G: la cabecera del controlador dice que la ruta acepta el campo perfil', str_contains($cabecera, 'perfil'));
+
+wa_chk('G: la respuesta de brCurrent trae \'lectura_factura_gasto\' => brLecturaFacturaFoto($tenantId) (la MISMA funcion: una sola regla de «esta empresa puede leer por foto»)',
+    substr_count($bc, "'lectura_factura_gasto'") === 1 && str_contains($bc, "'lectura_factura_gasto' => brLecturaFacturaFoto(\$tenantId),"));
+$lineaFoto = "'lectura_factura_foto' => brLecturaFacturaFoto(\$tenantId),";
+wa_chk('G: ...va DESPUES de lectura_factura_foto y ANTES de pos_enabled', lfc_antes($bc, $lineaFoto, "'lectura_factura_gasto'") && lfc_antes($bc, "'lectura_factura_gasto'", "'pos_enabled'"));
+$entreFlags = (string) substr($bc, (int) strpos($bc, $lineaFoto), (int) strpos($bc, "'lectura_factura_gasto'") - (int) strpos($bc, $lineaFoto));
+wa_chk('G: ...con su comentario: que es el formulario «Registrar gasto» y que comparte puertas y cupo con la compra', str_contains($entreFlags, 'Registrar gasto') && str_contains($entreFlags, 'cupo'));
+wa_chk('G: la funcion brLecturaFacturaFoto sigue siendo una sola (la bandera nueva no tiene una funcion propia)', substr_count($bc, 'function brLecturaFacturaFoto(') === 1 && substr_count($bc, 'brLecturaFacturaFoto($tenantId)') === 2);
+
+// ---------------------------------------------------------------------------
+echo "H) El perfil «gasto» en los documentos (docs/specs/lectura-factura-gastos.md)\n";
+require_once __DIR__ . '/../src/Utils/Ia/LecturaGasto.php';
+$gastosH = lfc_leer('docs/modules/gastos.md');
+$seccionH = lfc_seccion($gastosH, '## Lectura de factura por foto (IA)');
+$faltan = lfc_faltan($seccionH, ['`perfil`', '`compra`', '`gasto`', '### El perfil `gasto`']);
+wa_chk('gastos.md: la seccion de la lectura por foto documenta el campo opcional `perfil` con sus dos valores (compra, por defecto, y gasto)', $seccionH !== '' && $faltan === [], $faltan);
+wa_chk('...el 400 «' . LecturaFactura::MSG_PERFIL . '» (en la tabla de respuestas, decidido antes de todo: ni cupo ni proveedor)',
+    preg_match('~^\|\s*400\s*\|[^\n]*' . preg_quote(LecturaFactura::MSG_PERFIL, '~') . '~mu', $seccionH) === 1 && stripos(lfc_plano($seccionH), 'antes') !== false);
+$faltan = lfc_faltan($seccionH, ['un solo cupo', 'las mismas llaves', '`lectura_factura_gasto`', 'la misma función']);
+wa_chk('...el cupo unico (un solo cupo del mes para compra y gasto), las mismas llaves, y la bandera lectura_factura_gasto con la misma funcion que lectura_factura_foto', $faltan === [], $faltan);
+$faltan = lfc_faltan($seccionH, ['`itbis_impreso`', '"perfil": "gasto"', LecturaFactura::MSG_NO_DISPONIBLE_GASTO, LecturaGasto::MSG_NO_DOCUMENTO, 'Se acabaron las lecturas por foto de este mes (N). Registra el gasto a mano.']);
+wa_chk('...la respuesta 200 del gasto (perfil, concepto, itbis_impreso) y sus tres textos distintos (503, 422 y 429)', $faltan === [], $faltan);
+$faltan = lfc_faltan($seccionH, ['El ITBIS impreso no se separa', 'total completo', 'ITBIS en 0']);
+wa_chk('...que el ITBIS impreso no se separa (el E43 no lo lleva: el total completo va como importe y el ITBIS en 0)', $faltan === [], $faltan);
+$faltan = lfc_faltan($seccionH, ['Un mismo ticket subido dos veces da dos gastos', 'la fecha la pone el servidor al registrar']);
+wa_chk('...y los limites conocidos: un mismo ticket dos veces da dos gastos y la fecha la pone el servidor al registrar', $faltan === [], $faltan);
+$bitacoraH = (string) substr($seccionH, (int) strpos($seccionH, '### Bitácora'));
+wa_chk('...y la bitacora dice que solo las filas de gasto llevan `perfil`', str_contains(lfc_plano($bitacoraH), '`perfil`') && stripos($bitacoraH, 'compra') !== false);
+wa_chk('...y la tabla de endpoints sigue enlazando la seccion y dice que la ruta acepta `perfil`', preg_match('~^\|\s*`POST`\s*\|\s*`/api/gastos/leer-factura`\s*\|[^\n]*`perfil`[^\n]*\(#lectura-de-factura-por-foto-ia\)~mu', $gastosH) === 1);
+
+$guiaH = lfc_leer('docs/integrations/ia-proveedores.md');
+$faltan = lfc_faltan(lfc_seccion($guiaH, '## Qué hace'), ['`perfil`', '`compra`', '`gasto`', 'un solo cupo', 'lectura-factura-gastos.md']);
+wa_chk('ia-proveedores.md: «Qué hace» explica los dos perfiles de una misma funcion (un solo cupo) y enlaza el spec del gasto', $faltan === [], $faltan);
+$medirH = lfc_plano(lfc_seccion($guiaH, '## Medir un proveedor antes de ponerlo en la cadena'));
+$faltan = lfc_faltan($medirH, ['--perfil=gasto', '`--perfil=compra|gasto`', 'itbis_impreso', 'tickets']);
+wa_chk('...«Medir un proveedor» nombra --perfil=gasto y los datos que --esperado compara con el (itbis_impreso), y manda medir con tickets', $faltan === [], $faltan);
+$desplegarH = lfc_plano(lfc_seccion($guiaH, '## Desplegar (orden)'));
+wa_chk('...«Desplegar» manda subir LecturaGasto.php ANTES de brandingController.php (que va al final) sin alterar el orden de siempre (Vercel, 026, branding, el piloto)',
+    lfc_orden($desplegarH, ['LecturaGasto.php', 'brandingController.php']) && lfc_orden($desplegarH, ['Vercel', '026_ia_lectura_uso.sql', 'brandingController.php', 'IA_LECTURA_EMPRESAS=5']));
+$fallaH = lfc_plano(lfc_seccion($guiaH, '## Qué mirar si falla'));
+wa_chk('...«Qué mirar si falla» dice como separar las lecturas de gasto en la bitacora (`perfil`, solo en las de gasto)', str_contains($fallaH, '`perfil`') && str_contains($fallaH, '$.perfil'));
+wa_chk('...y el estado de la guia sigue siendo honesto (construida y probada con pruebas automaticas, sin una sola llamada real)', preg_match('~\*\*Estado \(2026-12-13\):\*\* construida y probada con pruebas automáticas~u', lfc_plano($guiaH)) === 1 && str_contains(lfc_plano($guiaH), 'sin una sola llamada real'));
+
+$auditoriaH = lfc_leer('docs/modules/auditoria.md');
+preg_match('~^\| `LECTURA_FOTO` \| `gastos` \|.*$~m', $auditoriaH, $mFilaH);
+$filaH = $mFilaH[0] ?? '';
+wa_chk('auditoria.md: la fila LECTURA_FOTO dice que `perfil` ("gasto") solo lo llevan las lecturas de gasto y las de compra no', $filaH !== '' && str_contains($filaH, '`perfil`') && str_contains($filaH, 'solo en las lecturas de gasto') && str_contains($filaH, 'las de compra no lo llevan'), $filaH);
+
+$specFotoH = lfc_leer('docs/specs/lectura-factura-foto.md');
+wa_chk('el spec de la lectura de compras apunta al del gasto (lectura-factura-gastos.md)', str_contains($specFotoH, 'lectura-factura-gastos.md'));
+$specGastosH = lfc_leer('docs/specs/lectura-factura-gastos.md');
+$cabeceraGastosH = lfc_plano((string) substr($specGastosH, 0, 1800));
+wa_chk('el spec del gasto dice «aprobado» el 2026-12-14 y que la entrega A (la API) esta construida y probada con pruebas automaticas, sin una sola llamada real',
+    str_contains($cabeceraGastosH, 'aprobado por el usuario el 2026-12-14') && str_contains($cabeceraGastosH, 'Entrega A') && stripos($cabeceraGastosH, 'construida') !== false && str_contains($cabeceraGastosH, 'sin una sola llamada real'), $cabeceraGastosH);
+wa_chk('...y no se declara «implementado» (eso es despues de la prueba en Demo Fiscalo)', stripos($cabeceraGastosH, 'implementad') === false);
+$indiceH = lfc_leer('docs/README.md');
+preg_match('~^\| \[integrations/ia-proveedores\.md\]\(integrations/ia-proveedores\.md\) \|.*$~m', $indiceH, $mFilaIndiceH);
+wa_chk('docs/README.md dice que la guia de la lectura por foto sirve a compras y gastos', str_contains($mFilaIndiceH[0] ?? '', 'compras y gastos'), $mFilaIndiceH[0] ?? '');
+
+// ---------------------------------------------------------------------------
+echo "I) La suite del perfil gasto en la linea base\n";
+// Igual que las de la cadena (seccion F, que no se toca): en la constante (sin fijar) y con su archivo; su entrada del JSON, si ya esta, sana.
+$archivoGasto = 'test_lectura_gasto.php';
+wa_chk("$archivoGasto esta en BASELINE_SUITES (sin fijar) y su archivo existe", str_contains($base, "['archivo' => '$archivoGasto', 'pinned' => false],") && is_file(__DIR__ . '/' . $archivoGasto));
+$eGasto = $suites[$archivoGasto] ?? null;
+wa_chk("$archivoGasto: su entrada de baseline_suites.json, si ya esta, es una captura sana (OK, 0 fallos, 0 saltadas, un total, sin fijar)", $eGasto === null || lfc_entrada_sana($eGasto), $eGasto);
+if ($eGasto === null) {
+    echo "   PENDIENTE (no es un fallo): recapturar la base despues del commit (php tools/express_baseline.php --capturar); falta en baseline_suites.json: $archivoGasto\n";
+}
+
 wa_fin();

@@ -14,6 +14,10 @@
  * El tiempo promedio y maximo por factura del resumen es de donde sale la calibracion del tiempo de cada proveedor en la
  * cadena (LecturaFacturaCadena::FRACCION_POR_PROVEEDOR).
  *
+ * El perfil (2026-12-14, docs/specs/lectura-factura-gastos.md): con --perfil=gasto lee con las reglas del GASTO (LecturaGasto: el ticket,
+ * el recibo o la factura del formulario «Registrar gasto», sin NCF ni fecha; RNC, total, ITBIS, bien o servicio, un concepto corto y si el
+ * papel imprime ITBIS) y con --esperado compara esos datos y itbis_impreso. Sin --perfil, o con --perfil=compra, es lo de siempre.
+ *
  * Solo CLI. Cada lectura GASTA dinero real de tu cuenta del proveedor (lo corre quien tiene las llaves; nadie mas debe
  * correrlo). No usa base de datos ni el contador mensual: es solo la llamada al proveedor y las reglas de LecturaFactura.
  *
@@ -25,6 +29,7 @@
  *   php tools/probar_lectura_factura.php C:\facturas\una.jpg --modelo=claude-sonnet-5-5 --esfuerzo=low
  *   php tools/probar_lectura_factura.php C:\facturas --proveedor=openai --modelo=<el modelo> --rnc-empresa=130000001
  *   php tools/probar_lectura_factura.php C:\facturas --esperado=C:\facturas\esperado.json
+ *   php tools/probar_lectura_factura.php C:\tickets --perfil=gasto --rnc-empresa=130000001
  *
  * Las fotos se mandan tal cual estan (la web las reduce a 2000 px y <= 1.5 MB antes de enviarlas): si una pasa del tope
  * del servidor (3 MB) se omite con un aviso; reducela y vuelve a probar. La prueba de punta a punta, con la reduccion de
@@ -33,6 +38,7 @@
 
 require_once __DIR__ . '/../src/Database.php';
 require_once __DIR__ . '/../src/Utils/Ia/LecturaFactura.php';
+require_once __DIR__ . '/../src/Utils/Ia/LecturaGasto.php';
 // IaProveedores trae a AnthropicClient, IaClienteLlaves, IaProveedor y los adaptadores.
 require_once __DIR__ . '/../src/Utils/Ia/IaProveedores.php';
 
@@ -54,8 +60,10 @@ const PLF_TARIFAS = [
     'gemini-3.8-flash' => [0.75, 3.75], // hasta el 2026-12-31; desde el 2027-01-01 son 1.50 y 7.50: actualizar esta linea
 ];
 const PLF_EXTENSIONES = ['jpg', 'jpeg', 'png', 'webp', 'pdf'];
-const PLF_OPCIONES = ['proveedor', 'modelo', 'esfuerzo', 'rnc-empresa', 'sin-fallbacks', 'tarifa-entrada', 'tarifa-salida', 'max', 'esperado', 'ayuda'];
+const PLF_OPCIONES = ['proveedor', 'modelo', 'esfuerzo', 'rnc-empresa', 'perfil', 'sin-fallbacks', 'tarifa-entrada', 'tarifa-salida', 'max', 'esperado', 'ayuda'];
 const PLF_CAMPOS = ['rnc_proveedor', 'ncf', 'fecha', 'total', 'itbis', 'bien_servicio'];
+/** Los datos que lee el perfil gasto (no lee NCF ni fecha); con --esperado se suma itbis_impreso, que es un hecho de la lectura y no un dato validado. */
+const PLF_CAMPOS_GASTO = ['rnc_proveedor', 'total', 'itbis', 'bien_servicio'];
 
 function plf_uso(): string
 {
@@ -78,10 +86,15 @@ Opciones:
   --tarifa-entrada=USD  tarifa en USD por millon de tokens de entrada y de salida, para estimar el costo de un modelo que
   --tarifa-salida=USD   no esta en la tabla de tarifas (o con otra tarifa); van juntas, con punto decimal
   --rnc-empresa=RNC   el RNC de la empresa que compra (para no confundirlo con el del emisor); opcional
+  --perfil=PERFIL     compra (defecto): facturas de un proveedor, con NCF y fecha. gasto: tickets, recibos y facturas del formulario
+                      Registrar gasto: lee RNC, total, ITBIS, bien o servicio, un concepto corto y si el papel imprime ITBIS; no
+                      lee NCF ni fecha
   --max=N             maximo de archivos por corrida (defecto 30): un freno para no gastar de mas
   --esperado=ARCHIVO  JSON con lo correcto de cada factura, por nombre de archivo, para contar aciertos:
                       {"factura1.jpg": {"rnc_proveedor": "131234567", "ncf": "E310000000123",
                        "fecha": "2026-12-10", "total": 1180.00, "itbis": 180.00}}
+                      Con --perfil=gasto: {"ticket1.jpg": {"rnc_proveedor": "131234567", "total": 4879.30, "itbis": 744.30,
+                       "bien_servicio": 1, "itbis_impreso": true}} (el concepto no se compara).
                       Sale con codigo 1 si algun dato ACEPTADO (valido, confianza alta o media) esta mal.
   --ayuda             este texto
 
@@ -177,6 +190,9 @@ function plf_igual(string $campo, $leido, $esperado): bool
             return strtoupper((string) preg_replace('/[\s-]+/', '', (string) $leido)) === strtoupper((string) preg_replace('/[\s-]+/', '', (string) $esperado));
         case 'bien_servicio':
             return (int) $leido === (int) $esperado;
+        case 'itbis_impreso':
+            $e = is_bool($esperado) ? $esperado : filter_var($esperado, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+            return is_bool($leido) && $e !== null && $leido === $e;
         default:
             return trim((string) $leido) === trim((string) $esperado);
     }
@@ -186,15 +202,24 @@ function plf_igual(string $campo, $leido, $esperado): bool
  * Cada dato esperado contra lo que salio: 'ok', 'mal' o 'sin_dato' (no se acepto: confianza baja, invalido o no leido;
  * eso no es un dato equivocado, es un campo que se rellena a mano). Solo se comparan los campos que vienen en $esperado.
  *
- * @param array $data      el data de LecturaFactura::interpretar
+ * Con el perfil gasto se comparan PLF_CAMPOS_GASTO e itbis_impreso (un hecho de la lectura, no un dato que se acepte o no: sale 'ok' o
+ * 'mal', nunca 'sin_dato'); el resto de lo esperado (ncf, fecha, concepto) se ignora.
+ *
+ * @param array $data      el data de LecturaFactura::interpretarTexto (o de LecturaGasto::interpretarTexto con el perfil gasto)
  * @param array $esperado  campo => valor correcto
+ * @param string $perfil  LecturaFactura::PERFIL_COMPRA (defecto) o PERFIL_GASTO
  * @return array<string,string>
  */
-function plf_comparar(array $data, array $esperado): array
+function plf_comparar(array $data, array $esperado, string $perfil = LecturaFactura::PERFIL_COMPRA): array
 {
+    $permitidos = $perfil === LecturaFactura::PERFIL_GASTO ? array_merge(PLF_CAMPOS_GASTO, ['itbis_impreso']) : PLF_CAMPOS;
     $res = [];
     foreach ($esperado as $campo => $correcto) {
-        if (!in_array($campo, PLF_CAMPOS, true)) {
+        if (!in_array($campo, $permitidos, true)) {
+            continue;
+        }
+        if ($campo === 'itbis_impreso') {
+            $res[$campo] = plf_igual($campo, $data['itbis_impreso'] ?? null, $correcto) ? 'ok' : 'mal';
             continue;
         }
         $c = $data['campos'][$campo] ?? null;
@@ -298,7 +323,7 @@ function plf_principal(array $argv, ?IaProveedor $proveedor = null, ?array $ento
             return 2;
         }
     }
-    foreach (['proveedor', 'modelo', 'esfuerzo', 'rnc-empresa', 'tarifa-entrada', 'tarifa-salida', 'max', 'esperado'] as $conValor) {
+    foreach (['proveedor', 'modelo', 'esfuerzo', 'rnc-empresa', 'perfil', 'tarifa-entrada', 'tarifa-salida', 'max', 'esperado'] as $conValor) {
         if (isset($opt[$conValor]) && $opt[$conValor] === true) {
             echo "--{$conValor} necesita un valor: --{$conValor}=...\n";
             return 2;
@@ -313,6 +338,18 @@ function plf_principal(array $argv, ?IaProveedor $proveedor = null, ?array $ento
         echo "--modelo necesita un valor: --modelo=...\n";
         return 2;
     }
+    // El perfil con las mismas reglas que la ruta (LecturaFactura::perfilDe: exacto, sin mayusculas): uno que no se reconoce no gasta nada.
+    $perfil = LecturaFactura::PERFIL_COMPRA;
+    if (isset($opt['perfil'])) {
+        $perfil = LecturaFactura::perfilDe((string) $opt['perfil']) ?? '';
+        if ($perfil === '') {
+            echo "--perfil={$opt['perfil']}: el perfil es compra (facturas de un proveedor, con NCF) o gasto (tickets y recibos de Registrar gasto).\n";
+            return 2;
+        }
+    }
+    $esGasto = $perfil === LecturaFactura::PERFIL_GASTO;
+    $reglas = $esGasto ? LecturaGasto::class : LecturaFactura::class;
+    $camposDelPerfil = $esGasto ? PLF_CAMPOS_GASTO : PLF_CAMPOS;
     $nombreProveedor = IaProveedores::ANTHROPIC;
     if (isset($opt['proveedor'])) {
         if (!IaProveedores::nombreValido((string) $opt['proveedor'])) {
@@ -420,8 +457,9 @@ function plf_principal(array $argv, ?IaProveedor $proveedor = null, ?array $ento
     $nombreMostrado = isset($opt['proveedor']) ? $nombreProveedor : $proveedor->nombre();
 
     $hoy = (new DateTimeImmutable('now', new DateTimeZone('America/Santo_Domingo')))->format('Y-m-d');
-    echo sprintf("Proveedor %s. %s %d archivo(s).\n", $nombreMostrado,
+    echo sprintf("Proveedor %s. %s %s%d archivo(s).\n", $nombreMostrado,
         $esAnthropic ? sprintf('Modelo %s, esfuerzo %s, fallbacks %s.', $modelo, $config['esfuerzo'], $config['fallbacks'] ? 'si' : 'no') : sprintf('Modelo %s.', $modelo),
+        $esGasto ? 'Perfil gasto (ticket o recibo de Registrar gasto). ' : '',
         count($archivos));
     foreach ($omitidosExt as $nombre) {
         echo "Omitido (no es foto ni PDF por su extension): {$nombre}\n";
@@ -455,7 +493,7 @@ function plf_principal(array $argv, ?IaProveedor $proveedor = null, ?array $ento
         }
 
         echo sprintf("== %s (%s, %s)\n", $nombre, $mime, plf_mb($tam));
-        $pedido = LecturaFactura::pedidoNeutro($mime, $bytes, $rncEmpresa);
+        $pedido = $reglas::pedidoNeutro($mime, $bytes, $rncEmpresa);
         $inicio = microtime(true);
         $r = $proveedor->leer($pedido, LecturaFactura::PRESUPUESTO_SEG);
         $seg = microtime(true) - $inicio;
@@ -481,7 +519,7 @@ function plf_principal(array $argv, ?IaProveedor $proveedor = null, ?array $ento
             $r['intentos'] === [] ? '' : ' (fallaron ' . count($r['intentos']) . ' antes)', $tokens['entrada'], $tokens['salida'],
             $costo === null ? 'n/d' : 'USD ' . number_format($costo, 4, '.', ''));
 
-        $lectura = LecturaFactura::interpretarTexto($r['texto'], $r['termino'], $rncEmpresa, $hoy);
+        $lectura = $reglas::interpretarTexto($r['texto'], $r['termino'], $rncEmpresa, $hoy);
         if (!$lectura['ok']) {
             if ($lectura['codigo'] === 'NO_COMPROBANTE') {
                 echo "   {$lectura['mensaje']}\n\n";
@@ -495,8 +533,8 @@ function plf_principal(array $argv, ?IaProveedor $proveedor = null, ?array $ento
         $t['leidos']++;
 
         $data = $lectura['data'];
-        $cmp = isset($esperado[$nombre]) && is_array($esperado[$nombre]) ? plf_comparar($data, $esperado[$nombre]) : [];
-        foreach (PLF_CAMPOS as $campo) {
+        $cmp = isset($esperado[$nombre]) && is_array($esperado[$nombre]) ? plf_comparar($data, $esperado[$nombre], $perfil) : [];
+        foreach ($camposDelPerfil as $campo) {
             $c = $data['campos'][$campo];
             $estado = $c['valido'] ? 'valido' : 'NO valido: ' . ($c['motivo'] ?? '');
             $marca = isset($cmp[$campo]) ? ['ok' => '  [OK]', 'mal' => '  [MAL]', 'sin_dato' => '  [sin dato]'][$cmp[$campo]] : '';
@@ -515,6 +553,11 @@ function plf_principal(array $argv, ?IaProveedor $proveedor = null, ?array $ento
             $cu['subtotal'] === null ? '-' : number_format($cu['subtotal'], 2, '.', ''), number_format($cu['otros_cargos'], 2, '.', ''),
             $cu['diferencia'] === null ? '-' : number_format($cu['diferencia'], 2, '.', ''));
         echo '   proveedor (solo referencia): ' . ($data['nombre_proveedor'] ?? '-') . "\n";
+        if ($esGasto) {
+            echo '   concepto (solo referencia): ' . ($data['concepto'] ?? '-') . "\n";
+            $marcaImpreso = isset($cmp['itbis_impreso']) ? ['ok' => '  [OK]', 'mal' => '  [MAL]'][$cmp['itbis_impreso']] : '';
+            echo '   itbis impreso: ' . (($data['itbis_impreso'] ?? false) ? 'si' : 'no') . $marcaImpreso . "\n";
+        }
         foreach ($data['avisos'] as $aviso) {
             echo "   aviso: {$aviso}\n";
         }

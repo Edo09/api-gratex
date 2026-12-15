@@ -688,4 +688,131 @@ foreach ([
 }
 wa_chk('hoyDeRD() sin argumento es una fecha Y-m-d', preg_match('/^\d{4}-\d{2}-\d{2}$/', LecturaFacturaServicio::hoyDeRD()) === 1, LecturaFacturaServicio::hoyDeRD());
 
+// ---------------------------------------------------------------------------
+echo "13) Perfil gasto (docs/specs/lectura-factura-gastos.md): la misma ruta, las reglas del gasto\n";
+
+/** Lo que el modelo devuelve para el ticket de una ferreteria con el perfil gasto; $cambios pisa claves de primer nivel. */
+function lfs_modelo_gasto(array $cambios = []): array
+{
+    $dato = static fn ($valor, string $conf = 'alta'): array => ['valor' => $valor, 'confianza' => $conf];
+    return array_replace([
+        'es_documento_de_compra' => true, 'motivo_no_documento' => null,
+        'nombre_proveedor' => 'Ferretería Ejemplo SRL', 'rnc_proveedor' => $dato('131234567'), 'moneda' => 'DOP',
+        'subtotal' => $dato(4135.00), 'itbis' => $dato(744.30), 'muestra_itbis' => true, 'otros_cargos' => $dato(0),
+        'total' => $dato(4879.30), 'bien_servicio' => $dato(1, 'media'), 'concepto' => 'Materiales de ferretería',
+    ], $cambios);
+}
+
+// S1: un ticket sin NCF con el perfil gasto
+[$s, $pdo, $llamadas, $filas] = lfs_nuevo([lfs_ok(lfs_modelo_gasto())], ['archivos' => $archivos]);
+[$r, $log] = $conLog(static fn (): array => $s->leer($subida, $empresa, 'gasto'));
+$ped = $llamadas[0]['json'] ?? [];
+wa_chk('S1 gasto: 200 con perfil gasto, sin ncf ni fecha, uso 100 y quedan 99', $r['ok'] === true && $r['http'] === 200 && ($r['payload']['perfil'] ?? null) === 'gasto'
+    && !isset($r['payload']['campos']['ncf']) && !isset($r['payload']['campos']['fecha']) && ($r['payload']['uso'] ?? null) === ['limite' => 100, 'restantes' => 99], $r);
+wa_chk('S1 el payload trae solo el contrato del gasto (y uso al final)', array_keys((array) $r['payload']) === ['perfil', 'moneda', 'nombre_proveedor', 'concepto', 'itbis_impreso', 'campos', 'cuadre', 'avisos', 'uso'], $r['payload']);
+wa_chk('S1 a Anthropic le llegan las reglas y el esquema del gasto, no los de compras',
+    str_contains((string) ($ped['system'] ?? ''), 'es_documento_de_compra') && !str_contains((string) ($ped['system'] ?? ''), 'es_comprobante_fiscal')
+    && str_contains((string) json_encode($ped['output_config'] ?? []), 'es_documento_de_compra') && !str_contains((string) json_encode($ped['output_config'] ?? []), 'es_comprobante_fiscal'));
+[$sCompra] = lfs_nuevo([lfs_ok()], ['archivos' => $archivos]);
+$rCompra = $sCompra->leer($subida, $empresa);
+wa_chk('S1 sin perfil sigue siendo la lectura de compras (con ncf y sin la clave perfil)', is_array($rCompra['payload']) && ($rCompra['payload']['campos']['ncf']['valor'] ?? null) === 'E310000000123'
+    && !array_key_exists('perfil', $rCompra['payload']), $rCompra);
+
+// S2: un solo cupo para los dos perfiles
+[$s, $pdo, $llamadas, $filas] = lfs_nuevo([lfs_ok(), lfs_ok(lfs_modelo_gasto())], ['archivos' => $archivos]);
+$compra = $s->leer($subida, $empresa);
+$gasto = $s->leer($subida, $empresa, 'gasto');
+wa_chk('S2 un solo cupo: una lectura de compra y otra de gasto dejan restantes 98 y el contador en 2', $compra['http'] === 200 && $gasto['http'] === 200
+    && ($gasto['payload']['uso'] ?? null) === ['limite' => 100, 'restantes' => 98] && (int) lfs_fila($pdo)['usadas'] === 2, [$gasto['payload']['uso'] ?? null, lfs_fila($pdo)]);
+
+// S3 (foco 1): un perfil raro se decide antes de cualquier puerta, de leer el archivo y de reservar
+foreach (['', '  ', 'GASTO', 'otro', ['gasto']] as $raro) {
+    [$s, $pdo, $llamadas, $filas] = lfs_nuevo([lfs_ok(lfs_modelo_gasto())], ['archivos' => $archivos]);
+    [$r, $log] = $conLog(static fn (): array => $s->leer($subida, $empresa, $raro));
+    wa_chk('S3 perfil ' . json_encode($raro) . ': 400 con el texto fijo', $r === ['ok' => false, 'http' => 400, 'payload' => LecturaFactura::MSG_PERFIL], $r);
+    wa_chk('S3 ...cero llamadas al proveedor, ni un cupo gastado, sin fila de bitacora y sin log', count($llamadas) === 0 && lfs_fila($pdo) === null && count($filas) === 0 && $log === '', [count($llamadas), lfs_fila($pdo), count($filas), $log]);
+    $despues = $s->leer($subida, $empresa, 'gasto');
+    wa_chk('S3 ...y la lectura valida que sigue deja restantes 99', $despues['http'] === 200 && ($despues['payload']['uso']['restantes'] ?? null) === 99, $despues['payload']['uso'] ?? $despues);
+}
+[$s] = lfs_nuevo([lfs_ok()], ['claves' => [], 'archivos' => $archivos]);
+wa_chk('S3 el perfil raro va antes que la puerta de la funcion: sin llaves y con "otro" es 400, no 503', $s->leer($subida, $empresa, 'otro') === ['ok' => false, 'http' => 400, 'payload' => LecturaFactura::MSG_PERFIL]);
+[$s] = lfs_nuevo([lfs_ok()], ['archivos' => $archivos]);
+wa_chk('S3 ...y antes que el archivo: sin archivo y con "otro" es 400 con el texto del perfil', $s->leer(null, $empresa, 'otro') === ['ok' => false, 'http' => 400, 'payload' => LecturaFactura::MSG_PERFIL]);
+wa_chk('S3 ...y "compra" dicho a las claras es lo mismo que no decir nada', ($s = lfs_nuevo([lfs_ok()], ['archivos' => $archivos])[0])->leer($subida, $empresa, 'compra')['http'] === 200);
+
+// S4: los textos son los del perfil; sin perfil, los de compras
+$cadaFallo = [
+    'sin llaves' => [[lfs_ok(lfs_modelo_gasto())], ['claves' => []], $subida],
+    'el contador apagado (sin la tabla)' => [[lfs_ok(lfs_modelo_gasto())], ['tabla' => false], $subida],
+    'un error del servidor al guardar el archivo subido' => [[lfs_ok(lfs_modelo_gasto())], [], ['error' => UPLOAD_ERR_NO_TMP_DIR, 'size' => 10, 'tmp_name' => '']],
+    'todos los proveedores fallan' => [[lfs_error(500)], [], $subida],
+    'el lector del archivo lanza una excepcion' => [[lfs_ok(lfs_modelo_gasto())], ['lector' => static function (string $ruta): string {
+        throw new RuntimeException('el lector fallo (simulado)');
+    }], $subida],
+];
+foreach ($cadaFallo as $nombre => [$guion, $opciones, $quien]) {
+    [$s] = lfs_nuevo($guion, $opciones + ['archivos' => $archivos]);
+    [$r] = $conLog(static fn (): array => $s->leer($quien, $empresa, 'gasto'));
+    wa_chk("S4 $nombre: 503 con el texto del gasto (Registra el gasto a mano)", $r === ['ok' => false, 'http' => 503, 'payload' => LecturaFactura::MSG_NO_DISPONIBLE_GASTO], $r);
+    [$s] = lfs_nuevo($guion, $opciones + ['archivos' => $archivos]);
+    [$r] = $conLog(static fn (): array => $s->leer($quien, $empresa));
+    wa_chk("S4 $nombre: sin perfil, el texto de compras de siempre", $r === ['ok' => false, 'http' => 503, 'payload' => LecturaFactura::MSG_NO_DISPONIBLE], $r);
+}
+$romperGasto = false;
+$relojRoto = static function () use (&$romperGasto): float {
+    if ($romperGasto) {
+        throw new RuntimeException('reloj roto (simulado)');
+    }
+    return microtime(true);
+};
+[$s, $pdo] = lfs_nuevo([lfs_ok(lfs_modelo_gasto())], ['reloj' => $relojRoto, 'archivos' => $archivos]);
+$romperGasto = true;
+[$r] = $conLog(static fn (): array => $s->leer($subida, $empresa, 'gasto'));
+wa_chk('S4 un fallo interno despues de reservar: 503 con el texto del gasto y el cupo vuelve', $r === ['ok' => false, 'http' => 503, 'payload' => LecturaFactura::MSG_NO_DISPONIBLE_GASTO] && (int) lfs_fila($pdo)['usadas'] === 0, [$r, lfs_fila($pdo)]);
+
+[$s, $pdo, $llamadas, $filas] = lfs_nuevo([lfs_ok(lfs_modelo_gasto()), lfs_ok(lfs_modelo_gasto()), lfs_ok(lfs_modelo_gasto())], ['limite' => '1', 'archivos' => $archivos]);
+$s->leer($subida, $empresa, 'gasto');
+[$r] = $conLog(static fn (): array => $s->leer($subida, $empresa, 'gasto'));
+wa_chk('S4 tope de 1 agotado: 429 con el texto del gasto', $r === ['ok' => false, 'http' => 429, 'payload' => 'Se acabaron las lecturas por foto de este mes (1). Registra el gasto a mano.'], $r);
+[$r] = $conLog(static fn (): array => $s->leer($subida, $empresa));
+wa_chk('S4 ...y sin perfil, el 429 de compras (Registra la compra a mano)', $r === ['ok' => false, 'http' => 429, 'payload' => LecturaFactura::msgSinCupo(1)] && str_ends_with((string) $r['payload'], 'Registra la compra a mano.'), $r);
+
+[$s, $pdo, $llamadas, $filas] = lfs_nuevo([lfs_ok(lfs_modelo_gasto(['es_documento_de_compra' => false, 'motivo_no_documento' => LFS_MOTIVO]))], ['archivos' => $archivos]);
+[$r] = $conLog(static fn (): array => $s->leer($subida, $empresa, 'gasto'));
+wa_chk('S4 un documento que no es de compra: 422 con el texto del gasto y el motivo, y la lectura queda consumida',
+    $r['ok'] === false && $r['http'] === 422 && str_starts_with((string) $r['payload'], 'No parece una factura, un ticket ni un recibo.') && str_contains((string) $r['payload'], LFS_MOTIVO) && (int) lfs_fila($pdo)['usadas'] === 1, [$r, lfs_fila($pdo)]);
+wa_chk('S4 ...y la bitacora lleva NO_COMPROBANTE', ($filas[0]['error_message'] ?? null) === 'NO_COMPROBANTE' && ($filas[0]['success'] ?? null) === false, $filas[0] ?? null);
+
+[$s] = lfs_nuevo([lfs_ok()], ['archivos' => ['/tmp/g.jpg' => 'GIF89a' . str_repeat('x', 50)]]);
+wa_chk('S4 las puertas del archivo son las mismas: un GIF con "gasto" es 422 con el texto de siempre', $s->leer(lfs_subida('/tmp/g.jpg', 'GIF89a' . str_repeat('x', 50)), $empresa, 'gasto') === ['ok' => false, 'http' => 422, 'payload' => LecturaFactura::MSG_TIPO]);
+
+// S5: la bitacora. perfil "gasto" solo en las filas de gasto; las de compra, exactamente como siempre
+$privadoGasto = '';
+[$s, $pdo, $llamadas, $filas] = lfs_nuevo([lfs_ok(lfs_modelo_gasto())], ['archivos' => $archivos]);
+[$r, $log] = $conLog(static fn (): array => $s->leer($subida, $empresa, 'gasto'));
+$privadoGasto .= json_encode($filas, JSON_UNESCAPED_UNICODE) . $log;
+$nv = $filas[0]['new_values'] ?? [];
+$clavesGasto = array_keys($nv);
+sort($clavesGasto);
+wa_chk('S5 la fila de una lectura de gasto trae perfil gasto y las demas claves de siempre', ($nv['perfil'] ?? null) === 'gasto' && $clavesGasto === ['archivo', 'campos_validos', 'fallidos', 'intento', 'llave', 'modelo', 'perfil', 'proveedor', 'segundos', 'uso'], $clavesGasto);
+[$s, $pdo, $llamadas, $filas] = lfs_nuevo([lfs_ok(lfs_modelo_gasto(['es_documento_de_compra' => false, 'motivo_no_documento' => LFS_MOTIVO]))], ['archivos' => $archivos]);
+[, $log] = $conLog(static fn (): array => $s->leer($subida, $empresa, 'gasto'));
+$privadoGasto .= json_encode($filas, JSON_UNESCAPED_UNICODE) . $log;
+wa_chk('S5 y tambien la fila de un gasto que no era documento de compra', ($filas[0]['new_values']['perfil'] ?? null) === 'gasto', $filas[0]['new_values'] ?? null);
+[$s, $pdo, $llamadas, $filas] = lfs_nuevo([lfs_error(500)], ['archivos' => $archivos]);
+[, $log] = $conLog(static fn (): array => $s->leer($subida, $empresa, 'gasto'));
+$privadoGasto .= json_encode($filas, JSON_UNESCAPED_UNICODE) . $log;
+wa_chk('S5 y la de un gasto que ningun proveedor pudo leer', ($filas[0]['new_values']['perfil'] ?? null) === 'gasto' && ($filas[0]['success'] ?? null) === false, $filas[0] ?? null);
+foreach ([null, 'compra'] as $perfilDado) {
+    [$s, $pdo, $llamadas, $filas] = lfs_nuevo([lfs_ok()], ['archivos' => $archivos]);
+    $s->leer($subida, $empresa, $perfilDado);
+    $clavesCompra = array_keys($filas[0]['new_values'] ?? []);
+    sort($clavesCompra);
+    wa_chk('S5 la fila de compra (perfil ' . json_encode($perfilDado) . ') tiene exactamente las claves de siempre, sin perfil', $clavesCompra === ['archivo', 'campos_validos', 'fallidos', 'intento', 'llave', 'modelo', 'proveedor', 'segundos', 'uso'], $clavesCompra);
+}
+foreach (['el archivo en base64' => base64_encode($jpeg), 'una marca puesta dentro del archivo' => LFS_MARCA, 'el proveedor que leyo el modelo' => 'Ferretería Ejemplo', 'el concepto que leyo el modelo' => 'Materiales de ferretería', 'la llave' => LFS_K1] as $que => $huella) {
+    wa_chk("S5 ninguna fila de gasto ni el log lleva $que", !str_contains($privadoGasto, $huella), strlen($privadoGasto) . ' bytes revisados');
+}
+wa_chk('S5 lo revisado no esta vacio (tres lecturas de gasto, sus filas y su log)', strlen($privadoGasto) > 300, strlen($privadoGasto));
+
 wa_fin();

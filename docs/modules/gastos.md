@@ -56,7 +56,7 @@ Base: `/api/gastos`. Todas las rutas requieren token vía `AuthMiddleware`
 | `GET` | `/api/gastos/{id}/xml` | XML firmado del e-CF emitido |
 | `POST` | `/api/gastos` | Crear un gasto (con `emitir: false` se guarda «Por emitir», sin enviarlo a la DGII) |
 | `POST` | `/api/gastos/{id}/emitir` | Envía a la DGII un gasto guardado «Por emitir» (sin cuerpo) — ver [Envío diferido](#envío-diferido-a-la-dgii) |
-| `POST` | `/api/gastos/leer-factura` | Lee una factura de una foto o PDF con IA y devuelve los datos para rellenar la compra (no guarda nada) — ver [Lectura de factura por foto](#lectura-de-factura-por-foto-ia) |
+| `POST` | `/api/gastos/leer-factura` | Lee una factura de una foto o PDF con IA y devuelve los datos para rellenar la compra o, con el campo `perfil` = `gasto`, un gasto menor (no guarda nada) — ver [Lectura de factura por foto](#lectura-de-factura-por-foto-ia) |
 
 Otros métodos → `405`.
 
@@ -361,12 +361,16 @@ mapeo nuevo en `config/permissions.php`. La lectura la hace una **cadena de prov
 servidor (`IA_PROVEEDORES`): se prueba el primero y, si falla, el siguiente; quien sube la factura no ve cuál la leyó. Guía
 de operación (proveedores, llaves, tope, piloto, costo, privacidad, despliegue):
 [integrations/ia-proveedores.md](../integrations/ia-proveedores.md). Diseño y decisiones:
-[specs/lectura-factura-foto.md](../specs/lectura-factura-foto.md) (la lectura) y
-[specs/ia-varios-proveedores.md](../specs/ia-varios-proveedores.md) (la cadena).
+[specs/lectura-factura-foto.md](../specs/lectura-factura-foto.md) (la lectura),
+[specs/ia-varios-proveedores.md](../specs/ia-varios-proveedores.md) (la cadena) y
+[specs/lectura-factura-gastos.md](../specs/lectura-factura-gastos.md) (el perfil `gasto`).
+
+La misma ruta sirve a dos formularios con el campo opcional `perfil`: **`compra`** (por defecto: lo de siempre, para el formulario de
+compra) y **`gasto`** (el de «Registrar gasto»): ver [El perfil `gasto`](#el-perfil-gasto).
 
 ### Pedido
 
-`multipart/form-data` con **un solo campo**, `archivo`: JPG, PNG, WebP o PDF. El tipo se decide por el **contenido** del
+`multipart/form-data` con el campo `archivo` (JPG, PNG, WebP o PDF) y, si se quiere, el campo de texto `perfil` (ver [El perfil `gasto`](#el-perfil-gasto)). El tipo se decide por el **contenido** del
 archivo, no por la extensión ni por lo que declare el navegador. Máximo **3 MB** (menos, si `upload_max_filesize` o
 `post_max_size` del servidor son menores). Hay un **tope de lecturas por empresa y mes** (`IA_LECTURAS_MES_MAX`, 100 por
 defecto) y un piloto por lista de empresas (`IA_LECTURA_EMPRESAS`). Una lectura espera a los proveedores de IA, todos juntos, hasta 45 segundos.
@@ -377,6 +381,7 @@ defecto) y un piloto por lista de empresas (`IA_LECTURA_EMPRESAS`). Una lectura 
 |---|---|---|
 | 200 | Se leyó | `data`: ver [abajo](#respuesta-200) |
 | 400 | Sin archivo, o vacío | Elige una foto o un PDF de la factura. |
+| 400 | El campo `perfil` no es `compra` ni `gasto` (vacío, con otras mayúsculas, un arreglo u otro valor) | No se reconoce el tipo de lectura. |
 | 403 | La empresa está fuera del piloto | Esta función no está activada para tu empresa. |
 | 413 | El archivo pasa el tope de bytes | El archivo pesa demasiado (máximo N MB). |
 | 422 | Un tipo que no se lee | Solo se leen fotos (JPG, PNG o WebP) y PDF. |
@@ -427,6 +432,55 @@ fotos», y el 429) no gastan cupo ni dejan fila en la bitácora.
 - **El servidor da los hechos; qué se rellena lo decide el front.** Lo que el modelo escriba fuera de este contrato, o el texto
   de una imagen que pida hacer otra cosa, no llega a la respuesta ni cambia las reglas.
 
+### El perfil `gasto`
+
+El campo `perfil` dice para qué formulario se lee: **`compra`** (por defecto; sin el campo todo es lo de arriba) o **`gasto`**, el de
+«Registrar gasto» (gasto menor, E43). Con `gasto` se lee un ticket, un recibo o una factura **sin exigir NCF ni fecha** (el e-NCF lo
+asigna el sistema y la fecha la pone el servidor al registrar): se pide el proveedor (nombre y RNC, si lo trae), el total, el ITBIS,
+si es un bien o un servicio y un concepto corto. Cualquier otro valor (vacío, con otras mayúsculas, un arreglo) da el **400** de la
+tabla de arriba, y se decide **antes** de todo lo demás: no gasta cupo ni llama a ningún proveedor.
+
+Es **la misma función**, no una paralela: **un solo cupo** del mes para compras y gastos (una lectura de compra y otra de gasto dejan
+el contador en 2), las mismas llaves, el mismo piloto, la misma cadena de proveedores y los mismos rechazos de archivo. Solo cambian lo que se le
+pide al modelo y tres textos, que se leen mejor con «gasto»:
+
+| HTTP | Cuándo | Texto (`error`) con `perfil=gasto` |
+|---|---|---|
+| 422 | El modelo dice que no es un documento de compra | No parece una factura, un ticket ni un recibo. {motivo} |
+| 429 | Sin lecturas este mes | Se acabaron las lecturas por foto de este mes (N). Registra el gasto a mano. |
+| 503 | La lectura no pudo hacerse | La lectura por foto no está disponible ahora. Registra el gasto a mano. |
+
+Respuesta `200` (no lleva `ncf`, `fecha` ni `tipo_comprobante`; la de compras no cambia y no lleva `perfil`):
+
+```json
+{ "status": true, "data": {
+  "perfil": "gasto",
+  "moneda": "DOP",
+  "nombre_proveedor": "Ferretería Ejemplo SRL",
+  "concepto": "Materiales de ferretería",
+  "itbis_impreso": true,
+  "campos": {
+    "rnc_proveedor": { "valor": "131234567", "confianza": "alta",  "valido": true },
+    "total":         { "valor": 4879.30, "confianza": "alta",  "valido": true },
+    "itbis":         { "valor": 744.30,  "confianza": "alta",  "valido": true },
+    "bien_servicio": { "valor": 1, "confianza": "media", "valido": true }
+  },
+  "cuadre": { "estado": "cuadra", "subtotal": 4135.00, "otros_cargos": 0, "diferencia": 0.00 },
+  "avisos": [],
+  "uso": { "limite": 100, "restantes": 87 } } }
+```
+
+- `itbis_impreso` dice si el papel **imprime** ITBIS (un peaje o un parqueo no). Con `false`, `campos.itbis` sale como un dato no
+  leído y el cuadre cuenta el ITBIS como 0: no es una falta.
+- `concepto` es una línea corta (hasta 80 caracteres), limpia de caracteres de control; `nombre_proveedor` es solo referencia, igual
+  que en compras. El resto de `campos` es como en compras: `valido`, `confianza` y, con confianza `baja`, `posible`.
+- **El ITBIS impreso no se separa.** El E43 solo lleva monto exento y total, no ITBIS: el front pone el **total completo como
+  importe y el ITBIS en 0**, aunque el papel imprima ITBIS, y lo avisa. El servidor lo lee y lo valida de todos modos (`itbis` y
+  `cuadre`) para saber si el total es de fiar: el front solo rellena el importe cuando el total es usable y las cifras cuadran.
+- **Límites conocidos.** Un mismo ticket subido dos veces da dos gastos (el E43 no tiene NCF del proveedor y no hay cómo detectar el
+  duplicado); la fecha la pone el servidor al registrar, así que un ticket de la semana pasada se registra con la fecha de hoy; y
+  con «Emitir a la DGII» encendido, registrar un gasto gasta un e-NCF que no se deshace: la persona revisa antes de registrar.
+
 ### Bandera de capacidad — `lectura_factura_foto`
 
 `GET /api/branding` devuelve `lectura_factura_foto: boolean`: `true` si hay **al menos un proveedor con llaves y modelo** en
@@ -435,13 +489,18 @@ no es 0; **`false` ante cualquier duda**. A diferencia de `gastos_envio_diferido
 capacidad del código **y** de la empresa. El front solo ofrece «Leer factura» si la lee en `true`, y la lee al cargar: un
 cambio de llaves, de piloto o de tope se ve al recargar la página.
 
+`GET /api/branding` devuelve además la bandera `lectura_factura_gasto` (`boolean`), calculada con **la misma función** y por lo tanto con el
+mismo valor que `lectura_factura_foto` (mismas puertas, llaves, piloto y cupo). Va aparte para que el formulario de «Registrar
+gasto» lea la suya: una API anterior no la manda, y un front nuevo contra una API vieja no ofrece el panel en gastos.
+
 ### Bitácora
 
 Una fila `LECTURA_FOTO` (módulo `gastos`) por cada lectura que llegó a reservar cupo, con el tipo y los bytes del archivo,
 el proveedor y el modelo que leyeron, cuál intento y cuál llave respondió, los tokens, los intentos fallidos antes de él (solo
 con códigos) y cuántos campos salieron válidos; si falla, el código del fallo. Ver
 [auditoria.md](auditoria.md#vocabulario-de-acciones) y, para leerla,
-[Qué mirar si falla](../integrations/ia-proveedores.md#qué-mirar-si-falla).
+[Qué mirar si falla](../integrations/ia-proveedores.md#qué-mirar-si-falla). Las filas de una lectura del perfil `gasto` agregan
+`perfil: "gasto"` al detalle; las de compra quedan como siempre, sin `perfil`.
 
 ## Estadísticas — `GET /api/gastos/stats`
 

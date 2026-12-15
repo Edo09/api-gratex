@@ -108,6 +108,10 @@ function brCurrent(int $tenantId): array
         // ANTHROPIC_API_KEYS), la empresa esta en el piloto (IA_LECTURA_EMPRESAS) y el tope del mes (IA_LECTURAS_MES_MAX) no es 0.
         // Ante cualquier duda es false. El front la lee al cargar: un cambio de llaves, de piloto o de tope se ve al recargar.
         'lectura_factura_foto' => brLecturaFacturaFoto($tenantId),
+        // Lo mismo para el formulario «Registrar gasto» (POST /api/gastos/leer-factura con perfil «gasto»). Comparte con la compra las
+        // puertas, las llaves, el piloto y el cupo del mes: es la MISMA regla (brLecturaFacturaFoto), con su propio nombre para que cada
+        // formulario del front lea la suya y un dia puedan separarse sin tocar al otro.
+        'lectura_factura_gasto' => brLecturaFacturaFoto($tenantId),
         // POS activo para la empresa (master.tenants.pos_enabled, migracion
         // master 012): con esto el front decide si muestra el boton POS (A1).
         // Solo lectura: se activa por SQL. Sin la columna, nadie tiene POS.
@@ -130,6 +134,8 @@ function brCurrent(int $tenantId): array
  * por partes, un entorno ilegible, un error) es false: un boton que no aparece cuesta menos que uno que da error.
  * Si IA_PROVEEDORES se escribio a mano y no deja ningun proveedor con llaves y modelo, el boton desaparece sin mas: la cadena lo
  * anota en el log (avisarSiApagada), que es el unico lugar donde se ve el porque; sin IA_PROVEEDORES no escribe nada.
+ * La bandera `lectura_factura_gasto` (el formulario «Registrar gasto») es esta misma funcion: la ruta comparte con el perfil «gasto»
+ * las puertas, las llaves, el piloto y el cupo del mes.
  */
 function brLecturaFacturaFoto(int $tenantId): bool
 {
@@ -148,6 +154,7 @@ function brLecturaFacturaFoto(int $tenantId): bool
             __DIR__ . '/../Utils/Ia/IaProveedorCompatible.php',
             __DIR__ . '/../Utils/Ia/IaProveedorGemini.php',
             __DIR__ . '/../Utils/Ia/IaProveedores.php',
+            __DIR__ . '/../Utils/Ia/LecturaGasto.php', // la cadena la carga para el perfil «gasto»: sin ella la ruta tambien fallaria
         ];
         foreach ($archivos as $archivo) {
             // is_file antes del require: uno fallido es fatal y el try no lo atrapa.

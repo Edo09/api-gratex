@@ -622,4 +622,69 @@ wa_chk('...ni nada del resultado de la lectura (los datos de la factura)', !str_
 wa_chk('el resultado tampoco trae mensajes de error, textos del modelo ni llaves',
     !str_contains((string) json_encode($r['fallidos'] ?? []), K1) && !str_contains((string) json_encode($r['fallidos'] ?? []), MARCA_TEXTO) && !str_contains((string) json_encode($r['fallidos'] ?? []), 'mensaje'), $r['fallidos'] ?? null);
 
+echo "\nPerfil gasto: la cadena lee con las reglas del gasto (docs/specs/lectura-factura-gastos.md)\n";
+wa_chk('la cadena carga LecturaGasto.php por su cuenta (en este script nadie mas lo pide)', class_exists('LecturaGasto', false));
+
+/** Lo que dice el modelo para el ticket de un peaje con el perfil gasto (sin NCF, RNC ni ITBIS); $cambios pisa claves de primer nivel. */
+function ig_texto(array $cambios = []): string
+{
+    return (string) json_encode(array_replace([
+        'es_documento_de_compra' => true, 'motivo_no_documento' => null,
+        'nombre_proveedor' => 'Peajes del Este', 'rnc_proveedor' => lf_campo(null, 'baja'), 'moneda' => 'DOP',
+        'subtotal' => lf_campo(350), 'itbis' => lf_campo(null, 'baja'), 'muestra_itbis' => false, 'otros_cargos' => lf_campo(0),
+        'total' => lf_campo(350), 'bien_servicio' => lf_campo(2), 'concepto' => 'Peaje',
+    ], $cambios), JSON_UNESCAPED_UNICODE);
+}
+
+/** Un 2xx con la lectura de un gasto sana (o con $cambios) y esos tokens. */
+function ig_sana(array $cambios = []): array
+{
+    return ['ok' => true, 'status' => 200, 'texto' => ig_texto($cambios), 'termino' => 'normal', 'entrada' => 800, 'salida' => 120, 'llave' => 1, 'intentos' => []];
+}
+
+/** Una lectura de un JPEG con ese perfil y el log capturado: [resultado, excepcion que escapo (o null), log]. */
+function ig_leer(LecturaFacturaCadena $cadena, string $perfil): array
+{
+    return wa_con_log(static fn (): array => $cadena->leer('image/jpeg', JPEG, RNC_EMPRESA, HOY, 45, $perfil));
+}
+
+$a = new FalsoProveedor('a', 'm-a', [ig_sana()]);
+[$r, $ex] = ig_leer(ic_cadena([$a]), 'gasto');
+$pedido = $a->llamadas[0]['pedido'] ?? [];
+wa_chk('con "gasto" el proveedor recibe las instrucciones y el esquema del gasto', $ex === null && ($pedido['instrucciones'] ?? null) === LecturaGasto::instrucciones(RNC_EMPRESA) && ($pedido['esquema'] ?? null) === LecturaGasto::esquema(), array_keys($pedido));
+wa_chk('...y el pedido entero es LecturaGasto::pedidoNeutro', $pedido === LecturaGasto::pedidoNeutro('image/jpeg', JPEG, RNC_EMPRESA));
+wa_chk('...y lo que sale es la lectura del gasto (perfil gasto, sin ncf), con proveedor, intento y tokens como siempre',
+    ($r['ok'] ?? null) === true && ($r['lectura']['ok'] ?? null) === true && ($r['lectura']['data']['perfil'] ?? null) === 'gasto' && !isset($r['lectura']['data']['campos']['ncf'])
+    && $r['proveedor'] === 'a' && $r['intento'] === 1 && $r['entrada'] === 800 && $r['salida'] === 120, $r);
+
+$a = new FalsoProveedor('a', 'm-a', [ic_sana()]);
+$b = new FalsoProveedor('b', 'm-b', [ic_sana()]);
+ic_leer(ic_cadena([$a]));
+ig_leer(ic_cadena([$b]), 'compra');
+wa_chk('sin perfil y con "compra" el pedido es el de compras, igual que antes de que hubiera perfil', ($a->llamadas[0]['pedido'] ?? null) === LecturaFactura::pedidoNeutro('image/jpeg', JPEG, RNC_EMPRESA) && ($b->llamadas[0]['pedido'] ?? 1) === ($a->llamadas[0]['pedido'] ?? 2));
+
+$a = new FalsoProveedor('a', 'm-a', [ig_sana(['es_documento_de_compra' => false, 'motivo_no_documento' => 'Es una cotización.'])]);
+$b = new FalsoProveedor('b', 'm-b', [ig_sana()]);
+[$r] = ig_leer(ic_cadena([$a, $b]), 'gasto');
+wa_chk('con "gasto", un documento que no es de compra es una LECTURA (NO_COMPROBANTE, 422) y no se llama al segundo proveedor',
+    ($r['ok'] ?? null) === true && ($r['lectura']['codigo'] ?? null) === 'NO_COMPROBANTE' && ($r['lectura']['http'] ?? null) === 422 && count($a->llamadas) === 1 && $b->llamadas === [], $r);
+
+$a = new FalsoProveedor('a', 'm-a', [ic_2xx('esto no es json')]);
+$b = new FalsoProveedor('b', 'm-b', [ig_sana()]);
+[$r] = ig_leer(ic_cadena([$a, $b]), 'gasto');
+wa_chk('con "gasto", un texto ilegible pasa al siguiente proveedor, como en compras',
+    ($r['ok'] ?? null) === true && $r['proveedor'] === 'b' && $r['intento'] === 2 && count($r['fallidos']) === 1 && $r['fallidos'][0]['codigo'] === 'JSON_ILEGIBLE' && count($b->llamadas) === 1, $r);
+
+$a = new FalsoProveedor('a', 'm-a', [ic_sana()]);
+$b = new FalsoProveedor('b', 'm-b', [ig_sana()]);
+[$r] = ig_leer(ic_cadena([$a, $b]), 'gasto');
+wa_chk('con "gasto", una respuesta con el esquema de compras (es_comprobante_fiscal) no vale: pasa al siguiente proveedor',
+    ($r['ok'] ?? null) === true && $r['proveedor'] === 'b' && ($r['fallidos'][0]['codigo'] ?? null) === 'JSON_ILEGIBLE', $r);
+
+foreach (['otro', '', 'GASTO'] as $malo) {
+    $a = new FalsoProveedor('a', 'm-a', [ig_sana()]);
+    [, $lanzo, $log] = ig_leer(ic_cadena([$a]), $malo);
+    wa_chk('un perfil desconocido (' . json_encode($malo) . ') lanza InvalidArgumentException, no llama a nadie y no escribe al log', $lanzo instanceof InvalidArgumentException && $a->llamadas === [] && $log === '', [$lanzo === null ? null : get_class($lanzo), count($a->llamadas), $log]);
+}
+
 wa_fin();

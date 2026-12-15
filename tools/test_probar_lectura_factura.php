@@ -568,6 +568,99 @@ wa_chk('sin --proveedor, el encabezado dice el nombre del proveedor dado', str_c
 [$codigo, $salida] = plt_correr(['x', $solo, '--proveedor=openai'], new PltProveedorFalso([], 'falso', 'gpt-6-luna', false));
 wa_chk('un proveedor dado sin llaves: sale con 3 y nombra IA_OPENAI_LLAVES (la variable del proveedor pedido)', $codigo === 3 && str_contains($salida, 'IA_OPENAI_LLAVES') && !str_contains($salida, 'ANTHROPIC_API_KEYS'), [$codigo, $salida]);
 
+echo "\n--perfil=gasto: la misma herramienta con las reglas del gasto (docs/specs/lectura-factura-gastos.md)\n";
+require_once __DIR__ . '/../src/Utils/Ia/LecturaGasto.php';
+
+/** Lo que el modelo devuelve para el ticket de una ferreteria con el perfil gasto; $cambios pisa claves de primer nivel. */
+function plt_modelo_gasto(array $cambios = []): array
+{
+    $dato = static fn ($valor, string $conf = 'alta'): array => ['valor' => $valor, 'confianza' => $conf];
+    return array_replace([
+        'es_documento_de_compra' => true, 'motivo_no_documento' => null,
+        'nombre_proveedor' => 'Ferretería Ejemplo SRL', 'rnc_proveedor' => $dato('131-23456-7'), 'moneda' => 'DOP',
+        'subtotal' => $dato(4135.00), 'itbis' => $dato(744.30), 'muestra_itbis' => true, 'otros_cargos' => $dato(0),
+        'total' => $dato(4879.30), 'bien_servicio' => $dato(1, 'media'), 'concepto' => 'Materiales de ferretería',
+    ], $cambios);
+}
+
+/** Lo que el modelo devuelve para el ticket de un peaje: sin RNC ni ITBIS impreso. */
+function plt_modelo_peaje(): array
+{
+    $dato = static fn ($valor, string $conf = 'alta'): array => ['valor' => $valor, 'confianza' => $conf];
+    return plt_modelo_gasto([
+        'nombre_proveedor' => 'Peajes del Este', 'rnc_proveedor' => $dato(null, 'baja'), 'subtotal' => $dato(350), 'itbis' => $dato(null, 'baja'),
+        'muestra_itbis' => false, 'total' => $dato(350), 'bien_servicio' => $dato(2), 'concepto' => 'Peaje',
+    ]);
+}
+
+wa_chk('la herramienta pide LecturaGasto.php ella misma (corre sola desde la linea de comandos)', str_contains((string) file_get_contents(__DIR__ . '/probar_lectura_factura.php'), "src/Utils/Ia/LecturaGasto.php"));
+[$codigo, $salida] = plt_correr(['x', '--ayuda'], null);
+wa_chk('--ayuda explica --perfil (compra y gasto) y los datos que acepta --esperado con gasto (itbis_impreso)',
+    $codigo === 0 && str_contains($salida, '--perfil') && str_contains($salida, 'gasto') && str_contains($salida, 'compra') && str_contains($salida, 'itbis_impreso'), $salida);
+
+$falso = new PltProveedorFalso([plt_neutro(plt_modelo_gasto())]);
+[$codigo, $salida, $log] = plt_correr(['x', $solo, '--perfil=gasto'], $falso);
+$todo .= $salida . $log;
+$ped = $falso->recibido[0]['pedido'] ?? [];
+wa_chk('--perfil=gasto: sale con 0 y el proveedor recibe el pedido del gasto (sus instrucciones y su esquema)',
+    $codigo === 0 && count($falso->recibido) === 1 && $ped === LecturaGasto::pedidoNeutro('image/jpeg', $jpeg, ''), [$codigo, array_keys($ped)]);
+wa_chk('...el encabezado dice el perfil', str_contains($salida, 'Perfil gasto'), $salida);
+wa_chk('...muestra cada dato del gasto con su valor (RNC, total, ITBIS y bien o servicio)', str_contains($salida, 'rnc_proveedor') && str_contains($salida, '131234567') && str_contains($salida, '4879.30')
+    && str_contains($salida, '744.30') && str_contains($salida, 'bien_servicio'), $salida);
+wa_chk('...no muestra ncf ni fecha (el gasto no los lee)', preg_match('/^\s+(ncf|fecha)\s/m', $salida) === 0, $salida);
+wa_chk('...muestra el concepto, el proveedor y si el papel imprime ITBIS', str_contains($salida, 'Materiales de ferretería') && str_contains($salida, 'Ferretería Ejemplo SRL') && str_contains($salida, 'itbis impreso: si'), $salida);
+wa_chk('...y el cuadre y el resumen de siempre', str_contains($salida, 'cuadre: cuadra') && str_contains($salida, 'Resumen') && str_contains($salida, '1 leidos'), $salida);
+
+$llamadas = [];
+[$codigo, $salida, $log] = plt_correr(['x', $solo, '--perfil=gasto'], plt_proveedor([plt_ok(plt_modelo_gasto())], $llamadas));
+$todo .= $salida . $log;
+$sistema = (string) ($llamadas[0]['json']['system'] ?? '');
+wa_chk('con el adaptador real de Anthropic, --perfil=gasto manda las reglas del gasto y no las de compras', $codigo === 0 && str_contains($sistema, 'es_documento_de_compra') && !str_contains($sistema, 'es_comprobante_fiscal')
+    && str_contains(json_encode($llamadas[0]['json']['output_config'] ?? []), 'es_documento_de_compra'), $llamadas[0]['json']['output_config'] ?? null);
+
+foreach ([[], ['--perfil=compra']] as $extra) {
+    $falso = new PltProveedorFalso([plt_neutro()]);
+    [$codigo, $salida] = plt_correr(array_merge(['x', $solo], $extra), $falso);
+    wa_chk('sin --perfil y con --perfil=compra la herramienta es la de siempre (' . json_encode($extra) . '): pedido de compras, NCF y sin la linea de perfil',
+        $codigo === 0 && ($falso->recibido[0]['pedido'] ?? null) === LecturaFactura::pedidoNeutro('image/jpeg', $jpeg, '') && str_contains($salida, 'E310000000123') && !str_contains($salida, 'Perfil gasto'), [$codigo, $salida]);
+}
+
+foreach (['--perfil=otro', '--perfil=GASTO', '--perfil=', '--perfil=gasto,compra'] as $malo) {
+    $falso = new PltProveedorFalso([plt_neutro(plt_modelo_gasto())]);
+    [$codigo, $salida] = plt_correr(['x', $solo, $malo], $falso);
+    wa_chk("$malo: sale con 2, dice cuales son los dos perfiles y no llama a nadie", $codigo === 2 && str_contains($salida, '--perfil') && str_contains($salida, 'compra') && str_contains($salida, 'gasto') && $falso->recibido === [], [$codigo, $salida]);
+}
+$falso = new PltProveedorFalso([plt_neutro(plt_modelo_gasto())]);
+[$codigo, $salida] = plt_correr(['x', $solo, '--perfil'], $falso);
+wa_chk('--perfil sin valor: sale con 2 y pide el valor', $codigo === 2 && str_contains($salida, '--perfil necesita un valor') && $falso->recibido === [], [$codigo, $salida]);
+
+echo "\n--perfil=gasto con --esperado: rnc_proveedor, total, itbis, bien_servicio e itbis_impreso\n";
+$esperadoGasto = $dir . '/esperado_gasto.json';
+file_put_contents($esperadoGasto, json_encode(['a_factura.jpg' => ['rnc_proveedor' => '131234567', 'total' => 4879.30, 'itbis' => 744.30, 'bien_servicio' => 1, 'itbis_impreso' => true, 'concepto' => 'lo que sea', 'ncf' => 'E310000000123']]));
+[$codigo, $salida, $log] = plt_correr(['x', $solo, '--perfil=gasto', '--esperado=' . $esperadoGasto], new PltProveedorFalso([plt_neutro(plt_modelo_gasto())]));
+$todo .= $salida . $log;
+wa_chk('todo coincide: sale con 0, cuenta cinco aciertos (el concepto y el ncf no se comparan) y marca itbis_impreso', $codigo === 0 && str_contains($salida, 'MAL 0') && str_contains($salida, 'bien 5') && str_contains($salida, 'itbis impreso: si  [OK]'), [$codigo, $salida]);
+$esperadoMalGasto = $dir . '/esperado_mal_gasto.json';
+file_put_contents($esperadoMalGasto, json_encode(['a_factura.jpg' => ['total' => 4879.31]]));
+[$codigo, $salida] = plt_correr(['x', $solo, '--perfil=gasto', '--esperado=' . $esperadoMalGasto], new PltProveedorFalso([plt_neutro(plt_modelo_gasto())]));
+wa_chk('un total aceptado que esta mal: sale con 1 y lo marca', $codigo === 1 && str_contains($salida, '[MAL]') && !str_contains($salida, 'MAL 0'), [$codigo, $salida]);
+file_put_contents($esperadoMalGasto, json_encode(['a_factura.jpg' => ['itbis_impreso' => false]]));
+[$codigo, $salida] = plt_correr(['x', $solo, '--perfil=gasto', '--esperado=' . $esperadoMalGasto], new PltProveedorFalso([plt_neutro(plt_modelo_gasto())]));
+wa_chk('itbis_impreso mal dicho (el papel lo imprime y se esperaba que no): sale con 1 y lo marca', $codigo === 1 && str_contains($salida, 'itbis impreso: si  [MAL]'), [$codigo, $salida]);
+file_put_contents($esperadoMalGasto, json_encode(['a_factura.jpg' => ['itbis_impreso' => false, 'total' => 350, 'itbis' => 0]]));
+[$codigo, $salida] = plt_correr(['x', $solo, '--perfil=gasto', '--esperado=' . $esperadoMalGasto], new PltProveedorFalso([plt_neutro(plt_modelo_peaje())]));
+wa_chk('un peaje sin ITBIS impreso: itbis impreso no [OK], el total [OK] y el itbis sin dato (no leido: no es un dato mal)', $codigo === 0 && str_contains($salida, 'itbis impreso: no  [OK]') && str_contains($salida, 'bien 2') && str_contains($salida, 'sin dato 1') && str_contains($salida, 'MAL 0'), [$codigo, $salida]);
+
+[$codigo, $salida] = plt_correr(['x', $solo, '--perfil=gasto'], new PltProveedorFalso([plt_neutro(plt_modelo_gasto(['es_documento_de_compra' => false, 'motivo_no_documento' => 'Es una cotizacion.']))]));
+wa_chk('con gasto, un papel que no es de compra se cuenta aparte y no es un fallo', $codigo === 0 && str_contains($salida, 'No parece una factura, un ticket ni un recibo.') && str_contains($salida, '0 leidos, 1 no eran comprobante, 0 fallaron'), [$codigo, $salida]);
+[$codigo, $salida] = plt_correr(['x', $solo, '--perfil=gasto'], new PltProveedorFalso([plt_neutro(plt_modelo())]));
+wa_chk('con gasto, una respuesta con el esquema de compras es ilegible: sale con 4 y lo dice', $codigo === 4 && str_contains($salida, 'JSON_ILEGIBLE') && str_contains($salida, '0 leidos, 0 no eran comprobante, 1 fallaron'), [$codigo, $salida]);
+
+$dataGasto = LecturaGasto::interpretarTexto(json_encode(plt_modelo_gasto()), 'normal', '', '2026-12-12')['data'];
+wa_chk('plf_comparar con perfil gasto: compara los cuatro datos y itbis_impreso, y deja fuera lo que no es del gasto (ncf)', array_keys(plf_comparar($dataGasto, ['itbis_impreso' => true, 'ncf' => 'x', 'total' => 4879.30, 'rnc_proveedor' => '131-23456-7', 'itbis' => 744.30, 'bien_servicio' => 1], 'gasto')) === ['itbis_impreso', 'total', 'rnc_proveedor', 'itbis', 'bien_servicio'], plf_comparar($dataGasto, ['itbis_impreso' => true, 'ncf' => 'x'], 'gasto'));
+wa_chk('plf_comparar sin perfil (compras) no conoce itbis_impreso: lo deja fuera, como siempre', plf_comparar($dataGasto, ['itbis_impreso' => true]) === [] && plf_comparar($dataGasto, ['itbis_impreso' => true], 'compra') === []);
+wa_chk('plf_igual de itbis_impreso: un booleano igual es ok, uno distinto es mal, y «true»/«false» en texto se entienden', plf_igual('itbis_impreso', true, true) && !plf_igual('itbis_impreso', true, false) && plf_igual('itbis_impreso', false, 'false') && plf_igual('itbis_impreso', true, 'true') && !plf_igual('itbis_impreso', true, 'quizas'));
+
 echo "\nPrivacidad\n";
 wa_chk('ni lo impreso ni el log llevan una llave', !str_contains($todo, PLT_K1) && !str_contains($todo, PLT_K2), 'una llave aparecio');
 // El base64 de un JPEG empieza por "/9j/" y json_encode escapa la "/": una fuga en JSON no coincidiria con el base64 literal.

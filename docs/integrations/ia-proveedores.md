@@ -4,6 +4,9 @@
 > Falta subirla al servidor, poner las llaves, **medir cada proveedor con facturas reales** y probar en Demo Fiscalo: ver
 > [Desplegar](#desplegar-orden). Diseño y decisiones: [lectura-factura-foto](../specs/lectura-factura-foto.md) (la lectura, sus
 > reglas y su validación) y [ia-varios-proveedores](../specs/ia-varios-proveedores.md) (la cadena de proveedores).
+>
+> El perfil «gasto» (2026-12-14, [lectura-factura-gastos](../specs/lectura-factura-gastos.md)) está construido y probado igual: con
+> pruebas automáticas y sin una llamada real; se mide con `--perfil=gasto`.
 
 ## Qué hace
 
@@ -12,6 +15,12 @@ En el formulario de compra la persona sube la **foto o el PDF** de la factura de
 confianza para que el formulario lo rellene. **No guarda nada y no registra la compra**: la persona revisa y registra como
 siempre. Ruta: `POST /api/gastos/leer-factura` (contrato y respuestas en
 [modules/gastos.md](../modules/gastos.md#lectura-de-factura-por-foto-ia)).
+
+La misma lectura sirve a **dos formularios**, con el campo `perfil` de la ruta: **`compra`** (por defecto: la factura de un
+proveedor, con NCF y fecha) y **`gasto`** (el ticket, recibo o factura de «Registrar gasto», sin NCF ni fecha obligatorios).
+Todo lo de esta guía vale para los dos: la cadena, las llaves, el piloto y el tope del mes (**un solo cupo**: una lectura de cada
+perfil son dos lecturas). Solo cambian lo que se le pide al modelo y tres textos de error. Diseño:
+[lectura-factura-gastos](../specs/lectura-factura-gastos.md).
 
 Los proveedores forman una **cadena ordenada** que se escribe en el `.env` (`IA_PROVEEDORES`): se prueba el primero y, si
 falla, el siguiente. Hay tres adaptadores:
@@ -240,6 +249,7 @@ facturas de prueba** (la regla de apertura de [Privacidad](#privacidad)).
 
 ```
 php tools/probar_lectura_factura.php C:\facturas-de-prueba --rnc-empresa=<RNC>
+php tools/probar_lectura_factura.php C:\tickets-de-prueba --perfil=gasto --rnc-empresa=<RNC>
 php tools/probar_lectura_factura.php C:\facturas-de-prueba --proveedor=openai --modelo=<modelo>
 php tools/probar_lectura_factura.php C:\facturas-de-prueba --proveedor=gemini --modelo=<modelo> --esperado=esperado.json
 php tools/probar_lectura_factura.php C:\facturas-de-prueba --proveedor=groq --modelo=<modelo> --tarifa-entrada=<USD> --tarifa-salida=<USD>
@@ -249,7 +259,8 @@ Opciones: `--proveedor=NOMBRE` (defecto `anthropic`; se mide aunque aún no est�
 ponerlo en la cadena; usa sus `IA_<NOMBRE>_LLAVES`, `IA_<NOMBRE>_MODELO` y, si no es `openai`, `IA_<NOMBRE>_URL`),
 `--modelo=ID`, `--esfuerzo` y `--sin-fallbacks` (solo Anthropic), `--tarifa-entrada=USD` y `--tarifa-salida=USD` (USD por millón
 de tokens; van juntas y valen para un modelo que no esté en la tabla de tarifas de la herramienta, o con otra tarifa),
-`--rnc-empresa`, `--max=N` (freno de 30 archivos por corrida), `--esperado=ARCHIVO.json` (lo correcto de cada factura, para
+`--rnc-empresa`, `--perfil=compra|gasto` (defecto `compra`; con `gasto` se lee un ticket con las reglas de «Registrar gasto» y
+`--esperado` compara `rnc_proveedor`, `total`, `itbis`, `bien_servicio` e `itbis_impreso`), `--max=N` (freno de 30 archivos por corrida), `--esperado=ARCHIVO.json` (lo correcto de cada factura, para
 contar aciertos) y `--ayuda`. Códigos de salida: 0 bien, 1 hay datos aceptados que están mal, 2 uso o archivos, 3 sin llaves o
 proveedor sin configurar, 4 falló alguna lectura.
 
@@ -260,6 +271,8 @@ bitácora qué proveedor y modelo leyó cada factura.
 
 - **El orden de la cadena sale de lo medido:** primero la calidad y, entre los que empatan, el precio. Un modelo flojo puesto
   primero sin medirlo baja la calidad aunque la validación atrape parte de los errores.
+- **El perfil `gasto` se mide aparte, con tickets reales** (peajes, colmados, parqueos, recibos): le pide otra cosa al modelo y el
+  mismo par puede leerlo distinto que una factura. La regla de arriba vale igual para este perfil.
 - **El tiempo** de cada lectura es lo que calibra el 60 % de la regla de tiempo.
 - La herramienta trae las tarifas, a 2026-12, de diez modelos (Claude, OpenAI y Gemini); para cualquier otro, o si el precio
   cambió, usa las dos opciones de tarifa. `gemini-3.8-flash` cambia de tarifa el 2027-01-01 y la herramienta no lo hace sola:
@@ -284,7 +297,7 @@ archivo que ya está no hace daño.
 2. **Migración master `026_ia_lectura_uso.sql`** con `mysql.exe`, contra la base master. Revisarla con
    `tools/verificar_migraciones_master.sql`: la fila 026 debe decir `APLICADA`. La cadena **no** necesita una migración nueva.
 3. **Subir los archivos de la API**: `src/Utils/Ia/AnthropicClient.php` (cambió: ahora acepta cabeceras extra),
-   `LecturaFactura.php`, `IaLecturaUso.php`, `IaProveedor.php`, `IaProveedorAnthropic.php`, `IaClienteLlaves.php`,
+   `LecturaFactura.php` (cambió: el perfil), `LecturaGasto.php` (nuevo: las reglas del perfil «gasto»), `IaLecturaUso.php`, `IaProveedor.php`, `IaProveedorAnthropic.php`, `IaClienteLlaves.php`,
    `IaProveedorCompatible.php`, `IaProveedorGemini.php`, `IaProveedores.php`, `LecturaFacturaCadena.php`,
    `LecturaFacturaServicio.php`, luego `src/Controllers/gastosController.php` y, **al final**,
    `src/Controllers/brandingController.php` (es el que enciende la bandera y comprueba con `is_file` que estén todos). Sin tocar
@@ -295,7 +308,7 @@ archivo que ya está no hace daño.
    modelos, **y** `IA_LECTURA_EMPRESAS=5` (solo Demo Fiscalo). **Si se guardan las llaves sin `IA_LECTURA_EMPRESAS`, la función
    queda abierta a TODAS las empresas** (vacía significa «sin piloto») y sus facturas empiezan a salir hacia esos proveedores.
    Con una llave de plan gratis el piloto es obligatorio (regla de apertura). Sin llaves la bandera es `false` y nada se ofrece.
-6. **Probar en Demo Fiscalo**, desde la pantalla de compras: que el botón aparezca (si no aparece, el `error_log` dice por qué:
+6. **Probar en Demo Fiscalo**, desde la pantalla de compras y desde «Registrar gasto» (perfil `gasto`): que el botón aparezca (si no aparece, el `error_log` dice por qué:
    la línea `[ia] … apagada` de [Qué mirar si falla](#qué-mirar-si-falla)), la foto, la lectura, que el formulario se rellene, la
    bitácora y el `error_log`.
 7. **Sumar empresas** (por ejemplo Gratex, id 1) y, mucho después, **abrir a todas** (vaciar `IA_LECTURA_EMPRESAS`): solo con
@@ -348,8 +361,15 @@ se pierde). El front con el aviso genérico puede quedarse: siempre es verdad.
    `modelo` (el que respondió; si ninguno sirvió, los del último que se probó); `intento` (cuál fue, entre los proveedores
    probados, desde 1) y `llave` (cuál llave de ese proveedor respondió; 1 = la primera), solo si respondió algo legible; `uso`
    (`entrada` y `salida`: los tokens) cuando algún proveedor respondió; `fallidos` (los intentos que no sirvieron antes:
-   `proveedor`, `modelo`, `http`, `tipo` y `codigo`, sin mensajes que puedan traer datos); `campos_validos` (0 a 6) si salió
-   bien y `http` si ningún proveedor sirvió.
+   `proveedor`, `modelo`, `http`, `tipo` y `codigo`, sin mensajes que puedan traer datos); `campos_validos` (0 a 6; 0 a 4 en las de gasto,
+   que tienen cuatro campos) si salió bien y `http` si ningún proveedor sirvió. Las lecturas del perfil `gasto` agregan además
+   `perfil` (`"gasto"`); las de compra no lo llevan, y así se separan:
+
+   ```sql
+   SELECT created_at, tenant_id, success, error_message, new_values
+   FROM audit_logs WHERE module = 'gastos' AND action = 'LECTURA_FOTO' AND JSON_VALID(new_values)
+     AND JSON_UNQUOTE(JSON_EXTRACT(new_values, '$.perfil')) = 'gasto' ORDER BY id DESC LIMIT 50;
+   ```
 
    `error_message` trae solo el **código** del fallo: `SIN_PROVEEDORES` (defensivo: la ruta lo corta antes con un 503 o un 422,
    así que no debería verse),

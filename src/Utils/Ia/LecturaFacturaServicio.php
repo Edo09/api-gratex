@@ -10,7 +10,14 @@ require_once __DIR__ . '/LecturaFacturaCadena.php';
  * proveedores de IA en LecturaFacturaCadena (que prueba uno tras otro los IaProveedor de IA_PROVEEDORES) y el tope mensual
  * en IaLecturaUso. Spec: docs/specs/lectura-factura-foto.md y, para la cadena, docs/specs/ia-varios-proveedores.md.
  *
+ * El perfil (2026-12-14, docs/specs/lectura-factura-gastos.md): la misma ruta lee una factura de COMPRA (por defecto) o un
+ * ticket de GASTO. Se decide PRIMERO, antes de cualquier puerta, del archivo y de la reserva: uno que no sea «compra» ni «gasto»
+ * es un 400 que no gasta cupo ni llama a nadie. Los dos perfiles comparten cupo mensual, llaves y piloto; cambian las reglas de
+ * lectura (LecturaFactura o LecturaGasto, segun lo que la cadena reciba), los textos de error ("Registra el gasto a mano") y que
+ * la fila de bitacora de un gasto lleva perfil: gasto (las de compra quedan como siempre).
+ *
  * Orden de las puertas (cada una puede cortar, y ninguna llamada ni reserva ocurre antes de las anteriores):
+ *   0. perfil: «compra» o «gasto» (o ninguno = compra)                         -> 400
  *   1. funcion activa para esta empresa (algun proveedor con llaves, empresa, tope, piloto)   -> 503 / 403
  *   2. archivo: existe, no pasa el tope de bytes, tipo por CONTENIDO, y un PDF solo si algun proveedor lo lee -> 400 / 413 / 422
  *   3. reservar una lectura del mes (IaLecturaUso)                            -> 429 sin cupo, 503 sin contador
@@ -51,6 +58,8 @@ final class LecturaFacturaServicio
     private $hoy;
     /** La empresa con una reserva que aun no se confirmo ni se devolvio (null = ninguna). */
     private ?int $pendiente = null;
+    /** El perfil de la lectura en curso (lo fija leer() antes de nada): decide los textos de error, la cadena y la bitacora. */
+    private string $perfil = LecturaFactura::PERFIL_COMPRA;
 
     /**
      * @param LecturaFacturaCadena           $cadena          los proveedores de IA, en orden (LecturaFacturaCadena::desdeEntorno() en produccion)
@@ -97,10 +106,17 @@ final class LecturaFacturaServicio
      *
      * @param ?array $subida   ['error'=>int,'size'=>int,'tmp_name'=>string] de $_FILES['archivo'], o null si no llego
      * @param ?array $empresa  ['id'=>int,'rnc'=>string] (TenantResolver::current()), o null
+     * @param mixed  $perfil   lo que llego en el campo «perfil» (null = compra); LecturaFactura::perfilDe decide si vale
      * @return array{ok:bool,http:int,payload:mixed}  payload = los datos leidos (con 'uso') si ok, el texto del error si no
      */
-    public function leer(?array $subida, ?array $empresa): array
+    public function leer(?array $subida, ?array $empresa, mixed $perfil = null): array
     {
+        // Antes que nada: ni una puerta, ni el archivo, ni el cupo (nada se gasta con un perfil que no se reconoce).
+        $resuelto = LecturaFactura::perfilDe($perfil);
+        if ($resuelto === null) {
+            return $this->fallo(400, LecturaFactura::MSG_PERFIL);
+        }
+        $this->perfil = $resuelto;
         try {
             return $this->procesar($subida, $empresa);
         } catch (Throwable $e) {
@@ -108,7 +124,7 @@ final class LecturaFacturaServicio
             $this->liberarPendiente();
             error_log('[LecturaFacturaServicio] ' . self::resumen($e));
 
-            return $this->fallo(503, LecturaFactura::MSG_NO_DISPONIBLE);
+            return $this->fallo(503, LecturaFactura::msgNoDisponible($this->perfil));
         }
     }
 
@@ -135,7 +151,7 @@ final class LecturaFacturaServicio
             // Una lista escrita a mano que no deja ningun proveedor: el log es donde se ve por que (la ruta contesta lo mismo en cualquier caso).
             $this->cadena->avisarSiApagada();
         }
-        $puerta = LecturaFactura::disponibilidad($this->config, $hayProveedores, $empresaId);
+        $puerta = LecturaFactura::disponibilidad($this->config, $hayProveedores, $empresaId, $this->perfil);
         if (!$puerta['activa']) {
             return $this->fallo((int) $puerta['http'], (string) $puerta['motivo']);
         }
@@ -149,17 +165,21 @@ final class LecturaFacturaServicio
         $limite = (int) $this->config['limite'];
         $reserva = $this->uso->reservar((int) $empresaId, $limite);
         if ($reserva['estado'] === IaLecturaUso::SIN_CUPO) {
-            return $this->fallo(429, LecturaFactura::msgSinCupo($limite));
+            return $this->fallo(429, LecturaFactura::msgSinCupo($limite, $this->perfil));
         }
         if ($reserva['estado'] !== IaLecturaUso::RESERVADA) {
-            return $this->fallo(503, LecturaFactura::MSG_NO_DISPONIBLE);
+            return $this->fallo(503, LecturaFactura::msgNoDisponible($this->perfil));
         }
         $this->pendiente = (int) $empresaId;
 
         $inicio = microtime(true);
         $detalle = ['archivo' => ['tipo' => $mime, 'bytes' => strlen($bytes)]];
+        if ($this->perfil === LecturaFactura::PERFIL_GASTO) {
+            // Solo las filas de gasto llevan el perfil: las de compra quedan exactamente como siempre (nadie que las lea cambia).
+            $detalle['perfil'] = $this->perfil;
+        }
         try {
-            $resultado = $this->cadena->leer($mime, $bytes, $rnc, ($this->hoy)(), $this->presupuestoSeg);
+            $resultado = $this->cadena->leer($mime, $bytes, $rnc, ($this->hoy)(), $this->presupuestoSeg, $this->perfil);
             unset($bytes, $archivo);
             $detalle += [
                 'proveedor' => $resultado['proveedor'] ?? null,
@@ -175,7 +195,7 @@ final class LecturaFacturaServicio
                     $this->liberarPendiente();
                     $this->anotar(false, $detalle, $codigo);
 
-                    return $this->fallo(503, LecturaFactura::MSG_NO_DISPONIBLE);
+                    return $this->fallo(503, LecturaFactura::msgNoDisponible($this->perfil));
                 }
                 // Algun proveedor dio un 2xx que no sirvio: el costo ya se pago, la lectura queda gastada.
                 $this->uso->confirmar((int) $empresaId, (int) $resultado['entrada'], (int) $resultado['salida']);
@@ -209,7 +229,7 @@ final class LecturaFacturaServicio
             $detalle['segundos'] = round(microtime(true) - $inicio, 1);
             $this->anotar(false, $detalle, 'ERROR_INTERNO');
 
-            return $this->fallo(503, LecturaFactura::MSG_NO_DISPONIBLE);
+            return $this->fallo(503, LecturaFactura::msgNoDisponible($this->perfil));
         }
     }
 
@@ -236,7 +256,7 @@ final class LecturaFacturaServicio
             // No hay carpeta temporal, no se pudo escribir o una extension lo corto: es del servidor, no de la persona.
             error_log('[LecturaFacturaServicio] el servidor no pudo guardar el archivo subido (error de subida ' . $error . ')');
 
-            return $this->fallo(503, LecturaFactura::MSG_NO_DISPONIBLE);
+            return $this->fallo(503, LecturaFactura::msgNoDisponible($this->perfil));
         }
         $tamano = $subida['size'];
         if ($tamano <= 0) {

@@ -81,7 +81,7 @@ asistentes IA ver `CLAUDE.md` en la raíz.
 | [integrations/cert-integracion-runbook.md](integrations/cert-integracion-runbook.md) | Runbook paso a paso para certificar un tenant integración: alta, fases por API con los runners, RI y promoción |
 | [integrations/integracion-request-log.md](integrations/integracion-request-log.md) | Bitácora de peticiones de integración (master 018): qué manda cada cliente, qué se le contesta, consultas para ver un error rápido, y el caso del 401 de la consulta RFCE en certecf |
 | [integrations/express-release-checklist.md](integrations/express-release-checklist.md) | Checklist de despliegue de Fiscalpoint Express (la API): pruebas en verde, migración master 015, subida del API y las reglas de reversa |
-| [integrations/ia-proveedores.md](integrations/ia-proveedores.md) | Lectura de facturas por foto con IA: una cadena de proveedores (Anthropic, OpenAI, Gemini u otro compatible con OpenAI), sus llaves, tope mensual por empresa, piloto, cómo medir un proveedor antes de ponerlo, costo, privacidad por proveedor y despliegue |
+| [integrations/ia-proveedores.md](integrations/ia-proveedores.md) | Lectura de facturas y tickets por foto con IA, para compras y gastos: una cadena de proveedores (Anthropic, OpenAI, Gemini u otro compatible con OpenAI), sus llaves, tope mensual por empresa, piloto, cómo medir un proveedor antes de ponerlo, costo, privacidad por proveedor y despliegue |
 
 ### Otros archivos de `docs/`
 | Archivo | Para qué |

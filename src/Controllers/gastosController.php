@@ -11,6 +11,7 @@
 //   POST /api/gastos/{id}/emitir   -> envia a la DGII un gasto guardado «Por emitir» (sin cuerpo)
 //   POST /api/gastos/leer-factura  -> lee una factura de una foto o PDF con IA (multipart, campo «archivo») y devuelve los
 //                                     datos para rellenar la compra; no guarda nada (docs/integrations/ia-proveedores.md)
+//                                     (campo opcional «perfil»: «compra», por defecto, o «gasto», el de «Registrar gasto»)
 //
 // Dos categorias (campo `categoria`):
 //   - gastos_menores       -> E43 (peajes, suministros, pagos del personal).
@@ -331,13 +332,22 @@ function handleGastoEmitir(int $gastoId, gastoModel $gastoModel, ?int $userId): 
  * archivo, tope mensual, lectura con los proveedores de IA, validacion) vive en LecturaFacturaServicio; aqui solo se arma con lo del entorno
  * y se responde. Spec: docs/specs/lectura-factura-foto.md y docs/specs/ia-varios-proveedores.md; guia: docs/integrations/ia-proveedores.md.
  *
- * Respuestas: 200 {status, data}; 400 sin archivo; 403 la empresa esta fuera del piloto; 413 el archivo pesa demasiado;
+ * Campo opcional «perfil» (multipart): «compra» (por defecto: la factura de un proveedor, con NCF) o «gasto» (el ticket o recibo de un
+ * gasto menor, E43, del formulario «Registrar gasto»: sin NCF ni fecha obligatorios). Es el MISMO flujo, con el mismo cupo del mes y las
+ * mismas llaves; cambian las reglas de lectura y los textos de error. El valor se lee aqui tal cual (puede llegar hasta un arreglo si
+ * alguien manda perfil[]=...) y el servicio decide si vale: cualquier otro valor es un 400 que no gasta cupo ni llama a nadie.
+ * Spec: docs/specs/lectura-factura-gastos.md.
+ *
+ * Respuestas: 200 {status, data}; 400 sin archivo o un perfil que no se reconoce; 403 la empresa esta fuera del piloto; 413 el archivo pesa demasiado;
  * 422 un tipo que no se lee o no es un comprobante; 429 sin lecturas este mes; 502 el modelo no pudo leerlo; 503 la funcion
  * no esta disponible. Los textos son llanos; el detalle tecnico va a la bitacora (LECTURA_FOTO) y al error_log, sin el
  * archivo ni lo que leyo el modelo.
  */
 function handleGastoLeerFactura(?int $userId): void
 {
+    // El perfil tal cual llego (un texto, o hasta un arreglo): el servicio lo valida. Va antes del try porque el catch de abajo elige
+    // el texto del 503 (el del formulario de compra o el del de gasto).
+    $perfil = $_POST['perfil'] ?? null;
     try {
         // Aqui y no arriba: si falta un archivo solo falla esta ruta, no todas las de /api/gastos.
         require_once __DIR__ . '/../TenantResolver.php';
@@ -368,10 +378,15 @@ function handleGastoLeerFactura(?int $userId): void
             $subida = ['error' => UPLOAD_ERR_INI_SIZE, 'size' => 0, 'tmp_name' => ''];
         }
         $empresa = TenantResolver::current();
-        $r = $servicio->leer($subida, $empresa === null ? null : ['id' => (int) ($empresa['id'] ?? 0), 'rnc' => (string) ($empresa['rnc'] ?? '')]);
+        $r = $servicio->leer($subida, $empresa === null ? null : ['id' => (int) ($empresa['id'] ?? 0), 'rnc' => (string) ($empresa['rnc'] ?? '')], $perfil);
     } catch (Throwable $e) {
         // Solo la clase y el mensaje recortado: nunca el archivo, el pedido ni lo que leyo el modelo.
         error_log('[LecturaFactura] ' . get_class($e) . ': ' . substr((string) preg_replace('/\s+/', ' ', $e->getMessage()), 0, 200));
+        if (is_string($perfil) && trim($perfil) === 'gasto') {
+            // El texto habla del formulario desde el que se pidio la lectura.
+            gastoRespond(false, 'La lectura por foto no está disponible ahora. Registra el gasto a mano.', 503);
+            return;
+        }
         gastoRespond(false, 'La lectura por foto no está disponible ahora. Registra la compra a mano.', 503);
         return;
     }

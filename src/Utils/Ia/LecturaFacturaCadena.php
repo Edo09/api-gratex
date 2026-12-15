@@ -2,6 +2,7 @@
 require_once __DIR__ . '/IaProveedor.php';
 require_once __DIR__ . '/IaProveedores.php';
 require_once __DIR__ . '/LecturaFactura.php';
+require_once __DIR__ . '/LecturaGasto.php';
 
 /**
  * LecturaFacturaCadena — La cadena de proveedores de IA de la lectura de facturas por foto: prueba los proveedores en el
@@ -21,7 +22,7 @@ require_once __DIR__ . '/LecturaFactura.php';
  *     descartado antes no suma: el tope cuenta lecturas, no dinero).
  *
  * Resultado de leer():
- *   ['ok' => true, 'lectura' => array (LecturaFactura::interpretarTexto: ok:true o ok:false NO_COMPROBANTE), 'proveedor' => string,
+ *   ['ok' => true, 'lectura' => array (interpretarTexto del perfil, LecturaFactura o LecturaGasto: ok:true o ok:false NO_COMPROBANTE), 'proveedor' => string,
  *    'modelo' => string, 'llave' => int, 'intento' => int (ordinal entre los proveedores que se probaron, desde 1: siempre
  *    count(fallidos) + 1), 'entrada' => int, 'salida' => int, 'fallidos' => array]
  *   ['ok' => false, 'contesto' => bool (algun proveedor dio un 2xx inutilizable: el costo ya se pago), 'codigo' => string,
@@ -36,6 +37,12 @@ require_once __DIR__ . '/LecturaFactura.php';
  * La funcion apagada por la lista (2026-12-14, revision final): las puertas de la ruta y del branding cierran ANTES de leer(), que
  * es donde se anotan los omitidos; avisarSiApagada() deja esa huella cuando la lista se escribio a mano en IA_PROVEEDORES y no
  * queda ningun proveedor con llaves y modelo. Sin IA_PROVEEDORES (la funcion sin configurar) no escribe nada.
+ *
+ * El perfil (2026-12-14, docs/specs/lectura-factura-gastos.md): leer() lee con las reglas de la COMPRA (LecturaFactura, lo de siempre)
+ * o del GASTO (LecturaGasto: un ticket sin NCF ni fecha). El perfil solo decide que reglas se usan (el pedido neutro y como se
+ * interpreta el texto); el orden, los tiempos y cuando se pasa al siguiente proveedor son los mismos. Uno que no sea ninguno de los
+ * dos es un error de quien llama (el servicio lo rechaza antes con LecturaFactura::perfilDe): lanza InvalidArgumentException antes
+ * de anotar nada y de llamar a nadie.
  */
 final class LecturaFacturaCadena
 {
@@ -147,13 +154,21 @@ final class LecturaFacturaCadena
     /**
      * Lee la factura con el primer proveedor que de una lectura que se pueda usar.
      *
-     * @param int $presupuestoSeg  segundos para TODOS los proveedores juntos
+     * @param int    $presupuestoSeg  segundos para TODOS los proveedores juntos
+     * @param string $perfil          LecturaFactura::PERFIL_COMPRA (por defecto) o LecturaFactura::PERFIL_GASTO
      * @return array  ver el encabezado de la clase
+     * @throws InvalidArgumentException si el perfil no es uno de los dos (antes de llamar a nadie)
      */
-    public function leer(string $mime, string $contenido, string $rncEmpresa, string $hoy, int $presupuestoSeg): array
+    public function leer(string $mime, string $contenido, string $rncEmpresa, string $hoy, int $presupuestoSeg, string $perfil = LecturaFactura::PERFIL_COMPRA): array
     {
+        // Las reglas del perfil se resuelven primero: un perfil desconocido no anota nada ni llama a nadie.
+        $reglas = match ($perfil) {
+            LecturaFactura::PERFIL_COMPRA => LecturaFactura::class,
+            LecturaFactura::PERFIL_GASTO => LecturaGasto::class,
+            default => throw new InvalidArgumentException('perfil de lectura desconocido'),
+        };
         $this->anotarOmitidos();
-        $pedido = LecturaFactura::pedidoNeutro($mime, $contenido, $rncEmpresa);
+        $pedido = $reglas::pedidoNeutro($mime, $contenido, $rncEmpresa);
         $esPdf = $mime === 'application/pdf';
         $elegibles = array_values(array_filter(
             $this->proveedores,
@@ -220,7 +235,7 @@ final class LecturaFacturaCadena
             $status = (int) ($r['status'] ?? 200);
             $entrada = self::entero($r['entrada'] ?? 0);
             $salida = self::entero($r['salida'] ?? 0);
-            $lectura = LecturaFactura::interpretarTexto(
+            $lectura = $reglas::interpretarTexto(
                 is_string($r['texto'] ?? null) ? $r['texto'] : null,
                 is_string($r['termino'] ?? null) ? $r['termino'] : 'normal',
                 $rncEmpresa,
