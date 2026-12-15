@@ -329,8 +329,8 @@ try {
                     'entity_type' => 'tenant', 'entity_id' => $ruta['client_id'],
                     'old_values' => $r[1]['anterior'], 'new_values' => ['paga' => $r[1]['paga'], 'motivo' => $r[1]['motivo']],
                     'description' => $r[1]['paga']
-                        ? 'La empresa ' . $ruta['client_id'] . ' vuelve a pagar la mensualidad.'
-                        : 'La empresa ' . $ruta['client_id'] . ' deja de pagar la mensualidad (solo certificó).',
+                        ? 'La empresa ' . $ruta['client_id'] . ' vuelve a pagar la suscripción.'
+                        : 'La empresa ' . $ruta['client_id'] . ' deja de pagar la suscripción (solo certificó).',
                 ]);
             }
             cobrosResponder($r[1]);

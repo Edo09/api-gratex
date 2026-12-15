@@ -86,7 +86,7 @@ final class CobroReglas
     public const MSG_SIN_PERMISO_PLATAFORMA = 'Los cobros a los tenants son solo para la cuenta de soporte de la plataforma.';
     public const MSG_EXCLUIDO = 'Indica si la empresa deja de ser un cliente (excluido: true) o vuelve a serlo (excluido: false).';
     public const MSG_MOTIVO_EXCLUSION = 'El motivo no puede pasar de 150 caracteres.';
-    public const MSG_PAGA = 'Indica si la empresa paga la mensualidad del grupo (paga: true) o solo certificó y no la paga (paga: false).';
+    public const MSG_PAGA = 'Indica si la empresa paga la suscripción del grupo (paga: true) o solo certificó y no la paga (paga: false).';
     public const MSG_MOTIVO_SIN_PAGO = 'El motivo no puede pasar de 150 caracteres.';
     public const MSG_METODO_HTTP = 'Esta acción de cobros no admite ese método.';
     /** Lo que ve soporte si la configuración de avisos no se puede leer: la migración master 027 todavía no está aplicada (o la base no responde). */

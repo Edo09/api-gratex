@@ -533,6 +533,9 @@ Registro de aplicación en producción: ver el final de este archivo.
   cuatro tablas traducidas de `db/master_schema.sql` (FK a `tenants` incluida) y los valores del dashboard calculados a mano.
   También está en la línea base. Lo que comparte con `test_cobros.php` (traducir el DDL real y revisar saldos) vive en
   `tools/cobros_test_lib.php`. `--fixtures=<carpeta>` vuelca sus respuestas para `fiscalo-react/scripts/test-cobros-tenants.ts`.
+  Su Parte 2 vigila además el **vocabulario**: ningún texto de los archivos de los cobros dice «mensualidad»; lo que leen soporte y las empresas dice
+  «suscripción» (decisión del dueño, 2026-12-15). Mira las cadenas con el tokenizador de PHP y no los comentarios ni los nombres, y la descripción de
+  un cobro («Mensualidad») es un dato que escribe soporte en la configuración de cada empresa, no un texto de la API.
 - `php tools/check_tenant_schema_orden.php` compara también la master 021 con `db/master_schema.sql`.
 - `php tools/test_cobros_politica.php`: el aviso de vencimiento (master 027): su migración y su registro; las reglas puras de `CobroPolitica` (la
   tabla de días, los bordes de fin de mes, de año y del 29 de febrero, la prórroga, los textos); el cableado de las rutas de soporte y de

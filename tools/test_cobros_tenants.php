@@ -210,6 +210,47 @@ wa_chk('AuditLogger respeta un tenant_id explicito (0 no cae en el de la sesion)
     preg_match('/\'tenant_id\'\s*=>\s*\$event\[\'tenant_id\'\]\s*\?\?\s*RequestContext::tenantId\(\)/', $logger) === 1
     && str_contains($modeloAuditoria, "\$clauses[] = 'tenant_id = :tenant_id';"));
 
+// El vocabulario: lo que leen soporte y las empresas dice «suscripción» y nunca «mensualidad» (el dueño, 2026-12-15: «Tu suscripción»). Se miran los textos de
+// verdad que escribe cada archivo (cadenas, plantillas y heredoc, con el tokenizador de PHP) y no los comentarios ni los nombres: un docblock puede seguir
+// hablando de la mensualidad, y la descripción de un cobro («Mensualidad») es un dato que escribe soporte en la configuración de cada empresa.
+echo "\n== Parte 2: el vocabulario de los textos ==\n";
+$textosDe = static function (string $codigo): array {
+    $textos = [];
+    foreach (token_get_all($codigo) as $t) {
+        if (is_array($t) && in_array($t[0], [T_CONSTANT_ENCAPSED_STRING, T_ENCAPSED_AND_WHITESPACE, T_INLINE_HTML], true)) {
+            $textos[] = $t[1];
+        }
+    }
+    return $textos;
+};
+$conPalabra = static fn(array $textos): array => array_values(array_filter($textos, static fn(string $s): bool => stripos($s, 'mensualidad') !== false));
+wa_chk('el detector ve la palabra en una cadena, en una plantilla y en un heredoc',
+    $conPalabra($textosDe("<?php \$a = 'La mensualidad vence';")) !== []
+    && $conPalabra($textosDe('<?php $a = "Paga la mensualidad de {$n}";')) !== []
+    && $conPalabra($textosDe("<?php \$a = <<<TXT\nLa mensualidad\nTXT;\n")) !== []);
+wa_chk('...y no la ve en un comentario, en un docblock, en una variable ni en el nombre de una funcion',
+    $conPalabra($textosDe("<?php // la mensualidad\n/* la mensualidad */\n/** la mensualidad */\n\$mensualidad = 1;\nfunction pagaMensualidad() {}\n")) === []);
+$archivosCobros = array_merge(
+    glob($raiz . '/src/Utils/Cobros/*.php') ?: [], glob($raiz . '/src/Models/cobro*.php') ?: [],
+    glob($raiz . '/src/Controllers/cobroController.php') ?: [], glob($raiz . '/src/Controllers/avisoPagoController.php') ?: [],
+);
+$nombresCobros = array_map('basename', $archivosCobros);
+wa_chk('el barrido ve los archivos de los cobros (' . count($archivosCobros) . '): los controladores, los modelos, las reglas, la politica y el candado',
+    array_diff(['cobroController.php', 'avisoPagoController.php', 'cobroModel.php', 'cobroPoliticaModel.php', 'CobroReglas.php', 'CobroPolitica.php', 'CobroBloqueoEmision.php'],
+        $nombresCobros) === [], $nombresCobros);
+$conLaPalabra = [];
+foreach ($archivosCobros as $rutaCobros) {
+    foreach ($conPalabra($textosDe((string) file_get_contents($rutaCobros))) as $texto) {
+        $conLaPalabra[] = basename($rutaCobros) . ': ' . trim(substr((string) preg_replace('/\s+/', ' ', $texto), 0, 100));
+    }
+}
+wa_chk('ningun texto de los cobros dice «mensualidad»: ni las respuestas, ni la bitacora, ni los mensajes de las reglas, ni los textos de fabrica del aviso y del bloqueo',
+    $conLaPalabra === [], $conLaPalabra);
+wa_chk('lo que dicen ahora: MSG_PAGA, la bitacora al marcar quien paga y el aviso de error del modelo hablan de la suscripcion',
+    str_contains(CobroReglas::MSG_PAGA, 'paga la suscripción del grupo') && str_contains($c, ' vuelve a pagar la suscripción.')
+    && str_contains($c, ' deja de pagar la suscripción (solo certificó).')
+    && str_contains((string) file_get_contents($raiz . '/src/Models/cobroModel.php'), 'No se pudo cambiar si la empresa paga la suscripción. Inténtalo de nuevo.'));
+
 // ===========================================================================
 // Parte 3 — cobroModel real contra SQLite en memoria
 // ===========================================================================

@@ -490,7 +490,7 @@ class cobroModel
             );
             $i->execute([':cid' => $clientId, ':motivo' => $motivo, ':user' => $userId, ':ahora' => $this->ahora()]);
             return ['success', ['client_id' => $clientId, 'paga' => false, 'motivo' => $motivo, 'repetido' => $i->rowCount() === 0, 'anterior' => $anterior]];
-        }, 'No se pudo cambiar si la empresa paga la mensualidad. Inténtalo de nuevo.');
+        }, 'No se pudo cambiar si la empresa paga la suscripción. Inténtalo de nuevo.');
     }
 
     /** La configuracion mensual del cliente, tal cual la ve la API; null si no tiene. */
