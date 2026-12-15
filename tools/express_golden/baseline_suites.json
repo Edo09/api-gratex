@@ -1,8 +1,8 @@
 {
     "version": 1,
-    "git_sha": "24594598bb4d849fa7e8e7057504b69b36985423",
+    "git_sha": "fa45a46a5a668c93f7829d39a15d37e70feb6eed",
     "php": "8.5",
-    "capturado": "2026-12-14T12:16:18-04:00",
+    "capturado": "2026-12-14T20:04:30-04:00",
     "suites": {
         "test_write_ahead_puro.php": {
             "total": 459,
@@ -187,14 +187,14 @@
             "estado": "OK"
         },
         "test_lectura_factura.php": {
-            "total": 230,
+            "total": 258,
             "fallos": 0,
             "saltadas": 0,
             "pinned": false,
             "estado": "OK"
         },
         "test_probar_lectura_factura.php": {
-            "total": 51,
+            "total": 143,
             "fallos": 0,
             "saltadas": 0,
             "pinned": false,
@@ -208,14 +208,14 @@
             "estado": "OK"
         },
         "test_lectura_factura_servicio.php": {
-            "total": 119,
+            "total": 152,
             "fallos": 0,
             "saltadas": 0,
             "pinned": false,
             "estado": "OK"
         },
         "test_lectura_factura_cableado.php": {
-            "total": 85,
+            "total": 235,
             "fallos": 0,
             "saltadas": 0,
             "pinned": false,
@@ -223,6 +223,48 @@
         },
         "test_venta_solo_productos.php": {
             "total": 83,
+            "fallos": 0,
+            "saltadas": 0,
+            "pinned": false,
+            "estado": "OK"
+        },
+        "test_ia_proveedor_anthropic.php": {
+            "total": 61,
+            "fallos": 0,
+            "saltadas": 0,
+            "pinned": false,
+            "estado": "OK"
+        },
+        "test_ia_proveedores.php": {
+            "total": 250,
+            "fallos": 0,
+            "saltadas": 0,
+            "pinned": false,
+            "estado": "OK"
+        },
+        "test_lectura_factura_cadena.php": {
+            "total": 125,
+            "fallos": 0,
+            "saltadas": 0,
+            "pinned": false,
+            "estado": "OK"
+        },
+        "test_ia_cliente_llaves.php": {
+            "total": 106,
+            "fallos": 0,
+            "saltadas": 0,
+            "pinned": false,
+            "estado": "OK"
+        },
+        "test_ia_proveedor_compatible.php": {
+            "total": 103,
+            "fallos": 0,
+            "saltadas": 0,
+            "pinned": false,
+            "estado": "OK"
+        },
+        "test_ia_proveedor_gemini.php": {
+            "total": 188,
             "fallos": 0,
             "saltadas": 0,
             "pinned": false,
