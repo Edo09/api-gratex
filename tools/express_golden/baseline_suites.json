@@ -145,7 +145,7 @@
             "estado": "OK"
         },
         "test_cobros_tenants.php": {
-            "total": 247,
+            "total": 252,
             "fallos": 0,
             "saltadas": 0,
             "pinned": false,
