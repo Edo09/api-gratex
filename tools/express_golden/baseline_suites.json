@@ -1,8 +1,8 @@
 {
     "version": 1,
-    "git_sha": "fa45a46a5a668c93f7829d39a15d37e70feb6eed",
+    "git_sha": "bd7b67d123b708750c3df617f9366a1cc6f4d84d",
     "php": "8.5",
-    "capturado": "2026-12-14T20:04:30-04:00",
+    "capturado": "2026-12-14T23:39:39-04:00",
     "suites": {
         "test_write_ahead_puro.php": {
             "total": 459,
@@ -194,7 +194,7 @@
             "estado": "OK"
         },
         "test_probar_lectura_factura.php": {
-            "total": 143,
+            "total": 168,
             "fallos": 0,
             "saltadas": 0,
             "pinned": false,
@@ -208,14 +208,14 @@
             "estado": "OK"
         },
         "test_lectura_factura_servicio.php": {
-            "total": 152,
+            "total": 202,
             "fallos": 0,
             "saltadas": 0,
             "pinned": false,
             "estado": "OK"
         },
         "test_lectura_factura_cableado.php": {
-            "total": 235,
+            "total": 268,
             "fallos": 0,
             "saltadas": 0,
             "pinned": false,
@@ -243,7 +243,7 @@
             "estado": "OK"
         },
         "test_lectura_factura_cadena.php": {
-            "total": 125,
+            "total": 136,
             "fallos": 0,
             "saltadas": 0,
             "pinned": false,
@@ -265,6 +265,13 @@
         },
         "test_ia_proveedor_gemini.php": {
             "total": 188,
+            "fallos": 0,
+            "saltadas": 0,
+            "pinned": false,
+            "estado": "OK"
+        },
+        "test_lectura_gasto.php": {
+            "total": 113,
             "fallos": 0,
             "saltadas": 0,
             "pinned": false,
