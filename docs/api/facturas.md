@@ -761,6 +761,29 @@ B2B. Requiere RNC del comprador.
 - `totales` es opcional (calculado). El ejemplo lo muestra solo para ilustrar las tasas.
 - Mezcla de `indicador_facturacion` 1, 2, 3, 4 permitida en mismo comprobante.
 
+### Retención de ISR en el E31
+
+Una línea de **servicio** (`indicador_bien_servicio: 2`) puede llevar `isr_retencion_porcentaje`, un número de 0 a 100 con hasta 2 decimales (`10`, `"10"` y `10.5` valen; vacío y `0` = sin retención):
+
+```json
+{
+  "numero_linea": 1,
+  "indicador_facturacion": 1,
+  "nombre_item": "Honorarios",
+  "indicador_bien_servicio": 2,
+  "cantidad": 1,
+  "precio_unitario": 10000.00,
+  "isr_retencion_porcentaje": 10
+}
+```
+
+- El API calcula `MontoISRRetenido = round(base × porcentaje / 100, 2)`. La base es la de la línea **sin ITBIS y neta de descuento**: 10 000.00 al 10 % retiene 1 000.00. Con `precios_incluyen_itbis` la base es la parte sin ITBIS.
+- El XML lleva por línea `Retencion/IndicadorAgenteRetencionoPercepcion = 1` y `MontoISRRetenido`, y en el encabezado `TotalISRRetencion` (la suma de las líneas). **No** cambian `MontoTotal` ni `ValorPagar`: el formato e-CF de la DGII calcula `ValorPagar` sin restar retenciones.
+- Si mandas el porcentaje **y** `monto_isr_retenido` en la misma línea, manda el porcentaje. Si mandas solo `monto_isr_retenido`, se firma tal cual.
+- Se guarda por línea (`factura_items.isr_retencion_porcentaje` e `isr_retenido`, migración 044) y se vuelve a calcular igual si el comprobante se reenvía.
+- `422`, antes de gastar el e-NCF: porcentaje que no es un número de 0 a 100 con hasta 2 decimales, porcentaje en una línea de producto, o porcentaje en un tipo que no sea E31. E33 y E34 admiten lo mismo en el XSD, pero todavía no se habilitan.
+- Fuente: *Formato Comprobante Fiscal Electrónico (e-CF) V1.0* de la DGII (el bloque `Retencion` y `TotalISRRetencion` son "condicionales a que exista retención"). Las consultas técnicas 14/2024 y 23/2025 aclaran que el Estado no aplica el 5 % a un proveedor con e-CF aceptado (Ley 32-23); las demás retenciones siguen vigentes, así que el porcentaje lo decide quien emite.
+
 ---
 
 ## E32 — Factura de Consumo

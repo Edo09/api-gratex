@@ -244,6 +244,12 @@ de ITBIS. Los demás tienen reglas propias:
 | `46` Exportaciones | Solo `3` | Comprador del exterior con `identificador_extranjero` y `razon_social` |
 | `47` Pagos al Exterior | Solo `4` | Solo servicios. Si un ítem no trae `monto_isr_retenido`, aplicamos una retención de ISR del 27 % sobre su monto. El beneficiario va en `comprador.identificador_extranjero` |
 
+**Retención de ISR en el E31.** Una línea de servicio (`indicador_bien_servicio: 2`) acepta
+`isr_retencion_porcentaje` (0 a 100, hasta 2 decimales). Calculamos el monto sobre la base de la
+línea sin ITBIS y neta de descuento, lo firmamos por línea y sumamos `TotalISRRetencion` en
+`totales`; `MontoTotal` y `ValorPagar` no cambian. Un porcentaje inválido, en una línea de producto
+o en otro tipo de comprobante se rechaza con el mensaje `Línea N: ...` antes de usar el e-NCF.
+
 Antes de integrar un tipo distinto de E31 o E32, pídanos un ejemplo de ese tipo.
 
 ### 6.8 Ejemplo — Factura de Crédito Fiscal (E31)
