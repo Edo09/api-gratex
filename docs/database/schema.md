@@ -262,6 +262,8 @@ Columnas base + tracking e-CF (migraciones 001/003/005/006).
 | `indicador_bien_servicio` | tinyint | (001) 1=Bien 2=Servicio |
 | `unidad_medida` | varchar(10) | (014) código DGII (43 = Unidad); columna "Und. Medida" de la RI |
 | `itbis_amount` | decimal(18,2) | (001) |
+| `isr_retencion_porcentaje` | decimal(5,2) NULL | (044) % de ISR retenido en la línea (E31, servicios); NULL = sin retención |
+| `isr_retenido` | decimal(18,2) NULL | (044) monto de ISR retenido en la línea (`MontoISRRetenido`); NULL = sin retención |
 
 ### `ncf_sequences` — rangos autorizados (migración 014)
 Cada fila representa **un rango autorizado** por DGII para un tipo y ambiente.

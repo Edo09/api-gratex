@@ -115,8 +115,12 @@ con retención valide contra `samples/e-CF 31 v.1.0.xsd`.
   así que mostrar "Retención ISR" en el pie es barato, pero cada plantilla (`FacturaTemplate`,
   `Tenant1Template` y las de marca) lo imprime a su manera y no verifiqué la regla de la
   representación impresa de la DGII. Va en un segundo paso, con su decisión.
-- **606/607.** La columna "Retención renta" de la 607 hoy no sale de aquí. Cambiarla afecta
-  lo que se declara, así que se decide aparte.
+- **606/607.** (Corregido tras la revisión final.) Me equivoqué al escribir que la 607 "hoy no sale
+  de aquí": `Reporte607Model` ya toma `TotalISRRetencion` del XML firmado para su columna
+  "Retención renta". Un E31 aceptado con retención aparece en la 607 con ese monto y, como el e-CF
+  no tiene `FechaRetencion`, con el aviso "le falta la fecha de retención". No se cambió nada ahí:
+  declarar la retención es el comportamiento que ese reporte ya tenía, y la fecha la completa quien
+  presenta la 607.
 
 ## Mis calls (para que las revises)
 
