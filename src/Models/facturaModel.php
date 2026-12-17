@@ -136,7 +136,9 @@ class facturaModel
     public function getFacturaItems($factura_id)
     {
         try {
-            $sql = "SELECT id, product_id, description, amount, quantity, subtotal, descuento_monto, itbis_amount, indicador_facturacion, indicador_bien_servicio, unidad_medida FROM factura_items WHERE factura_id = :factura_id ORDER BY id ASC";
+            // SELECT *: trae isr_retencion_porcentaje e isr_retenido (migracion 044) cuando la base los
+            // tiene, y sigue leyendo en un tenant que aun no la corrio (una lista fija lo dejaria sin lineas).
+            $sql = "SELECT * FROM factura_items WHERE factura_id = :factura_id ORDER BY id ASC";
             $stmt = $this->conexion->prepare($sql);
             $stmt->execute([':factura_id' => $factura_id]);
             return $stmt->fetchAll();
@@ -1600,12 +1602,23 @@ class facturaModel
                 ]));
                 $facturaId = (int) $this->conexion->lastInsertId();
 
+                // Retencion de ISR (migracion 044): las columnas se nombran SOLO si alguna linea la
+                // trae. Asi un tenant que aun no corrio la 044 y no usa ISR emite igual que siempre.
+                $conIsr = false;
+                foreach ($factura['items'] as $item) {
+                    if (($item['isr_retencion_porcentaje'] ?? null) !== null && $item['isr_retencion_porcentaje'] !== '') {
+                        $conIsr = true;
+                        break;
+                    }
+                }
                 $itemSql = 'INSERT INTO factura_items
                     (factura_id, product_id, description, amount, quantity, subtotal, descuento_monto,
-                     indicador_facturacion, indicador_bien_servicio, unidad_medida, itbis_amount)
+                     indicador_facturacion, indicador_bien_servicio, unidad_medida, itbis_amount'
+                    . ($conIsr ? ', isr_retencion_porcentaje, isr_retenido' : '') . ')
                     VALUES
                     (:factura_id, :product_id, :description, :amount, :quantity, :subtotal, :descuento_monto,
-                     :indicador_facturacion, :indicador_bien_servicio, :unidad_medida, :itbis_amount)';
+                     :indicador_facturacion, :indicador_bien_servicio, :unidad_medida, :itbis_amount'
+                    . ($conIsr ? ', :isr_retencion_porcentaje, :isr_retenido' : '') . ')';
                 $itemStmt = $this->conexion->prepare($itemSql);
                 foreach ($factura['items'] as $item) {
                     // Precio a 4 y cantidad a 3, lo que guardan amount DECIMAL(18,4) y
@@ -1627,7 +1640,12 @@ class facturaModel
                         ':indicador_bien_servicio' => (int) ($item['indicador_bien_servicio'] ?? 2),
                         ':unidad_medida' => (string) ($item['unidad_medida'] ?? '43'),
                         ':itbis_amount' => (float) ($item['itbis_amount'] ?? 0),
-                    ]);
+                    ] + (!$conIsr ? [] : [
+                        ':isr_retencion_porcentaje' => ($item['isr_retencion_porcentaje'] ?? null) !== null && $item['isr_retencion_porcentaje'] !== ''
+                            ? round((float) $item['isr_retencion_porcentaje'], 2) : null,
+                        ':isr_retenido' => ($item['isr_retenido'] ?? null) !== null && $item['isr_retenido'] !== ''
+                            ? round((float) $item['isr_retenido'], 2) : null,
+                    ]));
                 }
 
                 $this->conexion->commit();

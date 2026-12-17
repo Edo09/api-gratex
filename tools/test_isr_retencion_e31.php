@@ -178,6 +178,33 @@ foreach ([[150, '31'], [10, '32']] as [$pct, $tipo]) {
         $lanzo ? $lanzo->getMensajeUsuario() : 'no lanzo');
 }
 
+echo "== reenvio: armarInputReenvio conserva el porcentaje guardado ==\n";
+// facturaController.php manda cabeceras y enruta al incluirse, asi que no se puede cargar en una
+// prueba. Se saca el texto de las dos funciones (como hace test_write_ahead_puro.php, que ademas
+// fija su firma en el controlador) y se ejecutan: es el codigo real, no una copia.
+require_once __DIR__ . '/../src/Utils/FacturacionElectronica/InformacionReferencia.php';
+$ctl = str_replace("\r\n", "\n", (string) file_get_contents(__DIR__ . '/../src/Controllers/facturaController.php'));
+$fn = static fn(string $nombre): string => preg_match('/\nfunction ' . $nombre . '\(.*?\n\}\n/s', $ctl, $mm) ? $mm[0] : '';
+$codigo = $fn('armarInputReenvio') . $fn('campoXmlReenvio');
+$codigo = str_replace("__DIR__ . '/../Utils/Pdf/EcfDocumento.php'", var_export(realpath(__DIR__ . '/../src/Utils/Pdf/EcfDocumento.php'), true), $codigo);
+$chk('se encontraron armarInputReenvio y campoXmlReenvio en el controlador', str_contains($codigo, 'function armarInputReenvio(') && str_contains($codigo, 'function campoXmlReenvio('));
+eval($codigo);
+$fila = static fn(string $desc, ?string $pct): array => [
+    'id' => 1, 'description' => $desc, 'amount' => '1000.0000', 'quantity' => '1.000', 'subtotal' => '1000.00',
+    'descuento_monto' => '0.00', 'itbis_amount' => '180.00', 'indicador_facturacion' => 1, 'indicador_bien_servicio' => 2,
+    'unidad_medida' => '43', 'product_id' => null, 'isr_retencion_porcentaje' => $pct, 'isr_retenido' => $pct === null ? null : '100.00',
+];
+$f = ['tipo_ecf' => '31', 'e_ncf' => 'E310000000001', 'client_id' => 5, 'user_id' => 1, 'tipo_pago' => 1, 'xml_firmado' => ''];
+$in = armarInputReenvio($f, [$fila('Honorarios', '10.00'), $fila('Materiales', null)], 1);
+$chk('la linea guardada con 10.00 vuelve con isr_retencion_porcentaje 10.0', ($in['items'][0]['isr_retencion_porcentaje'] ?? null) === 10.0, $in['items'][0] ?? null);
+$chk('la linea guardada con NULL no trae la clave', !array_key_exists('isr_retencion_porcentaje', $in['items'][1] ?? []), $in['items'][1] ?? null);
+$m = EcfItemMapper::map($in['items'])[0];
+$chk('el reenvio vuelve a calcular 100.00 para una base de 1000.00', $igual($m['monto_isr_retenido'], 100.00), $m['monto_isr_retenido']);
+$sinColumna = $fila('Honorarios', null);
+unset($sinColumna['isr_retencion_porcentaje'], $sinColumna['isr_retenido']);
+$in2 = armarInputReenvio($f, [$sinColumna], 1);
+$chk('una fila de un tenant sin la 044 (sin las columnas) se reenvia como siempre', !array_key_exists('isr_retencion_porcentaje', $in2['items'][0]), $in2['items'][0]);
+
 echo "\n";
 if ($fallos === 0) {
     echo "TODO OK ({$total} verificaciones)\n";

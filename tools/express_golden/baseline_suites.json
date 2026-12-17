@@ -5,7 +5,7 @@
     "capturado": "2026-12-14T23:39:39-04:00",
     "suites": {
         "test_write_ahead_puro.php": {
-            "total": 459,
+            "total": 463,
             "fallos": 0,
             "saltadas": 0,
             "pinned": true,

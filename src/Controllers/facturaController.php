@@ -566,6 +566,10 @@ function emitirFacturaEcf(array $input, facturaModel $facturaModel, clientModel 
                 // Código DGII de unidad de medida (id del catálogo; 43 = Unidad).
                 'unidad_medida' => $item['unidad_medida'] ?? '43',
                 'itbis_amount' => $item['itbis_amount'] ?? 0,
+                // Retencion de ISR por porcentaje (E31): se guarda el porcentaje y lo retenido.
+                // Sin porcentaje, los dos van null y el INSERT ni nombra las columnas.
+                'isr_retencion_porcentaje' => $item['isr_retencion_porcentaje'] ?? null,
+                'isr_retenido' => ($item['isr_retencion_porcentaje'] ?? null) !== null ? ($item['monto_isr_retenido'] ?? null) : null,
             ];
         }, mapItemsForXml($items, false, $preciosConItbis)),
     ];
@@ -1465,6 +1469,11 @@ function armarInputReenvio(array $f, array $guardadas, ?int $userId): array
         }
         if ((int) ($g['product_id'] ?? 0) > 0) {
             $item['product_id'] = (int) $g['product_id'];
+        }
+        // Retencion de ISR de un E31: el reenvio vuelve a calcularla del porcentaje guardado
+        // (sin esto saldria sin retencion y distinto del comprobante original).
+        if (isset($g['isr_retencion_porcentaje']) && $g['isr_retencion_porcentaje'] !== '') {
+            $item['isr_retencion_porcentaje'] = (float) $g['isr_retencion_porcentaje'];
         }
         $items[] = $item;
     }

@@ -417,6 +417,24 @@ wa_chk('una transaccion, el item con el id nuevo, commit y nada abierto',
     count($c->de('beginTransaction')) === 1 && count($c->de('commit')) === 1 && $c->de('rollBack') === []
     && ($c->params('INSERT INTO factura_items')[':factura_id'] ?? null) === 41 && !$c->inTransaction(), $c->llamadas);
 
+// Retencion de ISR del E31 (migracion 044): las columnas se nombran solo si alguna linea la trae.
+$sqlItems = (string) $c->sql('INSERT INTO factura_items');
+wa_chk('sin retencion de ISR el INSERT de lineas no nombra las columnas de la 044 (tenant sin la migracion)',
+    !str_contains($sqlItems, 'isr_') && !array_key_exists(':isr_retencion_porcentaje', $c->params('INSERT INTO factura_items') ?? []), $sqlItems);
+$c = new GuionConexion();
+$conIsr = puro_factura()['items'][0];
+$conIsr = ['indicador_bien_servicio' => 2, 'isr_retencion_porcentaje' => 10.0, 'isr_retenido' => 100.0] + $conIsr;
+[, $e] = $reservar($c, [], ['items' => [$conIsr, puro_factura()['items'][0]]]);
+$sqlItems = (string) $c->sql('INSERT INTO factura_items');
+$ejecuciones = array_values(array_filter($c->de('execute'), static fn($l) => str_contains($l[1], 'INSERT INTO factura_items')));
+wa_chk('con retencion el INSERT nombra isr_retencion_porcentaje e isr_retenido',
+    $e === null && str_contains($sqlItems, ', isr_retencion_porcentaje, isr_retenido)') && str_contains($sqlItems, ', :isr_retencion_porcentaje, :isr_retenido)'), [$e?->getMessage(), $sqlItems]);
+wa_chk('la linea con retencion guarda 10.0 y 100.0',
+    count($ejecuciones) === 2 && ($ejecuciones[0][2][':isr_retencion_porcentaje'] ?? null) === 10.0 && ($ejecuciones[0][2][':isr_retenido'] ?? null) === 100.0, $ejecuciones[0][2] ?? null);
+wa_chk('la linea sin retencion de la misma factura guarda NULL y NULL',
+    count($ejecuciones) === 2 && array_key_exists(':isr_retencion_porcentaje', $ejecuciones[1][2]) && $ejecuciones[1][2][':isr_retencion_porcentaje'] === null
+    && array_key_exists(':isr_retenido', $ejecuciones[1][2]) && $ejecuciones[1][2][':isr_retenido'] === null, $ejecuciones[1][2] ?? null);
+
 $c = new GuionConexion();
 [, $e] = $reservar($c, ['tipo_ecf' => '34', 'e_ncf' => 'E340000000002'],
     ['informacion_referencia' => ['ncf_modificado' => 'E310000000020', 'fecha_ncf_modificado' => '05-10-2026', 'codigo_modificacion' => '3']]);

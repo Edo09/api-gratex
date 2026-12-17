@@ -5,7 +5,7 @@
 -- migraciones ya aplicadas:
 --   - 001..011  hoy en db/migrations/deprecated/ (solo historial de los DBs que
 --               se actualizaron incrementalmente, ej. Gratex).
---   - 012..043  en db/migrations/ (activas solo para DBs de tenant ya desplegados;
+--   - 012..044  en db/migrations/ (activas solo para DBs de tenant ya desplegados;
 --               la 036 y la 037 estan reservadas y no tienen archivo: ver el README).
 --
 -- Un tenant nuevo corre SOLO este archivo (tools/create_tenant.php lo aplica);
@@ -355,6 +355,11 @@ CREATE TABLE IF NOT EXISTS factura_items (
   unidad_medida VARCHAR(10) NOT NULL DEFAULT '43'
                  COMMENT 'Codigo de unidad de medida DGII (43 = unidad)',
   itbis_amount DECIMAL(18,2) NOT NULL DEFAULT 0.00,
+  -- Retencion de ISR de la linea (E31, servicios). Ver db/migrations/044_factura_items_isr_retencion.sql.
+  isr_retencion_porcentaje DECIMAL(5,2) NULL DEFAULT NULL
+                 COMMENT 'Porcentaje de ISR retenido en la linea (E31, servicios); NULL = sin retencion',
+  isr_retenido DECIMAL(18,2) NULL DEFAULT NULL
+                 COMMENT 'Monto de ISR retenido en la linea (MontoISRRetenido del e-CF); NULL = sin retencion',
   PRIMARY KEY (id),
   KEY factura_id (factura_id),
   KEY idx_factura_items_product (product_id),

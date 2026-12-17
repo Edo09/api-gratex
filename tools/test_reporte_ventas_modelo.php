@@ -482,8 +482,8 @@ wa_chk('043: el encabezado dice que no es puerta de despliegue', str_contains($m
 $esquemaTenant = $leer('db/tenant_schema.sql');
 preg_match('/CREATE TABLE IF NOT EXISTS facturas \(.*?\) ENGINE/s', $esquemaTenant, $tablaFacturas);
 wa_chk(
-    'snapshot: encabezado 012..043 y KEY idx_facturas_date (date) en la tabla facturas',
-    str_contains($esquemaTenant, '012..043') && str_contains($tablaFacturas[0] ?? '', 'KEY idx_facturas_date (date)'),
+    'snapshot: encabezado 012..044 y KEY idx_facturas_date (date) en la tabla facturas',
+    str_contains($esquemaTenant, '012..044') && str_contains($tablaFacturas[0] ?? '', 'KEY idx_facturas_date (date)'),
     $tablaFacturas[0] ?? null
 );
 $verificadorTenant = $leer('tools/verificar_migraciones_tenant.sql');
