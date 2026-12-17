@@ -105,6 +105,9 @@ class EcfItemMapper
                 'indicador_agente_retencion_percepcion' => $raw['indicador_agente_retencion_percepcion'] ?? null,
                 'monto_itbis_retenido' => $raw['monto_itbis_retenido'] ?? null,
                 'monto_isr_retenido' => $raw['monto_isr_retenido'] ?? null,
+                // Retencion de ISR por porcentaje (E31): el monto se resuelve abajo,
+                // cuando ya se conoce la base neta de cada linea.
+                'isr_retencion_porcentaje' => self::porcentajeIsr($raw),
                 'nombre_item' => (string) ($raw['nombre_item'] ?? $raw['description'] ?? 'Item'),
                 'indicador_bien_servicio' => (int) ($raw['indicador_bien_servicio'] ?? 2),
                 'descripcion' => (string) ($raw['descripcion'] ?? $raw['description'] ?? ''),
@@ -145,7 +148,34 @@ class EcfItemMapper
                 $mapped[$i]['monto_neto'] = round($mapped[$i]['monto_item'] - $itbis, 2);
             }
         }
+
+        // ISR retenido: porcentaje x la base que se guarda como subtotal (sin ITBIS y
+        // neta de descuento). Con porcentaje manda sobre un monto_isr_retenido a mano.
+        foreach ($mapped as &$linea) {
+            if ($linea['isr_retencion_porcentaje'] === null) {
+                continue;
+            }
+            $base = $preciosConItbis ? $linea['monto_neto'] : $linea['monto_item'];
+            $linea['monto_isr_retenido'] = round($base * $linea['isr_retencion_porcentaje'] / 100, 2);
+            $linea['indicador_agente_retencion_percepcion'] = '1';
+        }
+        unset($linea);
         return array_values($mapped);
+    }
+
+    /**
+     * `isr_retencion_porcentaje` de una linea como numero, o null si falta, es vacio,
+     * es 0 o no es numerico (no hay retencion). Que el valor sea valido lo dice
+     * problemaIsrRetencion(); aqui solo se lee.
+     */
+    public static function porcentajeIsr(array $raw): ?float
+    {
+        $p = $raw['isr_retencion_porcentaje'] ?? null;
+        if ($p === null || $p === '' || !is_numeric($p)) {
+            return null;
+        }
+        $p = (float) $p;
+        return $p > 0 ? $p : null;
     }
 
     /** Tasa de ITBIS en % segun indicador_facturacion: 1 = 18, 2 = 16, el resto 0. */
@@ -297,6 +327,44 @@ class EcfItemMapper
      * MontoItem (ver desglosarIncluido).
      */
     public static function totales(array $items, bool $preciosConItbis = false): array
+    {
+        $totales = self::totalesSinRetencion($items, $preciosConItbis);
+        $isr = self::totalIsrRetencion($items, $preciosConItbis);
+        if ($isr > 0) {
+            // TotalISRRetencion del Encabezado. No resta de MontoTotal ni de ValorPagar.
+            $totales['total_isr_retencion'] = $isr;
+        }
+        return $totales;
+    }
+
+    /**
+     * Suma del ISR retenido por porcentaje. Acepta lineas crudas o ya mapeadas (el
+     * mismo resultado). Se mapea el conjunto completo y no solo las lineas con
+     * porcentaje: con precios con ITBIS incluido la base neta de cada linea depende
+     * de las demas lineas de su tasa (desglosarIncluido).
+     */
+    private static function totalIsrRetencion(array $items, bool $preciosConItbis): float
+    {
+        $hay = false;
+        foreach ($items as $item) {
+            if (self::porcentajeIsr((array) $item) !== null) {
+                $hay = true;
+                break;
+            }
+        }
+        if (!$hay) {
+            return 0.0;
+        }
+        $suma = 0.0;
+        foreach (self::map($items, false, $preciosConItbis) as $linea) {
+            if ($linea['isr_retencion_porcentaje'] !== null) {
+                $suma += (float) $linea['monto_isr_retenido'];
+            }
+        }
+        return round($suma, 2);
+    }
+
+    private static function totalesSinRetencion(array $items, bool $preciosConItbis): array
     {
         if ($preciosConItbis) {
             return self::totalesIncluido($items);
