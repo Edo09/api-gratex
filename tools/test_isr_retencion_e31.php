@@ -17,6 +17,9 @@
 
 require_once __DIR__ . '/../src/Utils/FacturacionElectronica/EcfItemMapper.php';
 require_once __DIR__ . '/../src/Utils/FacturacionElectronica/ECFXmlBuilder.php';
+require_once __DIR__ . '/../src/Utils/FacturacionElectronica/RFCEXmlBuilder.php';
+require_once __DIR__ . '/../src/Utils/Pdf/EcfDocumento.php';
+require_once __DIR__ . '/../src/Utils/FacturacionElectronica/ECFEmissionService.php';
 
 $fallos = 0;
 $total = 0;
@@ -137,6 +140,43 @@ $chk('el XSD del E31 no objeta ningun elemento de la retencion', $delIsr === [],
 [$xp0] = $xmlDe($sinIsr);
 $chk('sin porcentaje el E31 no lleva bloque Retencion', $xp0->query('//Retencion')->length === 0);
 $chk('sin porcentaje el E31 no lleva TotalISRRetencion', $xp0->query('//TotalISRRetencion')->length === 0);
+
+echo "== problemaIsrRetencion(): el 422 ==\n";
+$p = static fn(array $items, string $tipo = '31') => EcfItemMapper::problemaIsrRetencion($items, $tipo);
+foreach (['10', 10.5, 100, '10.5', '0', 0, '', null] as $ok) {
+    $chk('acepta ' . var_export($ok, true), $p([$linea('1000.00', ['isr_retencion_porcentaje' => $ok])]) === null, $p([$linea('1000.00', ['isr_retencion_porcentaje' => $ok])]));
+}
+$chk('acepta una linea sin el campo', $p([$linea('1000.00')]) === null);
+foreach (['abc', -1, '100.01', '10.123', 101] as $mal) {
+    $msg = $p([$linea('1000.00', ['isr_retencion_porcentaje' => $mal])]);
+    $chk('rechaza ' . var_export($mal, true) . ' con "Línea 1:"', is_string($msg) && str_starts_with($msg, 'Línea 1:'), $msg);
+}
+$msg = $p([$linea('1000.00', ['isr_retencion_porcentaje' => 10])], '32');
+$chk('rechaza un porcentaje en un E32', is_string($msg) && str_starts_with($msg, 'Línea 1:') && str_contains($msg, 'E31'), $msg);
+$msg = $p([$linea('1000.00', ['isr_retencion_porcentaje' => 10, 'indicador_bien_servicio' => 1])]);
+$chk('rechaza un porcentaje en una linea de producto', is_string($msg) && str_starts_with($msg, 'Línea 1:') && str_contains($msg, 'servicio'), $msg);
+$msg = $p([$linea('1000.00'), $linea('500.00', ['isr_retencion_porcentaje' => 200])]);
+$chk('dice la linea que falla: "Línea 2:"', is_string($msg) && str_starts_with($msg, 'Línea 2:'), $msg);
+$msg = $p([$linea('1000.00'), $linea('500.00', ['numero_linea' => 7, 'isr_retencion_porcentaje' => 200])]);
+$chk('usa numero_linea si viene: "Línea 7:"', is_string($msg) && str_starts_with($msg, 'Línea 7:'), $msg);
+$chk('con porcentaje 0 no se juzga el tipo ni la linea', $p([$linea('1000.00', ['isr_retencion_porcentaje' => 0, 'indicador_bien_servicio' => 1])], '32') === null);
+
+echo "== integracion: prepararItemsIntegracion ==\n";
+$prep = static fn(array $items, string $tipo = '31'): array => ECFEmissionService::prepararItemsIntegracion(['tipo_ecf' => $tipo, 'items' => $items]);
+$r = $prep([$linea('1000.00', ['isr_retencion_porcentaje' => 10])]);
+$chk('un E31 valido al 10 % sobre 1000.00 retiene 100.00 en la linea', $igual($r['items'][0]['monto_isr_retenido'] ?? null, 100.00), $r['items'][0]['monto_isr_retenido'] ?? null);
+$chk('y TotalISRRetencion sale en los totales: 100.00', $igual($r['totales']['total_isr_retencion'] ?? null, 100.00), $r['totales']['total_isr_retencion'] ?? null);
+foreach ([[150, '31'], [10, '32']] as [$pct, $tipo]) {
+    $lanzo = null;
+    try {
+        $prep([$linea('1000.00', ['isr_retencion_porcentaje' => $pct])], $tipo);
+    } catch (EcfUsuarioException $e) {
+        $lanzo = $e;
+    }
+    $chk("el E{$tipo} con porcentaje {$pct} lanza EcfUsuarioException",
+        $lanzo instanceof EcfUsuarioException && str_starts_with($lanzo->getMensajeUsuario(), 'Línea 1:'),
+        $lanzo ? $lanzo->getMensajeUsuario() : 'no lanzo');
+}
 
 echo "\n";
 if ($fallos === 0) {

@@ -1361,6 +1361,11 @@ class ECFEmissionService
             $payload['indicador_monto_gravado'] = $preciosConItbis ? '1' : '0';
         }
         $items = is_array($payload['items'] ?? null) ? $payload['items'] : [];
+        // Retencion de ISR por porcentaje (E31, lineas de servicio): se rechaza antes de calcular y de firmar.
+        $problemaIsr = EcfItemMapper::problemaIsrRetencion($items, (string) ($payload['tipo_ecf'] ?? ''));
+        if ($problemaIsr !== null) {
+            throw new EcfUsuarioException($problemaIsr, $problemaIsr);
+        }
         if ($preciosConItbis) {
             $tipo = (string) ($payload['tipo_ecf'] ?? '');
             if (!in_array($tipo, EcfItemMapper::TIPOS_PRECIOS_CON_ITBIS, true)) {

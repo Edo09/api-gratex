@@ -220,6 +220,12 @@ function emitirFacturaEcf(array $input, facturaModel $facturaModel, clientModel 
     if (!assertUnidadesMedida($items)) {
         return;
     }
+    // Retencion de ISR por porcentaje (E31, lineas de servicio): se rechaza antes de reservar el e-NCF.
+    $problemaIsr = EcfItemMapper::problemaIsrRetencion($items, $tipoEcf);
+    if ($problemaIsr !== null) {
+        respond(false, $problemaIsr, 422);
+        return;
+    }
 
     $strictInput = !empty($input['strict_input']);
 

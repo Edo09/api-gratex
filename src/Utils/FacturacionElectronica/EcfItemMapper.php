@@ -164,6 +164,38 @@ class EcfItemMapper
     }
 
     /**
+     * Primer problema de las retenciones de ISR por porcentaje de unas lineas, o null
+     * si no hay ninguno. Solo juzga las lineas que traen un porcentaje distinto de
+     * vacio y de 0; las demas no tienen retencion. Reglas, en orden: el valor es un
+     * numero de 0 a 100 con hasta 2 decimales; el comprobante es un E31; la linea es
+     * de servicio (el ISR retenido es el de "la prestacion o locacion de servicios").
+     * El texto empieza con "Línea N: " (numero_linea si viene, si no la posicion) y
+     * sirve tal cual de 422 para la app y de mensaje para integracion.
+     */
+    public static function problemaIsrRetencion(array $items, string $tipoEcf): ?string
+    {
+        foreach (array_values($items) as $i => $raw) {
+            $raw = (array) $raw;
+            $p = $raw['isr_retencion_porcentaje'] ?? null;
+            if ($p === null || $p === '' || (is_numeric($p) && (float) $p == 0.0)) {
+                continue;
+            }
+            $linea = isset($raw['numero_linea']) && is_numeric($raw['numero_linea']) ? (int) $raw['numero_linea'] : $i + 1;
+            $prefijo = 'Línea ' . $linea . ': ';
+            if (!is_numeric($p) || (float) $p < 0 || (float) $p > 100 || abs((float) $p * 100 - round((float) $p * 100)) > 1e-7) {
+                return $prefijo . 'el porcentaje de retención de ISR debe ser un número de 0 a 100, con hasta 2 decimales.';
+            }
+            if ($tipoEcf !== '31') {
+                return $prefijo . 'la retención de ISR por porcentaje solo se admite en facturas de crédito fiscal (E31).';
+            }
+            if ((int) ($raw['indicador_bien_servicio'] ?? 2) !== 2) {
+                return $prefijo . 'la retención de ISR solo se admite en líneas de servicio, no de producto.';
+            }
+        }
+        return null;
+    }
+
+    /**
      * `isr_retencion_porcentaje` de una linea como numero, o null si falta, es vacio,
      * es 0 o no es numerico (no hay retencion). Que el valor sea valido lo dice
      * problemaIsrRetencion(); aqui solo se lee.
