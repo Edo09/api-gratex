@@ -70,6 +70,12 @@ $chk('sin el campo: sin retencion y sin porcentaje', $m['monto_isr_retenido'] ==
 
 $m = EcfItemMapper::map([$linea('1000.00', ['monto_isr_retenido' => 50])])[0];
 $chk('solo monto a mano (integracion): se respeta tal cual', $igual($m['monto_isr_retenido'], 50.00) && $m['isr_retencion_porcentaje'] === null, $m);
+$m = EcfItemMapper::map([$linea('1000.00', ['isr_retencion_porcentaje' => 10])])[0];
+$chk('con porcentaje de ISR, monto_itbis_retenido queda en 0.00 (MontoITBISRetenido, rechazo 260)', $igual($m['monto_itbis_retenido'], 0.00), $m['monto_itbis_retenido']);
+$m = EcfItemMapper::map([$linea('1000.00', ['isr_retencion_porcentaje' => 10, 'monto_itbis_retenido' => 25])])[0];
+$chk('un monto_itbis_retenido mandado a mano se respeta', $igual($m['monto_itbis_retenido'], 25.00), $m['monto_itbis_retenido']);
+$m = EcfItemMapper::map([$linea('1000.00', ['monto_isr_retenido' => 50])])[0];
+$chk('solo monto de ISR a mano (sin porcentaje): no se agrega monto_itbis_retenido', $m['monto_itbis_retenido'] === null, $m['monto_itbis_retenido']);
 $m = EcfItemMapper::map([$linea('1000.00', ['monto_isr_retenido' => 50, 'isr_retencion_porcentaje' => 10])])[0];
 $chk('porcentaje y monto a la vez: manda el porcentaje (100.00)', $igual($m['monto_isr_retenido'], 100.00), $m['monto_isr_retenido']);
 
@@ -82,7 +88,8 @@ $sinIsr = [$linea('1000.00'), $linea('500.00')];
 $t = EcfItemMapper::totales($items);
 $chk('1000 al 10 % + 500 al 2 % suman 110.00', $igual($t['total_isr_retencion'] ?? null, 110.00), $t['total_isr_retencion'] ?? null);
 $chk('MontoTotal no cambia con la retencion', $igual($t['monto_total'], EcfItemMapper::totales($sinIsr)['monto_total']), $t['monto_total']);
-$chk('sin porcentajes no hay total_isr_retencion', !array_key_exists('total_isr_retencion', EcfItemMapper::totales($sinIsr)));
+$chk('con retencion de ISR sale total_itbis_retenido 0.00 (la DGII los pide juntos)', $igual($t['total_itbis_retenido'] ?? null, 0.00), $t['total_itbis_retenido'] ?? null);
+$chk('sin porcentajes no hay total_isr_retencion ni total_itbis_retenido', !array_key_exists('total_isr_retencion', EcfItemMapper::totales($sinIsr)) && !array_key_exists('total_itbis_retenido', EcfItemMapper::totales($sinIsr)));
 $chk('una linea con porcentaje 0 tampoco lo crea', !array_key_exists('total_isr_retencion', EcfItemMapper::totales([$linea('1000.00', ['isr_retencion_porcentaje' => 0])])));
 foreach ([false, true] as $conItbis) {
     $crudo = EcfItemMapper::totales($items, $conItbis)['total_isr_retencion'] ?? null;
@@ -121,6 +128,21 @@ $chk('MontoISRRetenido por linea: 100.00 y 10.00', $mon->length === 2 && $mon->i
     [$mon->length, $mon->length ? $mon->item(0)->nodeValue : null]);
 $tot = $xp->query('//Encabezado/Totales/TotalISRRetencion');
 $chk('TotalISRRetencion del encabezado: 110.00', $tot->length === 1 && $tot->item(0)->nodeValue === '110.00', $tot->length ? $tot->item(0)->nodeValue : null);
+// El E310000000103 de Gratex (2026-12-17) salio RECHAZADO, codigo 260: "El campo MontoITBISRetenido de la
+// seccion DetallesItems de la linea 1 no es valido". Llevaba Retencion con indicador y MontoISRRetenido pero
+// sin MontoITBISRetenido: la DGII lo pide con el bloque, en 0.00 si solo se retiene ISR (el XSD no lo exige).
+$itb = $xp->query('//DetallesItems/Item/Retencion/MontoITBISRetenido');
+$chk('cada Retencion lleva MontoITBISRetenido 0.00 (rechazo 260 de la DGII)', $itb->length === 2 && $itb->item(0)->nodeValue === '0.00' && $itb->item(1)->nodeValue === '0.00', $itb->length);
+$orden = [];
+foreach ($xp->query('//DetallesItems/Item[1]/Retencion/*') as $n) { $orden[] = $n->nodeName; }
+$chk('orden del XSD dentro de Retencion: indicador, ITBIS, ISR', $orden === ['IndicadorAgenteRetencionoPercepcion', 'MontoITBISRetenido', 'MontoISRRetenido'], $orden);
+$titb = $xp->query('//Encabezado/Totales/TotalITBISRetenido');
+$chk('TotalITBISRetenido 0.00 junto a TotalISRRetencion', $titb->length === 1 && $titb->item(0)->nodeValue === '0.00', $titb->length ? $titb->item(0)->nodeValue : null);
+$ordenTot = [];
+foreach ($xp->query('//Encabezado/Totales/*') as $n) { $ordenTot[] = $n->nodeName; }
+$posI = array_search('TotalITBISRetenido', $ordenTot, true);
+$posR = array_search('TotalISRRetencion', $ordenTot, true);
+$chk('en el encabezado TotalITBISRetenido va antes de TotalISRRetencion (orden del XSD)', $posI !== false && $posR !== false && $posI < $posR, $ordenTot);
 
 // El XSD de ejemplo de la DGII trae una errata: declara el tipo " IndicadorServicioTodoIncluidoType"
 // con un espacio al principio y el elemento lo usa sin espacio, asi que libxml lo rechaza entero

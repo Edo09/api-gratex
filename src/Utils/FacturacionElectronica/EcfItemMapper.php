@@ -158,6 +158,13 @@ class EcfItemMapper
             $base = $preciosConItbis ? $linea['monto_neto'] : $linea['monto_item'];
             $linea['monto_isr_retenido'] = round($base * $linea['isr_retencion_porcentaje'] / 100, 2);
             $linea['indicador_agente_retencion_percepcion'] = '1';
+            // Con el bloque Retencion la DGII exige tambien MontoITBISRetenido, aunque solo se retenga
+            // ISR: sin el, el E310000000103 de Gratex salio RECHAZADO (2026-12-17, codigo 260, "El campo
+            // MontoITBISRetenido de la seccion DetallesItems de la linea 1 no es valido"). Va en 0.00,
+            // como el E41. Uno que se mande a mano se respeta.
+            if ($linea['monto_itbis_retenido'] === null || $linea['monto_itbis_retenido'] === '') {
+                $linea['monto_itbis_retenido'] = 0.0;
+            }
         }
         unset($linea);
         return array_values($mapped);
@@ -361,21 +368,25 @@ class EcfItemMapper
     public static function totales(array $items, bool $preciosConItbis = false): array
     {
         $totales = self::totalesSinRetencion($items, $preciosConItbis);
-        $isr = self::totalIsrRetencion($items, $preciosConItbis);
-        if ($isr > 0) {
+        $ret = self::totalRetencionesPorPorcentaje($items, $preciosConItbis);
+        if ($ret !== null && $ret['isr'] > 0) {
             // TotalISRRetencion del Encabezado. No resta de MontoTotal ni de ValorPagar.
-            $totales['total_isr_retencion'] = $isr;
+            $totales['total_isr_retencion'] = $ret['isr'];
+            // Y TotalITBISRetenido a su lado (0.00 si solo se retiene ISR), como las lineas llevan
+            // MontoITBISRetenido: la DGII pide los dos juntos (el formato e-CF los habilita con 0).
+            $totales['total_itbis_retenido'] = $ret['itbis'];
         }
         return $totales;
     }
 
     /**
-     * Suma del ISR retenido por porcentaje. Acepta lineas crudas o ya mapeadas (el
+     * Suma del ISR (y del ITBIS, 0.00 salvo que se mande a mano) retenido en las lineas con
+     * porcentaje de ISR, o null si ninguna lo trae. Acepta lineas crudas o ya mapeadas (el
      * mismo resultado). Se mapea el conjunto completo y no solo las lineas con
      * porcentaje: con precios con ITBIS incluido la base neta de cada linea depende
      * de las demas lineas de su tasa (desglosarIncluido).
      */
-    private static function totalIsrRetencion(array $items, bool $preciosConItbis): float
+    private static function totalRetencionesPorPorcentaje(array $items, bool $preciosConItbis): ?array
     {
         $hay = false;
         foreach ($items as $item) {
@@ -385,15 +396,17 @@ class EcfItemMapper
             }
         }
         if (!$hay) {
-            return 0.0;
+            return null;
         }
-        $suma = 0.0;
+        $isr = 0.0;
+        $itbis = 0.0;
         foreach (self::map($items, false, $preciosConItbis) as $linea) {
             if ($linea['isr_retencion_porcentaje'] !== null) {
-                $suma += (float) $linea['monto_isr_retenido'];
+                $isr += (float) $linea['monto_isr_retenido'];
+                $itbis += (float) ($linea['monto_itbis_retenido'] ?? 0);
             }
         }
-        return round($suma, 2);
+        return ['isr' => round($isr, 2), 'itbis' => round($itbis, 2)];
     }
 
     private static function totalesSinRetencion(array $items, bool $preciosConItbis): array
