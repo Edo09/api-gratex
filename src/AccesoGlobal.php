@@ -32,6 +32,17 @@ require_once __DIR__ . '/ZonaHoraria.php';   // las fechas de api_tokens se escr
  * el login de todos sigue igual. Lo puro (empresaDisponible, sesionPermitida,
  * sesionVencida, empresaPublica, leerEmpresaId) no toca la base: lo prueba
  * tools/test_acceso_global.php.
+ *
+ * Usuario con varias empresas (master.user_tenants, migracion master 028): un usuario de un
+ * cliente que maneja mas de una empresa entra a las suyas con el MISMO selector, sin ningun
+ * poder de soporte. La tabla guarda solo las empresas EXTRA (la de siempre es users.tenant_id:
+ * una fila con ella se ignora) y una sesion fuera de la propia empresa vale con (acceso global
+ * O miembro), empresa disponible y sin pasar HORAS_INACTIVIDAD sin uso. Las lecturas de la
+ * membresia (leerMiembro, esMiembro, tieneEmpresasExtra, empresasDeMiembro) siguen la regla de
+ * leerAcceso: aparte, atrapando cualquier Throwable, null = no se pudo leer (master sin la
+ * 028) con UNA linea de log por proceso, y nadie gana acceso por un error. La cuenta de quien
+ * tiene empresas extra se protege como la de soporte (userModel, RoleModel). Lo puro y las
+ * lecturas de la membresia los prueba tools/test_acceso_multiempresa.php.
  */
 class AccesoGlobal
 {
@@ -52,6 +63,8 @@ class AccesoGlobal
     public const MSG_MISMA_EMPRESA = 'Ya estás en esa empresa.';
     public const MSG_USUARIO_SOPORTE = 'Este usuario es de soporte (entra a todas las empresas): no se puede cambiar ni borrar desde aquí.';
     public const MSG_ROL_SOPORTE = 'El rol de un usuario de soporte no se cambia desde aquí.';
+    public const MSG_USUARIO_MULTIEMPRESA = 'Este usuario entra a más de una empresa: no se puede cambiar ni borrar desde aquí. Pídele el cambio a soporte.';
+    public const MSG_ROL_MULTIEMPRESA = 'El rol de un usuario que entra a más de una empresa no se cambia desde aquí. Pídele el cambio a soporte.';
 
     /**
      * Horas sin uso tras las que una sesion en OTRA empresa (no la del usuario) vence.
@@ -81,15 +94,15 @@ class AccesoGlobal
     /**
      * ¿Vale un token cuya empresa ($empresaSesion) puede no ser la del usuario
      * ($empresaUsuario)? La propia siempre (el caso de todos los usuarios); otra, solo
-     * con acceso global y si esa empresa esta disponible. El vencimiento por
-     * inactividad va aparte (sesionVencida).
+     * con acceso global O siendo miembro de esa empresa (una fila de user_tenants) y si
+     * esa empresa esta disponible. El vencimiento por inactividad va aparte (sesionVencida).
      */
-    public static function sesionPermitida(int $empresaUsuario, int $empresaSesion, bool $accesoGlobal, ?array $filaSesion): bool
+    public static function sesionPermitida(int $empresaUsuario, int $empresaSesion, bool $accesoGlobal, ?array $filaSesion, bool $miembro = false): bool
     {
         if ($empresaSesion === $empresaUsuario) {
             return true;
         }
-        return $accesoGlobal && self::empresaDisponible($filaSesion);
+        return ($accesoGlobal || $miembro) && self::empresaDisponible($filaSesion);
     }
 
     /**
@@ -206,6 +219,85 @@ class AccesoGlobal
         return $lista;
     }
 
+    /**
+     * ¿Esta el usuario en user_tenants para esa empresa? true o false si se pudo leer, null si
+     * no (master sin la 028, o cualquier fallo de la consulta). Quien llama distingue: un false
+     * se puede actuar (revocar la sesion), un null es pasajero o de esquema y no. La fila de la
+     * propia empresa del usuario (users.tenant_id) no cuenta: la tabla guarda solo las extra.
+     *
+     * @param PDO|object $master la conexion del master (un PDO; los tests pasan un doble con prepare)
+     */
+    public static function leerMiembro($master, int $userId, int $tenantId): ?bool
+    {
+        if ($userId <= 0 || $tenantId <= 0) {
+            return false;
+        }
+        try {
+            $st = $master->prepare('SELECT 1 FROM user_tenants ut JOIN users u ON u.id = ut.user_id'
+                . ' WHERE ut.user_id = :u AND ut.tenant_id = :t AND ut.tenant_id <> u.tenant_id LIMIT 1');
+            $st->execute([':u' => $userId, ':t' => $tenantId]);
+            return (int) $st->fetchColumn() === 1;
+        } catch (Throwable $e) {
+            // Cualquier fallo, no solo PDOException: nadie gana el acceso por un error, y el login o la
+            // peticion de los demas no se caen por esto.
+            self::avisarMiembro($e);
+            return null;
+        }
+    }
+
+    /** ¿Es miembro de esa empresa? Solo si se pudo leer y esta (leerMiembro). */
+    public static function esMiembro($master, int $userId, int $tenantId): bool
+    {
+        return self::leerMiembro($master, $userId, $tenantId) === true;
+    }
+
+    /**
+     * ¿Tiene el usuario alguna empresa extra en user_tenants (la que sea, este o no disponible)?
+     * Es lo que vuelve protegida su cuenta y lo que hace que "cerrar sesion" cierre todas las
+     * suyas. Un fallo de lectura da false (con la linea de log de leerMiembro).
+     *
+     * @param PDO|object $master
+     */
+    public static function tieneEmpresasExtra($master, int $userId): bool
+    {
+        if ($userId <= 0) {
+            return false;
+        }
+        try {
+            $st = $master->prepare('SELECT 1 FROM user_tenants ut JOIN users u ON u.id = ut.user_id'
+                . ' WHERE ut.user_id = :u AND ut.tenant_id <> u.tenant_id LIMIT 1');
+            $st->execute([':u' => $userId]);
+            return (int) $st->fetchColumn() === 1;
+        } catch (Throwable $e) {
+            self::avisarMiembro($e);
+            return false;
+        }
+    }
+
+    /**
+     * Las empresas a las que entra un miembro: la suya mas sus extra, solo las disponibles, por
+     * nombre, con lo que se le puede mostrar al cliente (empresaPublica) y 'propia' = es la
+     * empresa de siempre del usuario. Como empresas(): SELECT * y se filtra aqui con
+     * empresaDisponible. No atrapa errores: quien llama (la lista del controller) responde 500.
+     *
+     * @param PDO|object $master
+     * @return list<array{id:int, nombre:string, rnc:string, ambiente:string, propia:bool}>
+     */
+    public static function empresasDeMiembro($master, int $userId, int $empresaUsuario): array
+    {
+        $st = $master->prepare("SELECT * FROM tenants WHERE tipo = 'app' AND activo = 1"
+            . ' AND (id = :propia OR id IN (SELECT tenant_id FROM user_tenants WHERE user_id = :u)) ORDER BY nombre, id');
+        $st->execute([':propia' => $empresaUsuario, ':u' => $userId]);
+        $lista = [];
+        foreach ($st->fetchAll(PDO::FETCH_ASSOC) ?: [] as $fila) {
+            if (!self::empresaDisponible($fila)) {
+                continue;
+            }
+            $lista[] = self::empresaPublica($fila) + ['propia' => (int) $fila['id'] === $empresaUsuario];
+        }
+        return $lista;
+    }
+
     /** Ya se dejo en este proceso la linea del log de la columna que no se pudo leer. */
     private static bool $columnaAvisada = false;
 
@@ -218,5 +310,19 @@ class AccesoGlobal
         self::$columnaAvisada = true;
         error_log('[AccesoGlobal] no se pudo leer users.acceso_global (falta la master 019?): ' . get_class($e) . ': '
             . substr(trim((string) preg_replace('/\s+/', ' ', $e->getMessage())), 0, 300) . '; nadie tiene acceso global');
+    }
+
+    /** Ya se dejo en este proceso la linea del log de la membresia que no se pudo leer. */
+    private static bool $miembroAvisado = false;
+
+    /** UNA linea por proceso cuando user_tenants no se puede leer (lo normal: falta la master 028). */
+    private static function avisarMiembro(Throwable $e): void
+    {
+        if (self::$miembroAvisado) {
+            return;
+        }
+        self::$miembroAvisado = true;
+        error_log('[AccesoGlobal] no se pudo leer user_tenants (falta la master 028?): ' . get_class($e) . ': '
+            . substr(trim((string) preg_replace('/\s+/', ' ', $e->getMessage())), 0, 300) . '; nadie es miembro de otra empresa');
     }
 }
