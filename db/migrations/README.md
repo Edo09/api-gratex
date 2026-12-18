@@ -17,7 +17,7 @@ Migraciones incrementales para DBs de **tenant** (tipo app) **ya desplegados**.
      MySQL.
 - Si la DDL de producción puede no ser la del repo, la migración se escribe
   idempotente: cada cambio se condiciona a `information_schema` y se ejecuta con
-  `PREPARE/EXECUTE` (ver 018, 026, 027, 028, 029, 030, 031, 032, 033, 034, 035, 038, 039, 040, 042, 043, 044 y 045; en el master, 007, 008, 010, 011, 012, 013, 014, 015, 017, 018, 019, 020, 021, 022, 023, 024, 026 y 027).
+  `PREPARE/EXECUTE` (ver 018, 026, 027, 028, 029, 030, 031, 032, 033, 034, 035, 038, 039, 040, 042, 043, 044 y 045; en el master, 007, 008, 010, 011, 012, 013, 014, 015, 017, 018, 019, 020, 021, 022, 023, 024, 026, 027 y 028).
 - En phpMyAdmin, un `SELECT` sobre `information_schema` cambia la base actual a
   `information_schema` para las sentencias que siguen (la 028 falló así el
   2026-10-05: "#1109 - Unknown table 'FACTURAS' in information_schema"). Una
@@ -121,6 +121,13 @@ que ningún otro plan los tome:
   fila general (`INSERT IGNORE`; el bloqueo nace apagado) y no borra nada. Antes o despues de subir el codigo que las
   usa: sin ellas el codigo falla abierto (ni banner ni bloqueo). Reversa: `DROP TABLE cobro_politica_empresa` y
   `DROP TABLE cobro_politica`. No hay migracion de tenant.
+- **Master 028**: `db/master_migrations/028_user_tenants.sql` (2026-12-18). La tabla `user_tenants`: las empresas
+  EXTRA a las que un usuario de un cliente (que maneja mas de una empresa) pasa su sesion con el selector de empresa,
+  con su mismo rol y sin los poderes de soporte (`docs/modules/acceso-global.md`, «Usuario con varias empresas»). La
+  de siempre sigue siendo `users.tenant_id`. Va ANTES de subir el codigo que la lee: sin la tabla nadie es miembro (el
+  login y las sesiones de todos salen como siempre, con una sola linea `[AccesoGlobal]` en el `error_log`) y no se
+  revoca ningun token. Solo crea la tabla. Reversa: `DROP TABLE user_tenants`. No hay migracion de tenant: nada que
+  correr en las bases de las empresas.
 - **Tenant 039**: `db/migrations/039_clients_lista_precio.sql` (2026-11-18). Agrega la
   columna `clients.lista_precio` (la lista de precio por defecto del cliente, 1 a 4;
   NULL = preguntar cada vez). Toma la 039 porque la 036 es de Express, la 037 del plan

@@ -30,6 +30,8 @@
 -- La 026 (el contador mensual de lecturas de facturas por foto) crea la tabla ia_lectura_uso: su fila dice APLICADA con la tabla y sus 6 columnas.
 -- La 027 (los ajustes del aviso de vencimiento y del bloqueo de emision de los tenants app) crea las tablas cobro_politica y
 -- cobro_politica_empresa: su fila dice APLICADA con las dos y sus 9 columnas cada una.
+-- La 028 (el usuario de un cliente que entra a mas de una empresa) crea la tabla user_tenants: su fila dice APLICADA con la tabla,
+-- sus 3 columnas y sus 2 FK.
 --
 -- Solo mira information_schema: funciona aunque falte una tabla entera.
 -- =============================================================================
@@ -179,6 +181,12 @@ FROM (
           WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'cobro_politica') = 9
          AND (SELECT COUNT(*) FROM information_schema.COLUMNS
               WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'cobro_politica_empresa') = 9
+  UNION ALL
+  SELECT '028', '028_user_tenants.sql', 'tabla user_tenants (las empresas extra a las que entra un usuario de un cliente, 3 columnas y 2 FK)',
+         (SELECT COUNT(*) FROM information_schema.COLUMNS
+          WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'user_tenants') = 3
+         AND (SELECT COUNT(*) FROM information_schema.REFERENTIAL_CONSTRAINTS
+              WHERE CONSTRAINT_SCHEMA = DATABASE() AND CONSTRAINT_NAME IN ('user_tenants_user_fk', 'user_tenants_tenant_fk')) = 2
 ) m
 ORDER BY m.migracion;
 

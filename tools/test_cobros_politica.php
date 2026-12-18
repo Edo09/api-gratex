@@ -187,8 +187,8 @@ wa_chk("verificar_migraciones_master.sql: la fila '027' cuenta 9 columnas en cad
 wa_chk('verificar_migraciones_master.sql: la cabecera nombra la 027',
     preg_match('/\A(?:--[^\n]*\n)+/', $verificador, $cabecera) === 1 && str_contains($cabecera[0], 'La 027'));
 $readme = $leer('db/migrations/README.md');
-wa_chk('README de migraciones: trae la entrada «Master 027» y su lista de idempotentes termina en 024, 026 y 027',
-    str_contains($readme, '**Master 027**') && str_contains($readme, 'en el master, 007, 008, 010, 011, 012, 013, 014, 015, 017, 018, 019, 020, 021, 022, 023, 024, 026 y 027'));
+wa_chk('README de migraciones: trae la entrada «Master 027» y su lista de idempotentes termina en 026, 027 y 028',
+    str_contains($readme, '**Master 027**') && str_contains($readme, 'en el master, 007, 008, 010, 011, 012, 013, 014, 015, 017, 018, 019, 020, 021, 022, 023, 024, 026, 027 y 028'));
 $docEsquema = $leer('docs/database/schema.md');
 wa_chk('docs/database/schema.md: nombra las dos tablas',
     str_contains($docEsquema, '`cobro_politica`') && str_contains($docEsquema, '`cobro_politica_empresa`'));

@@ -30,6 +30,7 @@ Fuente: `db/master_schema.sql`. Solo routing, auth y datos globales.
 | `tenants` | Registro de cada empresa: `tipo` (app/integración), key+secret, credenciales DB cifradas, cert, ambiente, branding |
 | `users` | Usuarios de login (+ `tenant_id`); email único global |
 | `api_tokens` | Tokens de sesión (+ `tenant_id`); FK a `users` |
+| `user_tenants` | Las empresas **extra** a las que un usuario de un cliente (que maneja más de una empresa) pasa su sesión con el selector de empresa: una fila por usuario y empresa; la de siempre es `users.tenant_id` y una fila con ella se ignora. FK a `users` y a `tenants` con CASCADE. Solo por SQL; el usuario con filas no se edita, borra ni cambia de rol desde la app y no abre Cobros de tenants (master_migration 028, ver [../modules/acceso-global.md](../modules/acceso-global.md)) |
 | `landing_carousel` / `landing_services` | Contenido de marketing (global) |
 | `auth_seeds` / `auth_tokens_emitidos` | Flujo semilla/token DGII entrante (global, antes de resolver tenant) |
 | `ecf_integracion_backup` | Respaldo de e-CF emitidos por tenants `integracion` (sin DB propia), con el último estado de la DGII y el motivo de un rechazo (master_migrations/014) |
@@ -126,7 +127,7 @@ Fuente: `db/tenant_schema.sql` (snapshot consolidado, base + migraciones 001–0
 | `token_hash` | varchar(64) | UNIQUE, sha256 del token |
 | `created_at` / `last_used` | datetime | `last_used` se actualiza en cada validación |
 | `is_active` | tinyint(1) | default 1 |
-| `tenant_id` | int | tenant del token = empresa de la sesión (sin huevo-gallina). Es el de `users.tenant_id`, salvo en un usuario con `acceso_global`, que puede tener sesiones en otras empresas |
+| `tenant_id` | int | tenant del token = empresa de la sesión (sin huevo-gallina). Es el de `users.tenant_id`, salvo en un usuario con `acceso_global` o con filas en `user_tenants`, que puede tener sesiones en otras empresas |
 
 ---
 
@@ -376,6 +377,9 @@ ncf_sequences / emisor_config / ecf_recibidos / proveedores / conduce_secuencia 
 
 En master: `users 1───* api_tokens` (FK CASCADE); `tenants` referenciado por `tenant_id`
 (int suelto, sin FK cross-DB).
+
+En master: `users 1───* user_tenants` y `tenants 1───* user_tenants` (FK CASCADE, master_migration 028): las empresas
+extra a las que entra un usuario de un cliente.
 
 ---
 

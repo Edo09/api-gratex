@@ -114,6 +114,23 @@ CREATE TABLE IF NOT EXISTS api_tokens (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ----------------------------------------------------------------------------
+-- user_tenants — las empresas EXTRA a las que un usuario de un cliente (que maneja mas
+-- de una empresa) pasa su sesion con el selector de empresa (GET /api/auth/empresas y
+-- POST /api/auth/empresa), con su mismo rol y sin los poderes de soporte. La empresa de
+-- siempre del usuario sigue siendo users.tenant_id: una fila con ella se ignora. Solo se
+-- da y se quita por SQL en el master. Ver master_migrations/028 y docs/modules/acceso-global.md.
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS user_tenants (
+  user_id    INT      NOT NULL,
+  tenant_id  INT      NOT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (user_id, tenant_id),
+  KEY idx_user_tenants_tenant (tenant_id),
+  CONSTRAINT user_tenants_user_fk FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE,
+  CONSTRAINT user_tenants_tenant_fk FOREIGN KEY (tenant_id) REFERENCES tenants (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
 -- landing_carousel / landing_services — contenido de marketing global (no per-cliente)
 -- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS landing_carousel (
