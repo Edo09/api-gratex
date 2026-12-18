@@ -132,9 +132,12 @@ class facturaModel
     /**
      * Get full item details for a factura
      * @param int $factura_id Factura ID
+     * @param bool $estricto true: un fallo de lectura se propaga (PDOException) en vez de devolver [].
+     *                       Lo usa updateFacturaSimple para el Subtotal de los cargos y abonos: con [] el
+     *                       Total quedaria en solo los cargos y se guardaria asi.
      * @return array Array of items with id, description, amount, quantity, subtotal
      */
-    public function getFacturaItems($factura_id)
+    public function getFacturaItems($factura_id, bool $estricto = false)
     {
         try {
             // SELECT *: trae isr_retencion_porcentaje e isr_retenido (migracion 044) cuando la base los
@@ -144,6 +147,9 @@ class facturaModel
             $stmt->execute([':factura_id' => $factura_id]);
             return $stmt->fetchAll();
         } catch (PDOException $e) {
+            if ($estricto) {
+                throw $e;
+            }
             return [];
         }
     }
@@ -889,11 +895,14 @@ class facturaModel
 
     /**
      * Cargos y abonos guardados de una factura simple: [concepto => monto] (el monto como texto
-     * DECIMAL; la retencion es el monto calculado). Lee con su propio try/catch: una base sin la
-     * migracion 045 (o un fallo de lectura) devuelve [] y deja una linea en el log, y la factura se
-     * sigue leyendo; no la rompe.
+     * DECIMAL; la retencion es el monto calculado). Una base sin la migracion 045 (la tabla no existe)
+     * devuelve [] y deja una linea en el log: la factura se sigue leyendo, sin cargos. CUALQUIER OTRO
+     * fallo de lectura se propaga: devolver [] por un corte de la base mostraria la factura sin sus cargos
+     * y la siguiente edicion los borraria (la pantalla manda la llave `ajustes` en ceros). Quien llama lo
+     * recoge: getFacturaSimple devuelve null y updateFacturaSimple contesta con su mensaje de error.
      *
      * @return array<string,string>
+     * @throws PDOException si la lectura falla por otra razon que la tabla ausente
      */
     public function getAjustesSimple(int $facturaId): array
     {
@@ -904,9 +913,20 @@ class facturaModel
             $stmt->execute([':id' => $facturaId]);
             return $stmt->fetchAll(PDO::FETCH_KEY_PAIR);
         } catch (PDOException $e) {
+            if (!self::esTablaInexistente($e)) {
+                throw $e;
+            }
             error_log('[facturas] no se pudieron leer los cargos y abonos de la factura simple ' . $facturaId . ': ' . $e->getMessage());
             return [];
         }
+    }
+
+    /** true si $e es el "la tabla no existe" de MySQL (SQLSTATE 42S02, error 1146): una base sin la migracion. */
+    private static function esTablaInexistente(PDOException $e): bool
+    {
+        return ($e->errorInfo[0] ?? null) === '42S02'
+            || (int) ($e->errorInfo[1] ?? 0) === 1146
+            || str_contains($e->getMessage(), 'SQLSTATE[42S02]');
     }
 
     /**
@@ -1101,7 +1121,7 @@ class facturaModel
             }
 
             if ($quedan !== null) {
-                $subtotal = $this->sumSimpleTotal($replaceItems ? $items : $this->getFacturaItems($id));
+                $subtotal = $this->sumSimpleTotal($replaceItems ? $items : $this->getFacturaItems($id, true));
                 $totalesAjustes = FacturaSimpleAjustes::totales($subtotal, $quedan);
                 $errorAbono = FacturaSimpleAjustes::errorAbono($totalesAjustes);
                 if ($errorAbono !== null) {
@@ -1114,7 +1134,7 @@ class facturaModel
                 $total = $this->sumSimpleTotal($items);
             } elseif ($teniaAjustes) {
                 // Se quitan los cargos de una factura que no cambia de lineas: el Total vuelve a ser la suma de las lineas.
-                $total = $this->sumSimpleTotal($this->getFacturaItems($id));
+                $total = $this->sumSimpleTotal($this->getFacturaItems($id, true));
             } else {
                 $total = (float) $row['total'];
             }

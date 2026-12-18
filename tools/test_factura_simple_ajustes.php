@@ -356,6 +356,8 @@ $filaGuardada = static fn(string $total): array => [
     'client_id' => null, 'client_name' => 'Cliente de prueba', 'NCF' => null, 'tipo_pago' => 1, 'dias_credito' => null, 'total' => $total,
 ];
 $errorTabla = static fn(): PDOException => new PDOException("SQLSTATE[42S02]: Base table or view not found: 1146 Table 'tenant.factura_ajustes' doesn't exist");
+// Un corte de la base: un fallo de lectura que NO es la tabla ausente.
+$corte = static fn(): PDOException => new PDOException('SQLSTATE[HY000]: General error: 2006 MySQL server has gone away');
 
 // --- crear ---
 fs_empresa('ferreteria');
@@ -460,6 +462,39 @@ $r = fs_modelo($c)->updateFacturaSimple(7, ['ajustes' => FacturaSimpleAjustes::n
 wa_chk('U7: un abono de mas se rechaza antes de abrir la transaccion',
     ($r[0] ?? null) === 'error' && str_contains((string) ($r[1] ?? ''), 'El abono (RD$ 200,000.00)') && $c->contar('begin') === 0, $r);
 
+// Lineas nuevas sin la llave que dejan el abono guardado por encima de lo adeudado: se rechaza y no se escribe nada.
+$nadaEscrito = static fn(FsConexionFalsa $c): bool => $c->ejecutadas('UPDATE facturas SET') === [] && $sinEscrituras($c) && $c->contar('begin') === 0;
+$c = $armar('90000.00', true);
+$c->filas['FROM factura_ajustes'] = [['concepto' => 'abono', 'monto' => '100000.00'], ['concepto' => 'retencion_isr', 'monto' => '5900.00']];
+$r = fs_modelo($c)->updateFacturaSimple(7, ['items' => [['description' => 'Tubo', 'quantity' => 1, 'amount' => 90000, 'unidad_medida' => '43']]]);
+wa_chk('U8: lineas nuevas sin la llave que dejan el abono guardado sobre lo adeudado: se rechaza antes de la transaccion y no se escribe nada',
+    ($r[0] ?? null) === 'error'
+    && str_contains((string) ($r[1] ?? ''), 'El abono (RD$ 100,000.00) no puede ser mayor que lo adeudado (RD$ 85,500.00)')
+    && $nadaEscrito($c), $r);
+
+// Un corte al leer lo guardado no se disfraza de "sin cargos" ni de "sin lineas": error llano y nada escrito.
+$noGuardo = ['error', 'No se pudieron guardar los cambios de la factura. Inténtalo de nuevo y, si sigue pasando, avisa a soporte.'];
+$c = $armar('130000.00', true);
+$c->errores['FROM factura_ajustes'] = $corte();
+[$r] = wa_con_log(static fn() => fs_modelo($c)->updateFacturaSimple(7, ['ajustes' => FacturaSimpleAjustes::normalizar([])]));
+wa_chk('U9: la llave en ceros con un corte al leer los cargos guardados: error llano y nada escrito (un corte no borra cargos)',
+    $r === $noGuardo && $nadaEscrito($c), [$r, $c->llamadas]);
+$c = $armar('130000.00', true);
+$c->errores['FROM factura_ajustes'] = $corte();
+[$r] = wa_con_log(static fn() => fs_modelo($c)->updateFacturaSimple(7, ['items' => [['description' => 'Tubo', 'quantity' => 1, 'amount' => 100000, 'unidad_medida' => '43']]]));
+wa_chk('U9b: lineas nuevas sin la llave con un corte al leer los cargos guardados: error llano y nada escrito (no se guarda el Total sin cargos)',
+    $r === $noGuardo && $nadaEscrito($c), [$r, $c->llamadas]);
+$c = $armar('118000.00', false);
+$c->errores['FROM factura_items WHERE factura_id'] = $corte();
+[$r] = wa_con_log(static fn() => fs_modelo($c)->updateFacturaSimple(7, ['ajustes' => FacturaSimpleAjustes::normalizar(['mano_obra' => 5000])]));
+wa_chk('U10: cargos nuevos sin lineas en el cuerpo y un corte al leer las guardadas: error llano (no se guarda un Total de solo cargos)',
+    $r === $noGuardo && $nadaEscrito($c), [$r, $c->llamadas]);
+$c = $armar('130000.00', true);
+$c->errores['FROM factura_items WHERE factura_id'] = $corte();
+[$r] = wa_con_log(static fn() => fs_modelo($c)->updateFacturaSimple(7, ['ajustes' => FacturaSimpleAjustes::normalizar([])]));
+wa_chk('U10b: quitar los cargos sin lineas en el cuerpo y un corte al leer las guardadas: error llano y los cargos siguen',
+    $r === $noGuardo && $nadaEscrito($c), [$r, $c->llamadas]);
+
 fs_empresa('estandar');
 $c = $armar('118000.00', false);
 fs_modelo($c)->updateFacturaSimple(7, ['items' => [['description' => 'Tubo', 'quantity' => 1, 'amount' => 90000, 'unidad_medida' => '43']]]);
@@ -484,6 +519,33 @@ $c->errores['FROM factura_ajustes'] = $errorTabla();
 [$f, , $log] = wa_con_log(static fn() => fs_modelo($c)->getFacturaSimple(7));
 wa_chk('G1c: si falta la tabla la factura se lee igual, con ajustes {}, y queda una linea en el log',
     is_array($f) && json_encode($f['ajustes'] ?? null) === '{}' && count($f['items'] ?? []) === 1 && str_contains($log, 'cargos y abonos'), [$f, $log]);
+$c = $armar('130000.00', true);
+$c->errores['FROM factura_ajustes'] = $corte();
+$f = fs_modelo($c)->getFacturaSimple(7);
+wa_chk('G1d: un corte al leer los cargos no se muestra como "sin cargos": getFacturaSimple devuelve null y no una factura con ajustes {}',
+    $f === null, $f);
+foreach (['un corte de la base' => $corte(), 'un interbloqueo' => new PDOException('SQLSTATE[40001]: Serialization failure: 1213 Deadlock found when trying to get lock')] as $que => $e) {
+    $c = $armar('130000.00', true);
+    $c->errores['FROM factura_ajustes'] = $e;
+    $propaga = false;
+    try {
+        fs_modelo($c)->getAjustesSimple(7);
+    } catch (PDOException) {
+        $propaga = true;
+    }
+    wa_chk("G1e: getAjustesSimple propaga el fallo que no es la tabla ausente ($que)", $propaga);
+}
+$conInfo = static function (string $mensaje, array $info): PDOException {
+    $e = new PDOException($mensaje);
+    $e->errorInfo = $info;
+    return $e;
+};
+foreach (['el texto de MySQL' => $errorTabla(), 'SQLSTATE 42S02 en errorInfo' => $conInfo('otro texto', ['42S02', 1146, 'x']), 'error 1146 en errorInfo' => $conInfo('otro texto', ['HY000', 1146, 'x'])] as $como => $e) {
+    $c = $armar('130000.00', true);
+    $c->errores['FROM factura_ajustes'] = $e;
+    [$filas, , $log] = wa_con_log(static fn() => fs_modelo($c)->getAjustesSimple(7));
+    wa_chk("G1f: la tabla ausente ($como) se lee como sin cargos y deja una linea en el log", $filas === [] && str_contains($log, 'cargos y abonos'), [$filas, $log]);
+}
 fs_empresa('estandar');
 $c = $armar('118000.00', false);
 $f = fs_modelo($c)->getFacturaSimple(7);
