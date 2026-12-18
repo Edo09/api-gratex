@@ -3,8 +3,9 @@
 // Ruta: /api/branding (requiere token; el tenant sale SIEMPRE del token,
 // nunca del body).
 //   GET    /api/branding          -> branding actual + plantillas disponibles
-//                                    + cotizacion_formato, pos_enabled e
-//                                    inventario_estricto (solo lectura)
+//                                    + cotizacion_formato, pos_enabled,
+//                                    inventario_estricto y factura_simple_ajustes
+//                                    (solo lectura)
 //   PUT    /api/branding          -> {template?, accent_color?} (422 si invalido)
 //   POST   /api/branding/logo     -> multipart campo "logo" (png/jpg, max 2 MB)
 //   DELETE /api/branding/logo     -> elimina el logo (vuelve al global)
@@ -25,6 +26,7 @@ require_once __DIR__ . '/../Middleware/AuthMiddleware.php';
 require_once __DIR__ . '/../MasterDatabase.php';
 require_once __DIR__ . '/../Utils/Pdf/BrandingResolver.php';
 require_once __DIR__ . '/../Utils/LogoStorage.php';
+require_once __DIR__ . '/../Utils/FacturaSimpleAjustes.php';
 
 $auth = new AuthMiddleware();
 $tenantId = null;
@@ -124,6 +126,14 @@ function brCurrent(int $tenantId): array
         // acepta. Sin la columna (013 sin correr), nadie lo tiene.
         'inventario_estricto' => ($tenant['tipo'] ?? 'app') === 'app'
             && (int) ($tenant['inventario_estricto'] ?? 0) === 1,
+        // Cargos y abonos en la factura simple (migracion 045, FacturaSimpleAjustes): el grupo «Cargos y abonos» de la
+        // cotizacion de Ferreteria, tambien en la factura. El front solo lo muestra si lee esto en true; el API los guarda
+        // solo para estas empresas (y da 422 a las demas), asi que el orden de despliegue entre el API y la web no importa.
+        // Sale de la misma fila de master que TenantResolver::current(), de donde el modelo decide si lee y escribe
+        // factura_ajustes: solo empresas tipo 'app' con la hoja de cotizacion 'ferreteria'. Sin la columna (011 sin correr),
+        // nadie lo tiene.
+        'factura_simple_ajustes' => ($tenant['tipo'] ?? 'app') === 'app'
+            && FacturaSimpleAjustes::habilitadoParaFormato($tenant['cotizacion_formato'] ?? null),
     ];
 }
 

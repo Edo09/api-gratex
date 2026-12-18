@@ -491,4 +491,53 @@ wa_chk('G2: una empresa sin la hoja recibe la factura exactamente como antes: si
     is_array($f) && !array_key_exists('ajustes', $f) && !$c->nombra('factura_ajustes'), $f);
 fs_empresa(null);
 
+// ---------------------------------------------------------------------------
+// D) Controlador y bandera de GET /api/branding
+// ---------------------------------------------------------------------------
+echo "\n== D) Controlador y bandera de branding ==\n";
+// El controlador corre al incluirlo (lee la peticion y contesta), asi que sus pasos se revisan en el texto,
+// como hace test_write_ahead_puro.php con el modelo; la logica que decide vive en FacturaSimpleAjustes (seccion A).
+$leerFuente = static fn(string $ruta): string => str_replace("\r\n", "\n", (string) file_get_contents(__DIR__ . '/../' . $ruta));
+$ctl = $leerFuente('src/Controllers/facturaSimpleController.php');
+wa_chk("D1: el controlador requiere FacturaSimpleAjustes", str_contains($ctl, "require_once __DIR__ . '/../Utils/FacturaSimpleAjustes.php';"));
+wa_chk('D2: fsRevisarAjustes se define una vez y se llama tres veces (vista previa, POST y PUT)',
+    substr_count($ctl, 'function fsRevisarAjustes(') === 1 && substr_count($ctl, '= fsRevisarAjustes(') === 3,
+    [substr_count($ctl, 'function fsRevisarAjustes('), substr_count($ctl, '= fsRevisarAjustes(')]);
+wa_chk('D3: la vista previa y el PUT le pasan la factura guardada ($previa); el POST no tiene',
+    substr_count($ctl, '= fsRevisarAjustes($body, $facturaModel, $previa);') === 2
+    && substr_count($ctl, '= fsRevisarAjustes($body, $facturaModel);') === 1);
+wa_chk('D4: una sola llamada a FacturaSimpleAjustes::revisar (dentro del ayudante), que responde 422 con su mensaje',
+    substr_count($ctl, 'FacturaSimpleAjustes::revisar(') === 1 && str_contains($ctl, "fsRespond(false, \$revision['error'], 422);"));
+$posiciones = [];
+$desde = 0;
+while (($p = strpos($ctl, '= fsRevisarAjustes(', $desde)) !== false) {
+    $posiciones[] = $p;
+    $desde = $p + 1;
+}
+wa_chk('D5: el POST y el PUT juzgan los cargos y abonos ANTES de guardar',
+    count($posiciones) === 3
+    && $posiciones[1] < strpos($ctl, '->createFacturaSimple(')
+    && $posiciones[2] < strpos($ctl, '->updateFacturaSimple('), $posiciones);
+wa_chk('D6: la vista previa pone los ajustes y el Total de la revision en la factura que dibuja',
+    str_contains($ctl, "\$factura['ajustes'] = \$revision['ajustes'];") && str_contains($ctl, "\$revision['totales']['total']"));
+wa_chk('D7: el cuerpo que llega al modelo lleva los ajustes normalizados (o sin la llave)',
+    substr_count($ctl, 'FacturaSimpleAjustes::aplicarAlCuerpo(') === 1);
+
+$normalizados = FacturaSimpleAjustes::normalizar(['mano_obra' => '5', 'retencion_isr' => true]);
+$conAjustes = FacturaSimpleAjustes::aplicarAlCuerpo(['ajustes' => ['mano_obra' => '5', 'retencion_isr' => true], 'x' => 1],
+    ['ok' => true, 'ajustes' => $normalizados, 'totales' => null]);
+wa_chk('aplicarAlCuerpo: con la llave y la hoja, deja el conjunto normalizado (numeros y casilla booleana)',
+    $conAjustes === ['ajustes' => $normalizados, 'x' => 1], $conAjustes);
+$sinHoja = FacturaSimpleAjustes::aplicarAlCuerpo(['ajustes' => ['mano_obra' => 0], 'x' => 1], ['ok' => true, 'ajustes' => null, 'totales' => null]);
+wa_chk('aplicarAlCuerpo: con la llave en una empresa sin la hoja, la quita', $sinHoja === ['x' => 1], $sinHoja);
+$sinLlave = FacturaSimpleAjustes::aplicarAlCuerpo(['x' => 1], ['ok' => true, 'ajustes' => $normalizados, 'totales' => null]);
+wa_chk('aplicarAlCuerpo: sin la llave no agrega nada (el modelo conserva lo guardado)', $sinLlave === ['x' => 1], $sinLlave);
+
+$br = $leerFuente('src/Controllers/brandingController.php');
+wa_chk("D8: branding requiere FacturaSimpleAjustes y devuelve factura_simple_ajustes",
+    str_contains($br, "require_once __DIR__ . '/../Utils/FacturaSimpleAjustes.php';") && str_contains($br, "'factura_simple_ajustes' =>"));
+wa_chk("D9: la bandera sale de la hoja de cotizacion de la empresa y solo para las de tipo app",
+    str_contains($br, "FacturaSimpleAjustes::habilitadoParaFormato(\$tenant['cotizacion_formato'] ?? null)")
+    && preg_match("/'factura_simple_ajustes' => \(\\\$tenant\['tipo'\] \?\? 'app'\) === 'app'\s+&& FacturaSimpleAjustes::habilitadoParaFormato/", $br) === 1);
+
 wa_fin();

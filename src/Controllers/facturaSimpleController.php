@@ -28,6 +28,14 @@
 // se rechaza con 422, codigo LINEA_SIN_PRODUCTO y data.lineas (cuales), antes de guardar
 // nada. El PUT tolera la linea escrita que la factura ya tenia y no se toco.
 //
+// Cargos y abonos (migracion 045, FacturaSimpleAjustes): las empresas con la hoja de cotizacion «ferreteria»
+// mandan en POST, PUT y la vista previa `ajustes: {cargos_bancarios, manejo_bancario, mano_obra, abono,
+// retencion_isr: bool}`, el grupo «Cargos y abonos» de su cotizacion (sin descuento ni ITBIS aparte). El
+// Total que se guarda es Subtotal + cargos + manejo + mano de obra y el `total` del cuerpo se ignora; la
+// retencion (5% del Subtotal) y el abono no lo cambian, y el abono no puede pasar de lo adeudado (422). En el
+// PUT, sin la llave se conservan los guardados y con ella se reemplazan; el GET devuelve `ajustes` como
+// objeto. Las demas empresas pueden mandar la llave en ceros (se ignora); con un monto, 422.
+//
 // ?formato=pos (o 80mm/tirilla) devuelve la tirilla termica de 80 mm en vez de
 // la hoja carta; pos76 y pos72, la de ese ancho. Mismo contenido, otro papel.
 // Con format=datos, en vez del PDF de la tirilla devuelve sus datos para
@@ -42,6 +50,7 @@ require_once __DIR__ . '/../Models/facturaModel.php';
 require_once __DIR__ . '/../Models/clientModel.php';
 require_once __DIR__ . '/../Middleware/AuthMiddleware.php';
 require_once __DIR__ . '/../AuditLogger.php';
+require_once __DIR__ . '/../Utils/FacturaSimpleAjustes.php';
 
 $facturaModel = new facturaModel();
 $clientModel = new clientModel();
@@ -106,6 +115,37 @@ function fsRespondSinProducto(array $rechazo): void
 {
     http_response_code(422);
     echo json_encode(VentaSoloProductos::cuerpo($rechazo));
+}
+
+/**
+ * Cargos y abonos del cuerpo (POST, PUT y vista previa): FacturaSimpleAjustes::revisar con lo que este
+ * controlador sabe: si la empresa tiene el grupo (hoja de Ferreteria), lo guardado de la factura que se edita
+ * ($previa: sus ajustes y sus lineas) y el Subtotal de las lineas del cuerpo, o el de las guardadas si el cuerpo
+ * no trae las suyas.
+ *
+ * Con un cuerpo no valido responde el 422 y devuelve null: quien llama corta. Si no, deja en $body los ajustes
+ * normalizados (o sin la llave, si la empresa no los usa) y devuelve la revision.
+ *
+ * @return array{ok:true,ajustes:?array,totales:?array}|null
+ */
+function fsRevisarAjustes(array &$body, facturaModel $facturaModel, ?array $previa = null): ?array
+{
+    $revision = FacturaSimpleAjustes::revisar(
+        $body,
+        FacturaSimpleAjustes::habilitado(),
+        $previa['ajustes'] ?? null,
+        static fn(): float => $facturaModel->sumSimpleTotal(
+            isset($body['items']) && is_array($body['items'])
+                ? $facturaModel->normalizeSimpleItems($body['items'])
+                : ($previa['items'] ?? [])
+        )
+    );
+    if (!$revision['ok']) {
+        fsRespond(false, $revision['error'], 422);
+        return null;
+    }
+    $body = FacturaSimpleAjustes::aplicarAlCuerpo($body, $revision);
+    return $revision;
 }
 
 /**
@@ -316,13 +356,19 @@ function fsHandlePreview(clientModel $clientModel, facturaModel $facturaModel): 
     // mostrar una linea que despues no se deja guardar, ni negarse a mostrar
     // una que si. Al editar, el front manda factura_id y las lineas se juzgan
     // contra las guardadas, igual que en el PUT.
-    $previas = [];
+    $previa = null;
     if (isset($body['factura_id']) && is_numeric($body['factura_id']) && (int) $body['factura_id'] > 0) {
-        $previas = $facturaModel->getFacturaSimple((int) $body['factura_id'])['items'] ?? [];
+        $previa = $facturaModel->getFacturaSimple((int) $body['factura_id']);
     }
-    $errorCantidad = $facturaModel->problemaCantidadesSimples($body['items'], $previas);
+    $errorCantidad = $facturaModel->problemaCantidadesSimples($body['items'], $previa['items'] ?? []);
     if ($errorCantidad !== null) {
         fsRespond(false, $errorCantidad, 422);
+        return;
+    }
+    // Cargos y abonos: los mismos que juzga el guardado (ver FacturaSimpleAjustes), para que la vista previa no
+    // muestre un documento que despues no se deja guardar.
+    $revision = fsRevisarAjustes($body, $facturaModel, $previa);
+    if ($revision === null) {
         return;
     }
 
@@ -345,6 +391,10 @@ function fsHandlePreview(clientModel $clientModel, facturaModel $facturaModel): 
     $total = isset($body['total']) && $body['total'] !== ''
         ? (float) $body['total']
         : array_reduce($items, static fn($c, $it) => $c + $it['subtotal'], 0.0);
+    // Con cargos o abonos el Total es el del servidor (Subtotal + cargos + manejo + mano de obra), como al guardar.
+    if ($revision['totales'] !== null) {
+        $total = $revision['totales']['total'];
+    }
 
     $factura = [
         'no_factura'   => $body['no_factura'] ?? 'PREVIEW',
@@ -359,6 +409,9 @@ function fsHandlePreview(clientModel $clientModel, facturaModel $facturaModel): 
         'company_name' => $client['company_name'] ?? ($body['client_name'] ?? null),
         'items'        => $items,
     ];
+    if ($revision['ajustes'] !== null) {
+        $factura['ajustes'] = $revision['ajustes'];
+    }
 
     // ?formato=pos (80 mm), pos76 o pos72 -> tirilla termica de ese ancho; por
     // defecto, la hoja carta. true = diseño NCF, sin timbre ni etiquetas de e-CF.
@@ -539,6 +592,12 @@ switch ($_SERVER['REQUEST_METHOD']) {
             fsRespond(false, $errorCantidad, 422);
             break;
         }
+        // Cargos y abonos (solo las empresas con la hoja de Ferreteria; ver FacturaSimpleAjustes): su forma, que el
+        // abono no pase de lo adeudado y que una empresa sin el grupo no los mande. Deja $body con los ajustes normalizados.
+        $revision = fsRevisarAjustes($body, $facturaModel);
+        if ($revision === null) {
+            break;
+        }
         // Con el bloqueo de ventas sin existencia encendido solo se vende lo que esta en el catalogo: una linea
         // escrita no mueve el inventario (ver VentaSoloProductos). Antes de resolver el usuario y de guardar.
         $sinProducto = fsRevisarSoloProductos($body['items']);
@@ -651,6 +710,12 @@ switch ($_SERVER['REQUEST_METHOD']) {
             : null;
         if ($errorCantidad !== null) {
             fsRespond(false, $errorCantidad, 422);
+            break;
+        }
+        // Cargos y abonos: con la llave `ajustes` el conjunto se reemplaza; sin ella se conservan los guardados
+        // ($previa) y el abono se vuelve a juzgar contra el Subtotal de ahora (ver FacturaSimpleAjustes::revisar).
+        $revision = fsRevisarAjustes($body, $facturaModel, $previa);
+        if ($revision === null) {
             break;
         }
         // Solo productos del catalogo (ver VentaSoloProductos), cuando el PUT reemplaza las lineas: sin `items` no

@@ -319,6 +319,26 @@ final class FacturaSimpleAjustes
     }
 
     /**
+     * El cuerpo que llega al modelo: con la llave `ajustes`, el conjunto normalizado de la revision (o sin
+     * la llave, si la empresa no tiene el grupo); sin la llave no se agrega nada: el modelo conserva lo guardado.
+     *
+     * @param array<string,mixed> $body
+     * @param array{ok:true,ajustes:?array,totales:?array} $revision salida de revisar()
+     * @return array<string,mixed>
+     */
+    public static function aplicarAlCuerpo(array $body, array $revision): array
+    {
+        if (array_key_exists('ajustes', $body)) {
+            if ($revision['ajustes'] === null) {
+                unset($body['ajustes']);
+            } else {
+                $body['ajustes'] = $revision['ajustes'];
+            }
+        }
+        return $body;
+    }
+
+    /**
      * Las filas de totales del papel y de la tirilla, como las dibujan todas las
      * plantillas: [etiqueta, valor, esTotal]. Solo las filas con valor: Subtotal,
      * cargos bancarios, manejo bancario, mano de obra, Total (negrita), Retencion
