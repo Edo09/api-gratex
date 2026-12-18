@@ -121,8 +121,8 @@ retención llega como booleano `retencion_isr` y los conceptos son los de la cot
 - **API.** `POST` y `PUT /api/facturas-simples` aceptan `ajustes` con la forma de la cotización.
   En el `PUT`, sin la llave `ajustes` se conservan los guardados (y el total se recalcula con las
   líneas nuevas); con la llave se reemplaza el conjunto completo. Si la factura tiene ajustes, el
-  servidor calcula el `total` e ignora el que mande el cliente. `GET` y la vista previa devuelven
-  `ajustes` y los totales calculados.
+  servidor calcula el `total` e ignora el que mande el cliente. `GET` devuelve `ajustes` (y
+  `total` ya es el Total guardado); la vista previa calcula el Total con los mismos `ajustes`.
 - **Papel y tirilla.** `EcfDocumento::filasTotales()` agrega, para una factura simple con ajustes,
   las filas con valor: cargos bancarios, manejo bancario, mano de obra, Total, «Retención 5%»
   (negativa), «Abono» (negativa) y «Restante». Sin ajustes salen las dos filas de hoy.
