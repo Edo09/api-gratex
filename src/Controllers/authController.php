@@ -121,15 +121,17 @@ switch ($_SERVER['REQUEST_METHOD']) {
                             'message' => $respuesta_revoke[1]
                         ];
                         // "Cerrar sesion" de la app manda {todas:true}. Para un usuario de
-                        // soporte (acceso global) cierra TODAS sus sesiones: cada cambio de
-                        // empresa abrio una nueva y dejo la anterior viva. Para cualquier
-                        // otro usuario no cambia nada (sus otros equipos siguen), y el
-                        // signout del POS, que no lo manda, tampoco.
+                        // soporte (acceso global) o con varias empresas (user_tenants) cierra
+                        // TODAS sus sesiones: cada cambio de empresa abrio una nueva y dejo la
+                        // anterior viva. Para cualquier otro usuario no cambia nada (sus otros
+                        // equipos siguen), y el signout del POS, que no lo manda, tampoco.
                         $otras = 0;
+                        $soporteSalida = false;
                         $userIdSalida = (int) ($validation['user_id'] ?? 0);
                         if (is_object($_POST) && !empty($_POST->todas) && $userIdSalida > 0
-                            && $authModel->tieneAccesoGlobal($userIdSalida)) {
+                            && $authModel->tieneAccesoOtrasEmpresas($userIdSalida)) {
                             $otras = $authModel->cerrarTodasLasSesiones($userIdSalida);
+                            $soporteSalida = $authModel->tieneAccesoGlobal($userIdSalida);
                         }
                         AuditLogger::authEvent([
                             'action'             => 'LOGOUT',
@@ -138,7 +140,8 @@ switch ($_SERVER['REQUEST_METHOD']) {
                             'session_token_hash' => $token_hash,
                             'success'            => true,
                             'description'        => $otras > 0
-                                ? 'Cierre de sesion de soporte: token revocado y ' . $otras . ' sesion(es) mas cerradas en sus empresas.'
+                                ? ($soporteSalida ? 'Cierre de sesion de soporte: token revocado y ' : 'Cierre de sesion: token revocado y ')
+                                    . $otras . ' sesion(es) mas cerradas en sus empresas.'
                                 : 'Cierre de sesion (token revocado).',
                         ]);
                     } else {
@@ -318,8 +321,9 @@ function authPosCanje(authModel $authModel, $body): void
 }
 
 /**
- * GET /api/auth/empresas — usuario de soporte (master.users.acceso_global = 1): las
- * empresas a las que puede pasar su sesion y en cual esta ahora.
+ * GET /api/auth/empresas — las empresas a las que el usuario puede pasar su sesion y en
+ * cual esta ahora: todas las disponibles para un usuario de soporte (master.users.acceso_global
+ * = 1); la suya y sus extra para un usuario con varias empresas (master.user_tenants, 028).
  *   200 {success:true, data:{actual:<tenant_id de la sesion>, empresas:[{id, nombre, rnc, ambiente, propia}]}}
  *   401 sin sesion; 403 {codigo:'SIN_ACCESO_GLOBAL'} para cualquier otro usuario.
  * Ver docs/modules/acceso-global.md.
@@ -333,7 +337,7 @@ function authListarEmpresas(AuthMiddleware $auth, authModel $authModel): void
             echo json_encode(['success' => false, 'error' => $v['message'] ?? 'Unauthorized']);
             return;
         }
-        $empresas = $authModel->empresasAccesoGlobal((int) $v['user_id']);
+        $empresas = $authModel->empresasDelUsuario((int) $v['user_id']);
         if ($empresas === null) {
             http_response_code(403);
             echo json_encode(['success' => false, 'error' => AccesoGlobal::MSG_SIN_ACCESO, 'codigo' => AccesoGlobal::CODIGO_SIN_ACCESO]);
@@ -351,16 +355,20 @@ function authListarEmpresas(AuthMiddleware $auth, authModel $authModel): void
 }
 
 /**
- * POST /api/auth/empresa {tenant_id} — usuario de soporte: abre una sesion NUEVA en la
- * empresa elegida, con el rol del usuario buscado en ella. Es un token nuevo, no el
- * mismo movido (ver authModel::cambiarEmpresaSesion): la sesion de la que sale sigue
- * valida en su empresa, asi otra pestaña abierta no pasa a la empresa nueva sin saberlo.
+ * POST /api/auth/empresa {tenant_id} — usuario de soporte o con varias empresas: abre una
+ * sesion NUEVA en la empresa elegida, con el rol del usuario buscado en ella. Es un token
+ * nuevo, no el mismo movido (ver authModel::cambiarEmpresaSesion): la sesion de la que sale
+ * sigue valida en su empresa, asi otra pestaña abierta no pasa a la empresa nueva sin saberlo.
  *   200 {success:true, data:{token, user}}  (la misma forma que el login)
- *   400 EMPRESA_REQUERIDA, 401 sin sesion, 403 SIN_ACCESO_GLOBAL, 404 EMPRESA_NO_DISPONIBLE,
- *   409 MISMA_EMPRESA (la sesion ya esta en esa empresa: no se abre otra).
- * Queda en la bitacora DE LA EMPRESA ELEGIDA (CAMBIO_EMPRESA): su administrador ve
- * quien entro. La empresa de origen se nombra solo si es la del propio usuario de
- * soporte (la del operador): nunca el nombre ni el id de otro cliente.
+ *   400 EMPRESA_REQUERIDA, 401 sin sesion, 403 SIN_ACCESO_GLOBAL (sin acceso de ninguna clase, o
+ *   un usuario con varias empresas que pide una que no es la suya ni una extra, exista o no),
+ *   404 EMPRESA_NO_DISPONIBLE, 409 MISMA_EMPRESA (la sesion ya esta en esa empresa: no se abre otra).
+ * Queda en la bitacora DE LA EMPRESA ELEGIDA (CAMBIO_EMPRESA): su administrador ve quien
+ * entro (la bitacora no oculta a un usuario con varias empresas; a soporte si). De soporte se
+ * anota «Soporte (acceso global)» y la empresa de origen se nombra solo si es la del propio
+ * usuario de soporte (la del operador): nunca el nombre ni el id de otro cliente. De un usuario
+ * con varias empresas, «Entró a esta empresa desde otra de sus empresas.», sin nombrar ni
+ * numerar la de origen (puede ser de otro cliente de la misma persona) y sin old_values.
  *
  * @param mixed $body
  */
@@ -391,6 +399,9 @@ function authCambiarEmpresa(AuthMiddleware $auth, authModel $authModel, $body): 
         // La empresa de origen se nombra solo si es la del propio usuario de soporte (la
         // del operador). Si venia de otro cliente, ni su nombre ni su id: la bitacora de
         // esta empresa la lee su administrador, y no tiene por que saber quien mas es cliente.
+        // De un usuario con varias empresas no se anota el origen. Si el modelo no dice quien es,
+        // se trata como soporte: lo que menos revela y lo de siempre.
+        $soporte = ($r[2]['soporte'] ?? true) === true;
         $desdePropia = $desde === (int) ($r[2]['empresa_usuario'] ?? -1);
         $origen = TenantResolver::current();
         $nombreOrigen = $desdePropia && (int) ($origen['id'] ?? 0) === $desde && !empty($origen['nombre'])
@@ -404,11 +415,13 @@ function authCambiarEmpresa(AuthMiddleware $auth, authModel $authModel, $body): 
             // La sesion NUEVA: lo que haga en esta empresa queda con el mismo hash.
             'session_token_hash' => hash('sha256', $r[1]['token']),
             'success'            => true,
-            'old_values'         => $desdePropia ? ['tenant_id' => $desde] : null,
+            'old_values'         => $soporte && $desdePropia ? ['tenant_id' => $desde] : null,
             'new_values'         => ['tenant_id' => $destino],
-            'description'        => $nombreOrigen !== null
-                ? 'Soporte (acceso global) entró a esta empresa desde ' . $nombreOrigen . '.'
-                : 'Soporte (acceso global) entró a esta empresa.',
+            'description'        => !$soporte
+                ? 'Entró a esta empresa desde otra de sus empresas.'
+                : ($nombreOrigen !== null
+                    ? 'Soporte (acceso global) entró a esta empresa desde ' . $nombreOrigen . '.'
+                    : 'Soporte (acceso global) entró a esta empresa.'),
         ]);
         echo json_encode(['success' => true, 'data' => ['token' => $r[1]['token'], 'user' => $perfil]]);
     } catch (Throwable $e) {

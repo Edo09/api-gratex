@@ -550,11 +550,11 @@ $chk('el cambio deja CAMBIO_EMPRESA en la bitacora de la empresa DESTINO',
     preg_match('/\'action\'\s*=> \'CAMBIO_EMPRESA\',\s*\'tenant_id\'\s*=> \$destino,/', $cambio) === 1);
 $chk('...y nombra el origen solo si es la empresa del propio usuario (nunca otro cliente)',
     str_contains($cambio, '$desde === (int) ($r[2][\'empresa_usuario\'] ?? -1)')
-    && preg_match('/\'old_values\'\s*=> \$desdePropia \? \[\'tenant_id\' => \$desde\] : null/', $cambio) === 1);
+    && preg_match('/\'old_values\'\s*=> \$soporte && \$desdePropia \? \[\'tenant_id\' => \$desde\] : null/', $cambio) === 1);
 $chk('un tenant_id que no sirve responde 400 EMPRESA_REQUERIDA',
     preg_match('/http_response_code\(400\);\s*echo json_encode\(\[[^\]]*CODIGO_EMPRESA_REQUERIDA/', $cambio) === 1);
-$chk('Cerrar sesion con {todas:true} cierra todas las sesiones, solo de un usuario de soporte',
-    preg_match('/!empty\(\$_POST->todas\)[^;]*tieneAccesoGlobal\(\$userIdSalida\)\)\s*\{\s*\$otras = \$authModel->cerrarTodasLasSesiones\(\$userIdSalida\);/s', $fuenteAuth) === 1);
+$chk('Cerrar sesion con {todas:true} cierra todas las sesiones, de un usuario con acceso a otras empresas',
+    preg_match('/!empty\(\$_POST->todas\)[^;]*tieneAccesoOtrasEmpresas\(\$userIdSalida\)\)\s*\{\s*\$otras = \$authModel->cerrarTodasLasSesiones\(\$userIdSalida\);/s', $fuenteAuth) === 1);
 $chk('PUT /api/users pasa quien hace el cambio (a soporte solo lo cambia el mismo)',
     str_contains($fuenteUsers, 'updateUser($tenantId, $id, $fields, (int) ($me[\'user_id\'] ?? 0))'));
 $chk('users y roles responden con el codigo que da el modelo (403 para soporte)',

@@ -39,6 +39,7 @@ $_ENV['MULTI_TENANT_ENABLED'] = 'true';
 require_once __DIR__ . '/../src/AccesoGlobal.php';
 require_once __DIR__ . '/../src/Models/authModel.php';
 require_once __DIR__ . '/../src/Models/RoleModel.php';
+require_once __DIR__ . '/../src/Models/AuditLogModel.php';
 
 $raiz = dirname(__DIR__);
 /** El texto de un archivo del repo con fines de linea LF; '' si no existe (asi una prueba falla en vez de romper). */
@@ -606,6 +607,71 @@ if (!extension_loaded('pdo_sqlite')) {
     $r = $authSin->cambiarEmpresaSesion(22, 2, 1);
     wa_chk('sin la tabla: el usuario de soporte a Beta -> exito', $r[0] === 'success', $r);
     $usarMaster($pdo);
+
+    // ===========================================================================
+    // Parte 4a (con base) — La bitacora de una empresa NO oculta a un usuario con varias empresas
+    // ===========================================================================
+    echo "\n== Parte 4a: la bitacora de Beta muestra a marta (de otra empresa, no de soporte) y sigue ocultando a soporte ==\n";
+    /** AuditLogModel sobre $pdo (el constructor busca el MasterDatabase real: aqui se salta). */
+    $auditoriaSobre = function (PDO $pdo): AuditLogModel {
+        $m = (new ReflectionClass('AuditLogModel'))->newInstanceWithoutConstructor();
+        (new ReflectionProperty('AuditLogModel', 'conexion'))->setValue($m, $pdo);
+        return $m;
+    };
+    $anotar = function (PDO $pdo, int $tenant, ?int $user, string $modulo, string $accion) use ($auditoriaSobre): void {
+        $auditoriaSobre($pdo)->insert(['tenant_id' => $tenant, 'user_id' => $user, 'username' => $user === null ? null : 'u' . $user,
+            'email' => $user === null ? null : 'u' . $user . '@x.test', 'module' => $modulo, 'action' => $accion, 'success' => 1]);
+    };
+    $acciones = function (array $filas): array {
+        $a = array_map(static fn($f) => $f['user_id'] . ':' . $f['action'], $filas);
+        sort($a);
+        return $a;
+    };
+    $pdoAud = $crearMaster();
+    // Marta (20, de la empresa 1) y soporte (22, tambien de la 1) entran a Beta (2); lucia (23) es de Beta.
+    $anotar($pdoAud, 2, 20, 'auth', 'CAMBIO_EMPRESA');
+    $anotar($pdoAud, 2, 20, 'products', 'CREATE');
+    $anotar($pdoAud, 2, 22, 'auth', 'CAMBIO_EMPRESA');
+    $anotar($pdoAud, 2, 22, 'products', 'CREATE');
+    $anotar($pdoAud, 2, 23, 'products', 'CREATE');
+    $aud = $auditoriaSobre($pdoAud);
+    $f2 = ['tenant_id' => 2];
+    wa_chk('en Beta se ven la entrada y lo que hizo marta y lo de lucia; lo de soporte (acceso global) no',
+        $acciones($aud->search($f2, 0, 50)) === ['20:CAMBIO_EMPRESA', '20:CREATE', '23:CREATE'], $acciones($aud->search($f2, 0, 50)));
+    wa_chk('count coincide con lo que lista (3): la paginacion no deja huecos', $aud->count($f2) === 3);
+    wa_chk('filtrar por el id de marta la trae (2 filas); por el de soporte no trae nada',
+        $aud->count($f2 + ['user_id' => 20]) === 2 && $aud->count($f2 + ['user_id' => 22]) === 0);
 }
+
+// ===========================================================================
+// Parte 4a — El cableado de authController (leyendo el fuente, sin base)
+// ===========================================================================
+// Las Partes 2 y 3 prueban los modelos. Esto fija que el controller use lo nuevo: si alguien lo quita, los modelos siguen en verde
+// y un usuario con varias empresas vuelve a recibir 403 en la lista del selector o deja sesiones abiertas al cerrar sesion.
+echo "\n== Parte 4a: el cableado de authController (fuente) ==\n";
+$fuenteAuth = $leer('src/Controllers/authController.php');
+$funcion = static function (string $fuente, string $nombre): string {
+    return preg_match('/function ' . $nombre . '\(.*?\n}\n/s', $fuente, $m) === 1 ? $m[0] : '';
+};
+$listar = $funcion($fuenteAuth, 'authListarEmpresas');
+$cambio = $funcion($fuenteAuth, 'authCambiarEmpresa');
+wa_chk('se encontraron authListarEmpresas y authCambiarEmpresa', $listar !== '' && $cambio !== '');
+wa_chk('GET /api/auth/empresas lista con empresasDelUsuario (soporte y miembros) y ya no con empresasAccesoGlobal',
+    str_contains($listar, '$authModel->empresasDelUsuario((int) $v[\'user_id\'])') && !str_contains($listar, 'empresasAccesoGlobal('));
+wa_chk('...y sigue respondiendo 403 SIN_ACCESO_GLOBAL cuando el modelo da null',
+    preg_match('/if \(\$empresas === null\) \{\s*http_response_code\(403\);[^}]*CODIGO_SIN_ACCESO/', $listar) === 1);
+wa_chk('Cerrar sesion con {todas:true} cierra todas las sesiones de quien tiene acceso a otras empresas (soporte o miembro)',
+    preg_match('/!empty\(\$_POST->todas\)[^;]*tieneAccesoOtrasEmpresas\(\$userIdSalida\)\)\s*\{\s*\$otras = \$authModel->cerrarTodasLasSesiones\(\$userIdSalida\);/s', $fuenteAuth) === 1);
+wa_chk('...y su bitacora distingue la de soporte («Cierre de sesion de soporte: ...») de la de un miembro («Cierre de sesion: ...»)',
+    str_contains($fuenteAuth, "\$soporteSalida ? 'Cierre de sesion de soporte: token revocado y ' : 'Cierre de sesion: token revocado y '"));
+wa_chk('authCambiarEmpresa: $soporte sale del modelo y, si este no lo dice, se trata como soporte (lo que menos revela)',
+    str_contains($cambio, '$soporte = ($r[2][\'soporte\'] ?? true) === true;'));
+wa_chk('...el origen (old_values) solo se anota para soporte que viene de su propia empresa',
+    preg_match('/\'old_values\'\s*=> \$soporte && \$desdePropia \? \[\'tenant_id\' => \$desde\] : null/', $cambio) === 1);
+wa_chk('...la descripcion de un usuario con varias empresas es «Entró a esta empresa desde otra de sus empresas.» (no nombra la de origen)',
+    preg_match('/\'description\'\s*=> !\$soporte\s*\?\s*\'Entró a esta empresa desde otra de sus empresas\.\'/', $cambio) === 1);
+wa_chk('...y las dos de soporte (con y sin el nombre de su empresa) no cambian',
+    str_contains($cambio, "'Soporte (acceso global) entró a esta empresa desde ' . \$nombreOrigen . '.'")
+    && str_contains($cambio, "'Soporte (acceso global) entró a esta empresa.'"));
 
 wa_fin();
