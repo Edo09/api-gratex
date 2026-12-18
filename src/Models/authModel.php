@@ -77,13 +77,17 @@ class authModel
     /**
      * ¿Vale el token de esta fila (validateToken) en la empresa que dice? Si es la del
      * usuario, si y sin consultar nada mas: es el caso de todos los usuarios. Si es
-     * otra, solo con acceso global, si esa empresa sigue disponible y si no lleva mas de
+     * otra, solo con acceso global O siendo miembro de esa empresa (una fila de
+     * user_tenants), si esa empresa sigue disponible y si no lleva mas de
      * AccesoGlobal::HORAS_INACTIVIDAD sin uso.
      *
-     * Cuando se niega por algo definitivo (el acceso se leyo y es 0, la empresa ya no
-     * esta disponible, o vencio), el token ademas se REVOCA: si no, devolverle el acceso
-     * al usuario o reactivar la empresa lo reviviria sin pasar por el login (una copia
-     * filtrada incluida). Un fallo al leer la empresa o la columna solo niega esta vez.
+     * Cuando se niega por algo definitivo (el acceso o la membresia se leyeron y no estan,
+     * la empresa ya no esta disponible, o vencio), el token ademas se REVOCA: si no,
+     * devolverle el acceso al usuario o reactivar la empresa lo reviviria sin pasar por el
+     * login (una copia filtrada incluida). Se revoca solo si se leyo todo lo que cuenta: el
+     * acceso global y, si no lo tiene, la membresia. Con alguno de los dos en null (master
+     * sin la 019 o sin la 028, o un fallo de la consulta) solo se niega esta vez. Un fallo
+     * al leer la empresa tambien solo niega.
      */
     private function sesionEnEmpresaPermitida(array $row, string $tokenHash): bool
     {
@@ -98,10 +102,13 @@ class authModel
             error_log('[authModel] sesion en otra empresa: no se pudo leer la empresa ' . $empresaSesion . ': ' . $e->getMessage());
             return false;
         }
-        $acceso = AccesoGlobal::leerAcceso($this->conexion, (int) $row['user_id']);
-        $permitida = AccesoGlobal::sesionPermitida($empresaUsuario, $empresaSesion, $acceso === true, $fila)
+        $userId = (int) $row['user_id'];
+        $acceso = AccesoGlobal::leerAcceso($this->conexion, $userId);
+        // La membresia, aparte y solo si no hay acceso global (que ya vale en toda empresa): null = no se pudo leer.
+        $miembro = $acceso === true ? false : AccesoGlobal::leerMiembro($this->conexion, $userId, $empresaSesion);
+        $permitida = AccesoGlobal::sesionPermitida($empresaUsuario, $empresaSesion, $acceso === true, $fila, $miembro === true)
             && !AccesoGlobal::sesionVencida($row['last_used'] ?? null, $row['created_at'] ?? null, time());
-        if (!$permitida && $acceso !== null) {
+        if (!$permitida && $acceso !== null && ($acceso === true || $miembro !== null)) {
             $this->revokeTokenByHash($tokenHash);
         }
         return $permitida;
@@ -114,10 +121,22 @@ class authModel
     }
 
     /**
+     * ¿Puede el usuario tener sesiones en mas de una empresa? Si tiene acceso global (soporte) o empresas
+     * extra en user_tenants. Es lo que decide si "Cerrar sesion" cierra TODAS sus sesiones. Siempre false sin
+     * multi-tenant; un master sin la 028 es "sin empresas extra".
+     */
+    public function tieneAccesoOtrasEmpresas(int $userId): bool
+    {
+        return self::multiTenant()
+            && (AccesoGlobal::tieneAcceso($this->conexion, $userId) || AccesoGlobal::tieneEmpresasExtra($this->conexion, $userId));
+    }
+
+    /**
      * Cierra TODAS las sesiones activas de un usuario (todas sus empresas, pestañas y
-     * equipos). Es el "Cerrar sesion" de un usuario de soporte: cada cambio de empresa
-     * abre una sesion nueva y deja la anterior viva, asi que cerrar solo la actual
-     * dejaria otras abiertas en empresas cliente. Quien llama decide para quien.
+     * equipos). Es el "Cerrar sesion" de un usuario de soporte o de uno con varias
+     * empresas: cada cambio de empresa abre una sesion nueva y deja la anterior viva, asi
+     * que cerrar solo la actual dejaria otras abiertas en otras empresas. Quien llama
+     * decide para quien (tieneAccesoOtrasEmpresas).
      *
      * @return int cuantas sesiones cerro
      */
@@ -220,9 +239,9 @@ class authModel
      * respuesta que loginUser, sin clave.
      *
      * $empresaSesion: la empresa del codigo (la de la sesion de app.* que lo pidio).
-     * Para un usuario normal es la suya; para uno de soporte que estaba en otra
-     * empresa, esa otra, y solo si todavia tiene acceso global y la empresa sigue
-     * disponible. null = la empresa del usuario.
+     * Para un usuario normal es la suya; para uno de soporte o un miembro (user_tenants)
+     * que estaba en otra empresa, esa otra, y solo si todavia tiene el acceso global o
+     * es miembro de ella y la empresa sigue disponible. null = la empresa del usuario.
      *
      * @return array ['success', ['token','user'], ['tenant_id']] o ['error', mensaje] (o ['error', mensaje,
      *               AccesoGlobal::CODIGO_SIN_ACCESO] si la empresa no es la suya y no puede estar en ella)
@@ -243,7 +262,8 @@ class authModel
                 $empresaUsuario = (int) ($user['tenant_id'] ?? 0);
                 $fila = $empresaSesion === $empresaUsuario ? null : MasterDatabase::getInstance()->getTenantById($empresaSesion);
                 $acceso = $empresaSesion !== $empresaUsuario && AccesoGlobal::tieneAcceso($this->conexion, $userId);
-                if (!AccesoGlobal::sesionPermitida($empresaUsuario, $empresaSesion, $acceso, $fila)) {
+                $miembro = $empresaSesion !== $empresaUsuario && !$acceso && AccesoGlobal::esMiembro($this->conexion, $userId, $empresaSesion);
+                if (!AccesoGlobal::sesionPermitida($empresaUsuario, $empresaSesion, $acceso, $fila, $miembro)) {
                     return ['error', AccesoGlobal::MSG_SIN_ACCESO, AccesoGlobal::CODIGO_SIN_ACCESO];
                 }
             }
@@ -315,23 +335,29 @@ class authModel
     }
 
     /**
-     * Agrega al user del login y de /me, solo si el usuario tiene acceso global:
-     *   acceso_global: true
+     * Agrega al user del login y de /me, solo si el usuario puede pasar a otras empresas:
+     *   acceso_global: true   si es de soporte (master.users.acceso_global = 1)
+     *   multiempresa: true    si tiene empresas extra en user_tenants y no es de soporte
+     *                         (con las dos cosas gana soporte: solo acceso_global)
      *   empresa: {id, nombre, rnc, ambiente, propia} de la empresa de la sesion;
-     *            propia = es la empresa del usuario (false: esta en la de un cliente)
+     *            propia = es la empresa del usuario (false: esta en otra)
      * Para cualquier otro usuario devuelve $user_data tal cual, sin las claves (ni
      * como false o null): su respuesta no cambia. Sin multi-tenant no hay empresas
-     * entre las que moverse.
+     * entre las que moverse; un master sin la 028 es "sin empresas extra".
      *
      * @param ?array $fila fila de master.tenants de la empresa de la sesion, o null
      * @param ?int $empresaUsuario users.tenant_id del usuario
      */
     private function conAccesoGlobal(array $user_data, int $userId, ?array $fila, ?int $empresaUsuario): array
     {
-        if (!self::multiTenant() || !AccesoGlobal::tieneAcceso($this->conexion, $userId)) {
+        if (!self::multiTenant()) {
             return $user_data;
         }
-        $user_data['acceso_global'] = true;
+        $soporte = AccesoGlobal::tieneAcceso($this->conexion, $userId);
+        if (!$soporte && !AccesoGlobal::tieneEmpresasExtra($this->conexion, $userId)) {
+            return $user_data;
+        }
+        $user_data[$soporte ? 'acceso_global' : 'multiempresa'] = true;
         if ($fila !== null) {
             $user_data['empresa'] = AccesoGlobal::empresaPublica($fila)
                 + ['propia' => $empresaUsuario !== null && (int) ($fila['id'] ?? 0) === $empresaUsuario];
@@ -340,8 +366,10 @@ class authModel
     }
 
     /**
-     * GET /api/auth/empresas: las empresas a las que el usuario puede pasar su sesion
-     * (AccesoGlobal::empresas), o null si no tiene acceso global.
+     * Las empresas a las que un usuario de soporte puede pasar su sesion
+     * (AccesoGlobal::empresas), o null si no tiene acceso global. GET /api/auth/empresas usa
+     * empresasDelUsuario, que ademas cubre a un usuario con varias empresas; este queda para
+     * quien solo pregunte por el acceso global.
      *
      * @return ?list<array{id:int, nombre:string, rnc:string, ambiente:string, propia:bool}>
      */
@@ -356,9 +384,40 @@ class authModel
     }
 
     /**
+     * GET /api/auth/empresas: las empresas a las que el usuario puede pasar su sesion, o null si no
+     * puede pasar a ninguna otra. Usuario de soporte (acceso global): todas las disponibles
+     * (AccesoGlobal::empresas). Usuario con empresas extra (user_tenants): la suya y esas, las
+     * disponibles (AccesoGlobal::empresasDeMiembro). Cualquier otro, o sin multi-tenant: null.
+     *
+     * @return ?list<array{id:int, nombre:string, rnc:string, ambiente:string, propia:bool}>
+     */
+    public function empresasDelUsuario(int $userId): ?array
+    {
+        if (!self::multiTenant()) {
+            return null;
+        }
+        $soporte = AccesoGlobal::tieneAcceso($this->conexion, $userId);
+        if (!$soporte && !AccesoGlobal::tieneEmpresasExtra($this->conexion, $userId)) {
+            return null;
+        }
+        $st = $this->conexion->prepare('SELECT tenant_id FROM users WHERE id = :id LIMIT 1');
+        $st->execute([':id' => $userId]);
+        $empresaUsuario = (int) $st->fetchColumn();
+        return $soporte
+            ? AccesoGlobal::empresas($this->conexion, $empresaUsuario)
+            : AccesoGlobal::empresasDeMiembro($this->conexion, $userId, $empresaUsuario);
+    }
+
+    /**
      * POST /api/auth/empresa: una sesion NUEVA de $userId en la empresa $destino (un
-     * token nuevo, con la misma respuesta que el login). Pide acceso global y una
-     * empresa disponible (AccesoGlobal).
+     * token nuevo, con la misma respuesta que el login). Pide acceso global, o ser
+     * miembro de $destino (user_tenants: la empresa de siempre o una extra), y una empresa
+     * disponible (AccesoGlobal).
+     *
+     * El orden de las negativas: sin acceso de ninguna clase, 403 primero; la empresa en
+     * que ya esta la sesion, 409; un miembro que pide una empresa que no es la suya ni una
+     * extra, 403 (exista o no: no averigua que ids son empresas); su empresa no
+     * disponible, 404.
      *
      * Token nuevo y no el mismo movido de empresa, a proposito: el token se comparte
      * entre las pestañas del navegador. Si se moviera, otra pestaña que sigue mostrando
@@ -370,8 +429,8 @@ class authModel
      * A la empresa en la que ya esta la sesion ($empresaActual) responde 409 sin abrir
      * otra: una sesion nueva sin su fila de bitacora no tendria a que atribuirse.
      *
-     * @return array ['success', ['token','user'], ['tenant_id' => destino, 'empresa_usuario' => users.tenant_id]]
-     *               (los dos primeros como loginUser) o ['error', mensaje, http, codigo]
+     * @return array ['success', ['token','user'], ['tenant_id' => destino, 'empresa_usuario' => users.tenant_id,
+     *               'soporte' => bool]] (los dos primeros como loginUser) o ['error', mensaje, http, codigo]
      */
     public function cambiarEmpresaSesion(int $userId, int $destino, ?int $empresaActual = null): array
     {
@@ -379,16 +438,14 @@ class authModel
             return ['error', AccesoGlobal::MSG_SIN_ACCESO, 403, AccesoGlobal::CODIGO_SIN_ACCESO];
         }
         try {
-            if (!AccesoGlobal::tieneAcceso($this->conexion, $userId)) {
+            $soporte = AccesoGlobal::tieneAcceso($this->conexion, $userId);
+            if (!$soporte && !AccesoGlobal::tieneEmpresasExtra($this->conexion, $userId)) {
                 return ['error', AccesoGlobal::MSG_SIN_ACCESO, 403, AccesoGlobal::CODIGO_SIN_ACCESO];
             }
             if ($empresaActual !== null && $destino === $empresaActual) {
                 return ['error', AccesoGlobal::MSG_MISMA_EMPRESA, 409, AccesoGlobal::CODIGO_MISMA_EMPRESA];
             }
-            $fila = MasterDatabase::getInstance()->getTenantById($destino);
-            if (!AccesoGlobal::empresaDisponible($fila)) {
-                return ['error', AccesoGlobal::MSG_EMPRESA_NO_DISPONIBLE, 404, AccesoGlobal::CODIGO_EMPRESA_NO_DISPONIBLE];
-            }
+            // La fila del usuario va antes del 403 del miembro: hace falta su empresa de siempre.
             $st = $this->conexion->prepare(
                 'SELECT id, tenant_id, email, username, name, last_name, role FROM users WHERE id = :id LIMIT 1'
             );
@@ -397,11 +454,21 @@ class authModel
             if (!$user) {
                 return ['error', 'Tu usuario ya no existe. Vuelve a iniciar sesión.', 401, 'SESION_INVALIDA'];
             }
+            // Un miembro solo pasa a su empresa de siempre o a una extra; si no se pudo leer la membresia, esMiembro
+            // es false (falla cerrado). Mismo 403 exista o no la empresa pedida.
+            if (!$soporte && $destino !== (int) $user['tenant_id'] && !AccesoGlobal::esMiembro($this->conexion, $userId, $destino)) {
+                return ['error', AccesoGlobal::MSG_SIN_ACCESO, 403, AccesoGlobal::CODIGO_SIN_ACCESO];
+            }
+            $fila = MasterDatabase::getInstance()->getTenantById($destino);
+            if (!AccesoGlobal::empresaDisponible($fila)) {
+                return ['error', AccesoGlobal::MSG_EMPRESA_NO_DISPONIBLE, 404, AccesoGlobal::CODIGO_EMPRESA_NO_DISPONIBLE];
+            }
             $r = $this->emitirSesion($user, $destino);
             if ($r[0] === 'success') {
-                // Para la bitacora: el controller nombra la empresa de origen solo si es la
-                // del propio usuario (nunca la de otro cliente).
+                // Para la bitacora: el controller nombra la empresa de origen solo si es la del propio usuario (nunca
+                // la de otro cliente) y distingue al usuario de soporte del que entra a una empresa suya.
                 $r[2]['empresa_usuario'] = (int) $user['tenant_id'];
+                $r[2]['soporte'] = $soporte;
             }
             return $r;
         } catch (Throwable $e) {

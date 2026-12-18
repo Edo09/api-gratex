@@ -400,6 +400,212 @@ if (!extension_loaded('pdo_sqlite')) {
     $lista23 = $acc('empresasDeMiembro', $pdo, 23, 2);
     wa_chk('empresasDeMiembro(lucia, empresa 2): Express, Inactiva e Integra no salen; sale Ambas y Beta, por nombre',
         is_array($lista23) && $ids($lista23) === [7, 2], $lista23);
+
+    // ===========================================================================
+    // Parte 3 — El authModel REAL contra ese master (MasterDatabase inyectado por reflexion)
+    // ===========================================================================
+    echo "\n== Parte 3: authModel con un usuario que entra a mas de una empresa ==\n";
+    $pdo = $crearMaster();
+    $usarMaster($pdo);
+    $auth = new authModel();
+
+    echo "\n-- validateToken: la empresa del token\n";
+    $tMartaAlfa = $token($pdo, 20, 1);
+    $tMartaBeta = $token($pdo, 20, 2, 3600, 3600);
+    $tMartaGamma = $token($pdo, 20, 3);
+    $tPedroBeta = $token($pdo, 21, 2);
+    $tLuciaExpress = $token($pdo, 23, 4);
+    $tLuciaInactiva = $token($pdo, 23, 5);
+    $tLuciaIntegra = $token($pdo, 23, 6);
+    $tLuciaAmbas = $token($pdo, 23, 7);
+    $tSoporteBeta = $token($pdo, 22, 2);
+    $v = $auth->validateToken($tMartaAlfa);
+    wa_chk('marta en su empresa (Alfa) -> vale, empresa 1', $v['valid'] === true && $v['tenant_id'] === 1, $v);
+    $v = $auth->validateToken($tMartaBeta);
+    wa_chk('marta en Beta, una extra suya (usada hace 1 h) -> vale, empresa 2 y rol admin',
+        $v['valid'] === true && $v['tenant_id'] === 2 && $v['role'] === 'admin', $v);
+    $v = $auth->validateToken($tMartaGamma);
+    wa_chk('marta en Gamma (existe, esta disponible y NO es suya) -> NO vale y el token queda revocado',
+        $v['valid'] === false && $activo($pdo, $tMartaGamma) === 0, [$v, $activo($pdo, $tMartaGamma)]);
+    $v = $auth->validateToken($tPedroBeta);
+    wa_chk('pedro (sin empresas extra) con un token de Beta -> NO vale y queda revocado',
+        $v['valid'] === false && $activo($pdo, $tPedroBeta) === 0, [$v, $activo($pdo, $tPedroBeta)]);
+    foreach ([[$tLuciaExpress, 'solo Express'], [$tLuciaInactiva, 'inactiva'], [$tLuciaIntegra, 'de integracion']] as [$tok, $que]) {
+        $v = $auth->validateToken($tok);
+        wa_chk("lucia en una extra suya {$que} -> NO vale y el token queda revocado",
+            $v['valid'] === false && $activo($pdo, $tok) === 0, [$v, $activo($pdo, $tok)]);
+    }
+    $v = $auth->validateToken($tLuciaAmbas);
+    wa_chk('lucia en Ambas (una extra suya, disponible) -> vale, empresa 7', $v['valid'] === true && $v['tenant_id'] === 7, $v);
+    $v = $auth->validateToken($tSoporteBeta);
+    wa_chk('el usuario de soporte en Beta -> vale (el acceso global sigue como estaba)', $v['valid'] === true && $v['tenant_id'] === 2, $v);
+
+    // Quitar la fila con la sesion abierta en la empresa extra.
+    $tMartaBeta2 = $token($pdo, 20, 2);
+    wa_chk('antes de quitarle la fila, el token de marta en Beta vale', $auth->validateToken($tMartaBeta2)['valid'] === true);
+    $pdo->exec('DELETE FROM user_tenants WHERE user_id = 20');
+    $v = $auth->validateToken($tMartaBeta2);
+    wa_chk('quitada la fila, el token de marta en Beta ya no vale y queda revocado',
+        $v['valid'] === false && $activo($pdo, $tMartaBeta2) === 0, [$v, $activo($pdo, $tMartaBeta2)]);
+    wa_chk('quitada la fila, la sesion de marta en su empresa (Alfa) sigue valiendo', $auth->validateToken($tMartaAlfa)['valid'] === true);
+    $pdo->exec('INSERT INTO user_tenants (user_id, tenant_id) VALUES (20, 2)');
+    $v = $auth->validateToken($tMartaBeta2);
+    wa_chk('al volver a darle la fila, ese token ya revocado NO revive',
+        $v['valid'] === false && $activo($pdo, $tMartaBeta2) === 0, [$v, $activo($pdo, $tMartaBeta2)]);
+
+    // Vencimiento por inactividad en otra empresa.
+    $tBeta11h = $token($pdo, 20, 2, 86400, 11 * 3600);
+    $tBeta12h = $token($pdo, 20, 2, 86400, 12 * 3600 + 60);
+    $tBetaNunca = $token($pdo, 20, 2, 13 * 3600, null);
+    $tAlfa30d = $token($pdo, 20, 1, 40 * 86400, 30 * 86400);
+    wa_chk('marta en Beta usada hace 11 h -> vale (el limite son ' . AccesoGlobal::HORAS_INACTIVIDAD . ' h)',
+        $auth->validateToken($tBeta11h)['valid'] === true);
+    $v = $auth->validateToken($tBeta12h);
+    wa_chk('marta en Beta sin uso hace 12 h y 1 min -> NO vale y queda revocada', $v['valid'] === false && $activo($pdo, $tBeta12h) === 0, $v);
+    $v = $auth->validateToken($tBetaNunca);
+    wa_chk('marta en Beta, nunca usada y abierta hace 13 h -> NO vale (cuenta desde que se abrio)',
+        $v['valid'] === false && $activo($pdo, $tBetaNunca) === 0, $v);
+    wa_chk('marta en su propia empresa con 30 dias sin uso -> vale (el vencimiento es solo de las otras empresas)',
+        $auth->validateToken($tAlfa30d)['valid'] === true);
+
+    echo "\n-- loginUser: lo que suma al user\n";
+    $r = $auth->loginUser('pedro', 'clave1234');
+    wa_chk('pedro (sin empresas extra): el user sale como siempre, sin multiempresa ni empresa',
+        $r[0] === 'success' && array_keys($r[1]['user']) === ['id', 'email', 'username', 'name', 'role', 'permissions'], $r);
+    $r = $auth->loginUser('marta', 'clave1234');
+    $u = $r[0] === 'success' ? $r[1]['user'] : [];
+    wa_chk('marta: la sesion abre en su empresa (Alfa)', $r[0] === 'success' && $empresaDelToken($pdo, $r[1]['token']) === 1, $r);
+    wa_chk('marta: el user suma multiempresa: true y empresa {id, nombre, rnc, ambiente, propia} despues de permissions, sin acceso_global',
+        array_keys($u) === ['id', 'email', 'username', 'name', 'role', 'permissions', 'multiempresa', 'empresa']
+        && $u['multiempresa'] === true && !array_key_exists('acceso_global', $u)
+        && $u['empresa'] === ['id' => 1, 'nombre' => 'Alfa SRL', 'rnc' => '100000001', 'ambiente' => 'ecf', 'propia' => true], $u);
+    wa_chk("marta: sus permisos son los de su rol en Alfa (['*'])", ($u['permissions'] ?? null) === ['*'], $u);
+    $r = $auth->loginUser('soporte', 'clave1234');
+    $u = $r[0] === 'success' ? $r[1]['user'] : [];
+    wa_chk('soporte: acceso_global: true y sin multiempresa', ($u['acceso_global'] ?? null) === true && !array_key_exists('multiempresa', $u), $u);
+    $pdo->exec('INSERT INTO user_tenants (user_id, tenant_id) VALUES (22, 2)');
+    $r = $auth->loginUser('soporte', 'clave1234');
+    $u = $r[0] === 'success' ? $r[1]['user'] : [];
+    wa_chk('soporte con ademas una fila en user_tenants: gana soporte (acceso_global y sin multiempresa)',
+        ($u['acceso_global'] ?? null) === true && !array_key_exists('multiempresa', $u), $u);
+    $pdo->exec('DELETE FROM user_tenants WHERE user_id = 22');
+
+    echo "\n-- getUserProfile (GET /api/auth/me)\n";
+    $p = $auth->getUserProfile(20, 2);
+    wa_chk('/me de marta con la sesion en Beta: multiempresa, empresa 2 (no propia) y los permisos de su rol en Beta',
+        is_array($p) && ($p['multiempresa'] ?? null) === true && ($p['empresa']['id'] ?? null) === 2 && ($p['empresa']['propia'] ?? null) === false
+        && $ordenado($p['permissions'] ?? []) === ['clients', 'facturas'], $p);
+    $p = $auth->getUserProfile(20, null);
+    wa_chk('/me de marta sin empresa de sesion: su empresa (1) y propia true',
+        is_array($p) && ($p['multiempresa'] ?? null) === true && ($p['empresa']['id'] ?? null) === 1 && ($p['empresa']['propia'] ?? null) === true, $p);
+    $p = $auth->getUserProfile(21, null);
+    wa_chk('/me de pedro: sin multiempresa ni empresa',
+        is_array($p) && !array_key_exists('multiempresa', $p) && !array_key_exists('empresa', $p), $p);
+
+    echo "\n-- empresasDelUsuario (GET /api/auth/empresas)\n";
+    $lista = $auth->empresasDelUsuario(20);
+    wa_chk('marta: Alfa y Beta, propia solo en Alfa',
+        is_array($lista) && $ids($lista) === [1, 2] && array_column($lista, 'propia', 'id') === [1 => true, 2 => false], $lista);
+    $lista = $auth->empresasDelUsuario(23);
+    wa_chk('lucia: Ambas y Beta (Express, Inactiva e Integra no salen)', is_array($lista) && $ids($lista) === [7, 2], $lista);
+    wa_chk('pedro: null (no tiene acceso a otras empresas)', $auth->empresasDelUsuario(21) === null);
+    $lista = $auth->empresasDelUsuario(22);
+    wa_chk('soporte: todas las disponibles por nombre (Alfa, Ambas, Beta y Gamma), igual que empresasAccesoGlobal',
+        is_array($lista) && $ids($lista) === [1, 7, 2, 3] && $ids($lista) === $ids($auth->empresasAccesoGlobal(22) ?? []), $lista);
+    wa_chk('empresasAccesoGlobal sigue siendo solo del acceso global: marta -> null', $auth->empresasAccesoGlobal(20) === null);
+
+    echo "\n-- cambiarEmpresaSesion (POST /api/auth/empresa)\n";
+    $r = $auth->cambiarEmpresaSesion(20, 2, 1);
+    $u = $r[0] === 'success' ? $r[1]['user'] : [];
+    wa_chk('marta de Alfa a Beta: exito, con un token nuevo en la empresa 2',
+        $r[0] === 'success' && $empresaDelToken($pdo, $r[1]['token']) === 2, $r);
+    wa_chk('marta en Beta: el user trae multiempresa, empresa propia false y los permisos de Beta',
+        ($u['multiempresa'] ?? null) === true && ($u['empresa']['propia'] ?? null) === false && ($u['empresa']['id'] ?? null) === 2
+        && $ordenado($u['permissions'] ?? []) === ['clients', 'facturas'], $u);
+    wa_chk("marta en Beta: el tercer elemento es ['tenant_id' => 2, 'empresa_usuario' => 1, 'soporte' => false]",
+        ($r[2] ?? null) === ['tenant_id' => 2, 'empresa_usuario' => 1, 'soporte' => false], $r[2] ?? null);
+    wa_chk('marta en Beta: la sesion anterior de Alfa sigue activa', $activo($pdo, $tMartaAlfa) === 1);
+    $r = $auth->cambiarEmpresaSesion(20, 1, 2);
+    wa_chk('marta de Beta de vuelta a Alfa: exito, con empresa propia true y token en la empresa 1',
+        $r[0] === 'success' && $empresaDelToken($pdo, $r[1]['token']) === 1 && ($r[1]['user']['empresa']['propia'] ?? null) === true, $r);
+    $r = $auth->cambiarEmpresaSesion(20, 2, 2);
+    wa_chk('marta a la empresa en que ya esta: 409 MISMA_EMPRESA',
+        $r[0] === 'error' && $r[2] === 409 && $r[3] === AccesoGlobal::CODIGO_MISMA_EMPRESA, $r);
+    $r3 = $auth->cambiarEmpresaSesion(20, 3, 1);
+    $r999 = $auth->cambiarEmpresaSesion(20, 999, 1);
+    wa_chk('marta a Gamma (existe, disponible, no es suya) y a la 999: 403 SIN_ACCESO_GLOBAL los dos (no se dice cual existe)',
+        $r3[0] === 'error' && $r3[2] === 403 && $r3[3] === AccesoGlobal::CODIGO_SIN_ACCESO
+        && $r999[0] === 'error' && $r999[2] === 403 && $r999[3] === AccesoGlobal::CODIGO_SIN_ACCESO, [$r3, $r999]);
+    foreach ([4 => 'solo Express', 5 => 'inactiva', 6 => 'de integracion'] as $id => $que) {
+        $r = $auth->cambiarEmpresaSesion(23, $id, 2);
+        wa_chk("lucia a su extra {$que} ({$id}): 404 EMPRESA_NO_DISPONIBLE",
+            $r[0] === 'error' && $r[2] === 404 && $r[3] === AccesoGlobal::CODIGO_EMPRESA_NO_DISPONIBLE, $r);
+    }
+    $r = $auth->cambiarEmpresaSesion(23, 7, 2);
+    wa_chk('lucia a Ambas (7): exito', $r[0] === 'success' && $empresaDelToken($pdo, $r[1]['token']) === 7, $r);
+    $rBeta = $auth->cambiarEmpresaSesion(21, 2, 1);
+    $rAlfa = $auth->cambiarEmpresaSesion(21, 1, 2);
+    wa_chk('pedro (sin empresas extra) a Beta y a Alfa: 403 SIN_ACCESO_GLOBAL (el 403 va primero)',
+        $rBeta[0] === 'error' && $rBeta[2] === 403 && $rBeta[3] === AccesoGlobal::CODIGO_SIN_ACCESO
+        && $rAlfa[0] === 'error' && $rAlfa[2] === 403 && $rAlfa[3] === AccesoGlobal::CODIGO_SIN_ACCESO, [$rBeta, $rAlfa]);
+    $r = $auth->cambiarEmpresaSesion(22, 3, 1);
+    wa_chk("soporte a Gamma: exito, con 'soporte' => true en el tercer elemento",
+        $r[0] === 'success' && ($r[2] ?? null) === ['tenant_id' => 3, 'empresa_usuario' => 1, 'soporte' => true], $r);
+    $r = $auth->cambiarEmpresaSesion(24, 2, 1);
+    wa_chk("rosa (rol 'cajera', que Beta no tiene) a Beta: exito y sus permisos salen vacios, sin tronar nada",
+        $r[0] === 'success' && ($r[1]['user']['permissions'] ?? null) === [], $r);
+
+    echo "\n-- iniciarSesionPorId (el canje del POS)\n";
+    $r = $auth->iniciarSesionPorId(20, 2);
+    wa_chk('marta con la empresa 2 (extra suya): exito, con token en Beta', $r[0] === 'success' && $empresaDelToken($pdo, $r[1]['token']) === 2, $r);
+    $sinAcceso = ['error', AccesoGlobal::MSG_SIN_ACCESO, AccesoGlobal::CODIGO_SIN_ACCESO];
+    wa_chk('marta con la 3 (no es suya) y pedro con la 2: error SIN_ACCESO_GLOBAL los dos',
+        $auth->iniciarSesionPorId(20, 3) === $sinAcceso && $auth->iniciarSesionPorId(21, 2) === $sinAcceso);
+    $r1 = $auth->iniciarSesionPorId(20, 1);
+    $rNull = $auth->iniciarSesionPorId(20, null);
+    wa_chk('marta con su empresa (1) o sin empresa: exito en Alfa',
+        $r1[0] === 'success' && $empresaDelToken($pdo, $r1[1]['token']) === 1
+        && $rNull[0] === 'success' && $empresaDelToken($pdo, $rNull[1]['token']) === 1, [$r1[0], $rNull[0]]);
+
+    echo "\n-- cerrar todas las sesiones\n";
+    wa_chk('tieneAccesoOtrasEmpresas: marta, lucia y soporte si; pedro no',
+        $auth->tieneAccesoOtrasEmpresas(20) === true && $auth->tieneAccesoOtrasEmpresas(23) === true
+        && $auth->tieneAccesoOtrasEmpresas(22) === true && $auth->tieneAccesoOtrasEmpresas(21) === false);
+    $abiertasMarta = (int) $pdo->query('SELECT COUNT(*) FROM api_tokens WHERE user_id = 20 AND is_active = 1')->fetchColumn();
+    $tPedro = $token($pdo, 21, 1);
+    $cerradas = $auth->cerrarTodasLasSesiones(20);
+    wa_chk('cerrarTodasLasSesiones(marta): cierra todas las suyas (en Alfa y en Beta) y ninguna de pedro',
+        $abiertasMarta >= 2 && $cerradas === $abiertasMarta
+        && (int) $pdo->query('SELECT COUNT(*) FROM api_tokens WHERE user_id = 20 AND is_active = 1')->fetchColumn() === 0
+        && $activo($pdo, $tPedro) === 1, [$abiertasMarta, $cerradas]);
+
+    echo "\n-- un master SIN la tabla (el API subido antes que la 028): nadie es miembro y todo sigue igual\n";
+    $pdoSin2 = $crearMaster(false);
+    $usarMaster($pdoSin2);
+    $authSin = new authModel();
+    $tAlfaSin = $token($pdoSin2, 20, 1);
+    $tBetaSin = $token($pdoSin2, 20, 2);
+    $tSoporteSin = $token($pdoSin2, 22, 2);
+    $v = $authSin->validateToken($tBetaSin);
+    wa_chk('sin la tabla: el token de marta en Beta no vale, pero NO se revoca (no se pudo leer la membresia)',
+        $v['valid'] === false && $activo($pdoSin2, $tBetaSin) === 1, [$v, $activo($pdoSin2, $tBetaSin)]);
+    wa_chk('sin la tabla: el token de marta en su empresa sigue valiendo', $authSin->validateToken($tAlfaSin)['valid'] === true);
+    wa_chk('sin la tabla: el usuario de soporte en Beta sigue entrando', $authSin->validateToken($tSoporteSin)['valid'] === true);
+    $r = $authSin->loginUser('marta', 'clave1234');
+    wa_chk('sin la tabla: el login de marta sale como el de cualquiera (sin multiempresa) y no falla',
+        $r[0] === 'success' && array_keys($r[1]['user']) === ['id', 'email', 'username', 'name', 'role', 'permissions'], $r);
+    wa_chk('sin la tabla: empresasDelUsuario(marta) es null y tieneAccesoOtrasEmpresas(marta) es false',
+        $authSin->empresasDelUsuario(20) === null && $authSin->tieneAccesoOtrasEmpresas(20) === false);
+    wa_chk('sin la tabla: el usuario de soporte sigue con su lista y su acceso',
+        $authSin->tieneAccesoOtrasEmpresas(22) === true && $ids($authSin->empresasDelUsuario(22) ?? []) === [1, 7, 2, 3]);
+    $antes = (int) $pdoSin2->query('SELECT COUNT(*) FROM api_tokens')->fetchColumn();
+    $r = $authSin->cambiarEmpresaSesion(20, 2, 1);
+    $despues = (int) $pdoSin2->query('SELECT COUNT(*) FROM api_tokens')->fetchColumn();
+    wa_chk('sin la tabla: marta a Beta -> 403 SIN_ACCESO_GLOBAL y no abre ninguna sesion',
+        $r[0] === 'error' && $r[2] === 403 && $r[3] === AccesoGlobal::CODIGO_SIN_ACCESO && $despues === $antes, [$r, $antes, $despues]);
+    $r = $authSin->cambiarEmpresaSesion(22, 2, 1);
+    wa_chk('sin la tabla: el usuario de soporte a Beta -> exito', $r[0] === 'success', $r);
+    $usarMaster($pdo);
 }
 
 wa_fin();

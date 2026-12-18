@@ -140,6 +140,13 @@ if (!extension_loaded('pdo_sqlite')) {
         $pdo->exec('CREATE TABLE roles (id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL, name TEXT NOT NULL,
             description TEXT, is_system INTEGER DEFAULT 0)');
         $pdo->exec('CREATE TABLE role_permissions (role_id INTEGER NOT NULL, permission TEXT NOT NULL)');
+        if ($conColumna) {
+            // El master de hoy: con la 028 (user_tenants, las empresas extra de un usuario con varias empresas), vacia. Sin ella
+            // la membresia saldria "no se pudo leer" y una sesion de un usuario normal en otra empresa ya no se revocaria: estas
+            // pruebas modelan produccion.
+            $pdo->exec('CREATE TABLE user_tenants (user_id INTEGER NOT NULL, tenant_id INTEGER NOT NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (user_id, tenant_id))');
+        }
 
         $t = $pdo->prepare('INSERT INTO tenants (id, nombre, rnc, tipo, edicion, ambiente, activo, api_key, db_name, db_pass_encrypted)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
