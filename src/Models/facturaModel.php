@@ -6,6 +6,7 @@ require_once(__DIR__ . '/ncfModel.php');
 require_once(__DIR__ . '/../Utils/FacturacionElectronica/EstadosEcf.php');
 require_once(__DIR__ . '/../Utils/FacturacionElectronica/EcfNumeroOcupadoException.php');
 require_once(__DIR__ . '/../Utils/FacturacionElectronica/EcfVentaRepetidaException.php');
+require_once(__DIR__ . '/../Utils/FacturaSimpleAjustes.php');
 
 class facturaModel
 {
@@ -506,9 +507,11 @@ class facturaModel
 
     /**
      * Total de una factura simple: la suma de los subtotales, sin impuestos.
-     * No hay ITBIS que sumar (ver normalizeSimpleItems).
+     * No hay ITBIS que sumar (ver normalizeSimpleItems). Con cargos y abonos
+     * (FacturaSimpleAjustes) esta suma es el Subtotal sobre el que se calculan; el
+     * controlador la usa para juzgarlos antes de guardar.
      */
-    private function sumSimpleTotal(array $items): float
+    public function sumSimpleTotal(array $items): float
     {
         $total = 0.0;
         foreach ($items as $it) {
@@ -573,9 +576,25 @@ class facturaModel
         if (empty($items)) {
             return ['error', 'Agrega al menos una línea a la factura.'];
         }
-        $total = isset($data['total']) && $data['total'] !== ''
-            ? (float) $data['total']
-            : $this->sumSimpleTotal($items);
+        // Cargos y abonos (solo las empresas con la hoja de Ferreteria; el controlador ya los
+        // valido y entrega el cuerpo normalizado). Con ellos el Total lo calcula el servidor y el
+        // `total` del cuerpo se ignora; la retencion y el abono no lo cambian.
+        $ajustes = FacturaSimpleAjustes::desdeFilas($data['ajustes'] ?? null);
+        $totalesAjustes = null;
+        if (FacturaSimpleAjustes::hayAjustes($ajustes)) {
+            $totalesAjustes = FacturaSimpleAjustes::totales($this->sumSimpleTotal($items), $ajustes);
+            $errorAbono = FacturaSimpleAjustes::errorAbono($totalesAjustes);
+            if ($errorAbono !== null) {
+                return ['error', $errorAbono];
+            }
+        }
+        if ($totalesAjustes !== null) {
+            $total = $totalesAjustes['total'];
+        } elseif (isset($data['total']) && $data['total'] !== '') {
+            $total = (float) $data['total'];
+        } else {
+            $total = $this->sumSimpleTotal($items);
+        }
 
         // El front no envia no_factura: se genera aqui como "{secuencia}-{ddmmaa}".
         // Si llega uno explicito (p.ej. migracion/correccion) se respeta.
@@ -633,6 +652,9 @@ class facturaModel
                 }
             }
             $this->insertSimpleItems($facturaId, $items);
+            if ($totalesAjustes !== null) {
+                $this->guardarAjustesSimple($facturaId, FacturaSimpleAjustes::filasAGuardar($totalesAjustes));
+            }
             $this->conexion->commit();
 
             return ['success', $this->getFacturaSimple($facturaId)];
@@ -854,9 +876,58 @@ class facturaModel
                 return null;
             }
             $row['items'] = $this->getFacturaItems($id);
+            // Cargos y abonos: solo para las empresas con la hoja de Ferreteria; las demas reciben la
+            // factura exactamente como antes (sin la llave y sin consultar la tabla).
+            if (FacturaSimpleAjustes::habilitado()) {
+                $row['ajustes'] = (object) $this->getAjustesSimple($id);
+            }
             return $row;
         } catch (PDOException $e) {
             return null;
+        }
+    }
+
+    /**
+     * Cargos y abonos guardados de una factura simple: [concepto => monto] (el monto como texto
+     * DECIMAL; la retencion es el monto calculado). Lee con su propio try/catch: una base sin la
+     * migracion 045 (o un fallo de lectura) devuelve [] y deja una linea en el log, y la factura se
+     * sigue leyendo; no la rompe.
+     *
+     * @return array<string,string>
+     */
+    public function getAjustesSimple(int $facturaId): array
+    {
+        try {
+            $stmt = $this->conexion->prepare(
+                'SELECT concepto, monto FROM factura_ajustes WHERE factura_id = :id ORDER BY id ASC'
+            );
+            $stmt->execute([':id' => $facturaId]);
+            return $stmt->fetchAll(PDO::FETCH_KEY_PAIR);
+        } catch (PDOException $e) {
+            error_log('[facturas] no se pudieron leer los cargos y abonos de la factura simple ' . $facturaId . ': ' . $e->getMessage());
+            return [];
+        }
+    }
+
+    /**
+     * Reemplaza los cargos y abonos de una factura simple por $filas ([concepto => monto], la salida
+     * de FacturaSimpleAjustes::filasAGuardar; vacio = borrarlos). Va DENTRO de la transaccion de quien
+     * llama: si falla, la factura entera se deshace.
+     *
+     * @param array<string,float> $filas
+     */
+    private function guardarAjustesSimple(int $facturaId, array $filas): void
+    {
+        $this->conexion->prepare('DELETE FROM factura_ajustes WHERE factura_id = :factura_id')
+            ->execute([':factura_id' => $facturaId]);
+        if ($filas === []) {
+            return;
+        }
+        $stmt = $this->conexion->prepare(
+            'INSERT INTO factura_ajustes (factura_id, concepto, monto) VALUES (:factura_id, :concepto, :monto)'
+        );
+        foreach ($filas as $concepto => $monto) {
+            $stmt->execute([':factura_id' => $facturaId, ':concepto' => $concepto, ':monto' => $monto]);
         }
     }
 
@@ -1001,10 +1072,49 @@ class facturaModel
             $replaceItems = isset($data['items']) && is_array($data['items']);
             $items = $replaceItems ? $this->normalizeSimpleItems($data['items']) : [];
 
-            if (isset($data['total']) && $data['total'] !== '') {
+            // Cargos y abonos (empresas con la hoja de Ferreteria; el controlador ya los valido):
+            //  - con la llave `ajustes` el conjunto se REEMPLAZA (en ceros = se borra);
+            //  - sin la llave se conservan los guardados y, si se reemplazan las lineas, se vuelven a
+            //    calcular con el Subtotal nuevo (la retencion es el 5% de el).
+            // Con cargos o abonos el Total lo calcula el servidor y el `total` del cuerpo se ignora.
+            $tieneLlave = array_key_exists('ajustes', $data);
+            $quedan = null;           // los cargos y abonos con que queda la factura; null = ninguno con valor
+            $reescribir = false;      // si hay que reescribir las filas de factura_ajustes
+            $teniaAjustes = false;    // la llave vino en ceros y la factura tenia filas que borrar
+            $totalesAjustes = null;
+            if ($tieneLlave) {
+                $enviados = FacturaSimpleAjustes::desdeFilas($data['ajustes']);
+                if (FacturaSimpleAjustes::hayAjustes($enviados)) {
+                    $quedan = $enviados;
+                    $reescribir = true;
+                } else {
+                    // Sin nada que guardar solo se toca la tabla si hay algo que borrar.
+                    $teniaAjustes = $this->getAjustesSimple($id) !== [];
+                    $reescribir = $teniaAjustes;
+                }
+            } elseif (FacturaSimpleAjustes::habilitado() && ($replaceItems || (isset($data['total']) && $data['total'] !== ''))) {
+                $guardados = FacturaSimpleAjustes::desdeFilas($this->getAjustesSimple($id));
+                if (FacturaSimpleAjustes::hayAjustes($guardados)) {
+                    $quedan = $guardados;
+                    $reescribir = $replaceItems;
+                }
+            }
+
+            if ($quedan !== null) {
+                $subtotal = $this->sumSimpleTotal($replaceItems ? $items : $this->getFacturaItems($id));
+                $totalesAjustes = FacturaSimpleAjustes::totales($subtotal, $quedan);
+                $errorAbono = FacturaSimpleAjustes::errorAbono($totalesAjustes);
+                if ($errorAbono !== null) {
+                    return ['error', $errorAbono];
+                }
+                $total = $totalesAjustes['total'];
+            } elseif (isset($data['total']) && $data['total'] !== '') {
                 $total = (float) $data['total'];
             } elseif ($replaceItems) {
                 $total = $this->sumSimpleTotal($items);
+            } elseif ($teniaAjustes) {
+                // Se quitan los cargos de una factura que no cambia de lineas: el Total vuelve a ser la suma de las lineas.
+                $total = $this->sumSimpleTotal($this->getFacturaItems($id));
             } else {
                 $total = (float) $row['total'];
             }
@@ -1045,6 +1155,9 @@ class facturaModel
                     }
                 }
                 $this->insertSimpleItems($id, $items);
+            }
+            if ($reescribir) {
+                $this->guardarAjustesSimple($id, $totalesAjustes !== null ? FacturaSimpleAjustes::filasAGuardar($totalesAjustes) : []);
             }
 
             $this->conexion->commit();

@@ -163,4 +163,332 @@ $r = FacturaSimpleAjustes::revisar(['ajustes' => (object) ['mano_obra' => 100]],
 wa_chk('revisar (i): la llave puede venir como objeto (JSON sin assoc)',
     ($r['ok'] ?? null) === true && ($r['totales']['total'] ?? null) === 1000.0, $r);
 
+// ---------------------------------------------------------------------------
+// C) facturaModel con una conexion falsa: crear, editar y leer
+// ---------------------------------------------------------------------------
+echo "\n== C) facturaModel: crear, editar y leer con una conexion falsa ==\n";
+require_once __DIR__ . '/../src/Models/facturaModel.php';
+
+/** Sentencia falsa: anota execute() y responde con las filas que el guion de la conexion tiene para su SQL. */
+final class FsSentenciaFalsa
+{
+    public function __construct(private FsConexionFalsa $c, private string $sql)
+    {
+    }
+
+    public function execute(?array $params = null): bool
+    {
+        $this->c->llamadas[] = ['execute', $this->sql, $params ?? []];
+        $error = $this->c->errorPara($this->sql);
+        if ($error !== null) {
+            throw $error;
+        }
+        return true;
+    }
+
+    public function fetch(int $modo = PDO::FETCH_BOTH): mixed
+    {
+        return $this->c->filasPara($this->sql)[0] ?? false;
+    }
+
+    public function fetchAll(int $modo = PDO::FETCH_BOTH): array
+    {
+        $filas = $this->c->filasPara($this->sql);
+        if ($modo === PDO::FETCH_KEY_PAIR) {
+            $pares = [];
+            foreach ($filas as $fila) {
+                $valores = array_values($fila);
+                $pares[$valores[0]] = $valores[1];
+            }
+            return $pares;
+        }
+        return $filas;
+    }
+
+    public function fetchColumn(int $columna = 0): mixed
+    {
+        $fila = $this->c->filasPara($this->sql)[0] ?? null;
+        return $fila === null ? false : (array_values($fila)[$columna] ?? false);
+    }
+}
+
+/**
+ * Conexion falsa que anota el SQL y los parametros y nunca toca MySQL. $filas
+ * (fragmento de SQL => filas) dice que devuelve cada SELECT y $errores
+ * (fragmento => excepcion) que sentencia falla al ejecutarse. El SQL se guarda
+ * con los espacios colapsados.
+ */
+final class FsConexionFalsa
+{
+    /** @var array<int,array> ['prepare'|'query', sql] | ['execute', sql, params] | ['begin'] | ['commit'] | ['rollback'] */
+    public array $llamadas = [];
+    /** @var array<string,array> */
+    public array $filas = [];
+    /** @var array<string,Throwable> */
+    public array $errores = [];
+    private bool $abierta = false;
+
+    public function prepare(string $sql): FsSentenciaFalsa
+    {
+        $sql = trim((string) preg_replace('/\s+/', ' ', $sql));
+        $this->llamadas[] = ['prepare', $sql];
+        return new FsSentenciaFalsa($this, $sql);
+    }
+
+    public function query(string $sql): FsSentenciaFalsa
+    {
+        $sql = trim((string) preg_replace('/\s+/', ' ', $sql));
+        $this->llamadas[] = ['query', $sql];
+        return new FsSentenciaFalsa($this, $sql);
+    }
+
+    public function beginTransaction(): bool
+    {
+        $this->llamadas[] = ['begin'];
+        $this->abierta = true;
+        return true;
+    }
+
+    public function commit(): bool
+    {
+        $this->llamadas[] = ['commit'];
+        $this->abierta = false;
+        return true;
+    }
+
+    public function rollBack(): bool
+    {
+        $this->llamadas[] = ['rollback'];
+        $this->abierta = false;
+        return true;
+    }
+
+    public function inTransaction(): bool
+    {
+        return $this->abierta;
+    }
+
+    public function lastInsertId(): string
+    {
+        return '41';
+    }
+
+    public function filasPara(string $sql): array
+    {
+        foreach ($this->filas as $fragmento => $filas) {
+            if (str_contains($sql, $fragmento)) {
+                return $filas;
+            }
+        }
+        return [];
+    }
+
+    public function errorPara(string $sql): ?Throwable
+    {
+        foreach ($this->errores as $fragmento => $error) {
+            if (str_contains($sql, $fragmento)) {
+                return $error;
+            }
+        }
+        return null;
+    }
+
+    public function contar(string $tipo): int
+    {
+        return count(array_filter($this->llamadas, static fn(array $l): bool => $l[0] === $tipo));
+    }
+
+    /** @return array<int,array{0:string,1:array}> [sql, params] de lo ejecutado cuyo SQL contiene $fragmento */
+    public function ejecutadas(string $fragmento): array
+    {
+        $out = [];
+        foreach ($this->llamadas as $l) {
+            if ($l[0] === 'execute' && str_contains($l[1], $fragmento)) {
+                $out[] = [$l[1], $l[2]];
+            }
+        }
+        return $out;
+    }
+
+    /** ¿Alguna sentencia (preparada, ejecutada o consulta) nombra $fragmento? */
+    public function nombra(string $fragmento): bool
+    {
+        foreach ($this->llamadas as $l) {
+            if (isset($l[1]) && is_string($l[1]) && str_contains($l[1], $fragmento)) {
+                return true;
+            }
+        }
+        return false;
+    }
+}
+
+/** Un facturaModel que habla con la conexion falsa $c (sin su constructor: no abre la base). */
+function fs_modelo(FsConexionFalsa $c): facturaModel
+{
+    $modelo = (new ReflectionClass(facturaModel::class))->newInstanceWithoutConstructor();
+    (new ReflectionProperty(facturaModel::class, 'conexion'))->setValue($modelo, $c);
+    return $modelo;
+}
+
+/** La empresa de la peticion: con la hoja $formato ('ferreteria' tiene el grupo), o ninguna (null). */
+function fs_empresa(?string $formato): void
+{
+    (new ReflectionProperty(TenantResolver::class, 'current'))
+        ->setValue(null, $formato === null ? null : ['tipo' => 'app', 'cotizacion_formato' => $formato]);
+}
+
+/** [concepto, monto] de cada INSERT INTO factura_ajustes ejecutado, en orden. */
+function fs_inserts_ajustes(FsConexionFalsa $c): array
+{
+    return array_map(
+        static fn(array $e): array => [$e[1][':concepto'] ?? null, $e[1][':monto'] ?? null],
+        $c->ejecutadas('INSERT INTO factura_ajustes')
+    );
+}
+
+$lineaLibre = ['description' => 'Tubo PVC 2 pulgadas', 'quantity' => 1, 'amount' => 118000, 'unidad_medida' => '43'];
+$cuerpoBase = ['no_factura' => 'T-1', 'client_name' => 'Cliente de prueba', 'user_id' => 1, 'date' => '2026-12-18 10:00:00', 'items' => [$lineaLibre]];
+$ajusteCompleto = FacturaSimpleAjustes::normalizar(
+    ['cargos_bancarios' => 500, 'manejo_bancario' => 250, 'mano_obra' => 12000, 'abono' => 20000, 'retencion_isr' => true]
+);
+$filaGuardada = static fn(string $total): array => [
+    'id' => 7, 'tipo_ecf' => null, 'pos_idempotency_key' => null, 'no_factura' => 'T-1', 'date' => '2026-12-18 10:00:00',
+    'client_id' => null, 'client_name' => 'Cliente de prueba', 'NCF' => null, 'tipo_pago' => 1, 'dias_credito' => null, 'total' => $total,
+];
+$errorTabla = static fn(): PDOException => new PDOException("SQLSTATE[42S02]: Base table or view not found: 1146 Table 'tenant.factura_ajustes' doesn't exist");
+
+// --- crear ---
+fs_empresa('ferreteria');
+$c = new FsConexionFalsa();
+$c->filas['FROM facturas f LEFT JOIN clients'] = [['id' => 41, 'tipo_ecf' => null, 'total' => '130750.00']];
+$r = fs_modelo($c)->createFacturaSimple([...$cuerpoBase, 'ajustes' => $ajusteCompleto, 'total' => 1]);
+$insertFactura = $c->ejecutadas('INSERT INTO facturas')[0][1] ?? [];
+wa_chk('C1: crear con los cargos y abonos del caso completo guarda la factura', ($r[0] ?? null) === 'success', $r);
+wa_chk('C1: el total de la factura es el Total (130750) y el total del cuerpo se ignora', ($insertFactura[':total'] ?? null) === 130750.0, $insertFactura);
+wa_chk('C1: guarda cinco filas de factura_ajustes, en orden y con la retencion como monto',
+    fs_inserts_ajustes($c) === [['cargos_bancarios', 500.0], ['manejo_bancario', 250.0], ['mano_obra', 12000.0], ['abono', 20000.0], ['retencion_isr', 5900.0]],
+    fs_inserts_ajustes($c));
+wa_chk('C1: todas las filas son de la factura recien creada (41)',
+    array_unique(array_map(static fn(array $e): mixed => $e[1][':factura_id'] ?? null, $c->ejecutadas('INSERT INTO factura_ajustes'))) === [41]);
+wa_chk('C1: una transaccion, con commit y sin rollback', $c->contar('begin') === 1 && $c->contar('commit') === 1 && $c->contar('rollback') === 0, $c->llamadas);
+
+$c = new FsConexionFalsa();
+$c->filas['FROM facturas f LEFT JOIN clients'] = [['id' => 41, 'tipo_ecf' => null, 'total' => '118000.00']];
+fs_modelo($c)->createFacturaSimple($cuerpoBase);
+wa_chk('C2: crear sin la llave ajustes: total = la suma de las lineas y ninguna escritura en factura_ajustes',
+    ($c->ejecutadas('INSERT INTO facturas')[0][1][':total'] ?? null) === 118000.0
+    && $c->ejecutadas('INSERT INTO factura_ajustes') === [] && $c->ejecutadas('DELETE FROM factura_ajustes') === []);
+$c = new FsConexionFalsa();
+$c->filas['FROM facturas f LEFT JOIN clients'] = [['id' => 41, 'tipo_ecf' => null, 'total' => '118000.00']];
+fs_modelo($c)->createFacturaSimple([...$cuerpoBase, 'ajustes' => FacturaSimpleAjustes::normalizar([])]);
+wa_chk('C3: crear con la llave ajustes en ceros: igual que sin ella',
+    ($c->ejecutadas('INSERT INTO facturas')[0][1][':total'] ?? null) === 118000.0
+    && $c->ejecutadas('INSERT INTO factura_ajustes') === [] && $c->ejecutadas('DELETE FROM factura_ajustes') === []);
+$c = new FsConexionFalsa();
+fs_modelo($c)->createFacturaSimple([...$cuerpoBase, 'total' => 99.5]);
+wa_chk('C3b: sin ajustes el total del cuerpo sigue mandando, como hoy', ($c->ejecutadas('INSERT INTO facturas')[0][1][':total'] ?? null) === 99.5);
+
+$c = new FsConexionFalsa();
+$abonoDeMas = FacturaSimpleAjustes::normalizar(['cargos_bancarios' => 500, 'manejo_bancario' => 250, 'mano_obra' => 12000, 'abono' => 130751]);
+$r = fs_modelo($c)->createFacturaSimple([...$cuerpoBase, 'ajustes' => $abonoDeMas]);
+wa_chk('C4: un abono mayor que lo adeudado se rechaza antes de abrir la transaccion',
+    $r === ['error', 'El abono (RD$ 130,751.00) no puede ser mayor que lo adeudado (RD$ 130,750.00).'] && $c->contar('begin') === 0, [$r, $c->llamadas]);
+
+$c = new FsConexionFalsa();
+$c->errores['INSERT INTO factura_ajustes'] = $errorTabla();
+[$r, , $log] = wa_con_log(static fn() => fs_modelo($c)->createFacturaSimple([...$cuerpoBase, 'ajustes' => $ajusteCompleto]));
+wa_chk('C5: si falta la tabla (migracion 045 sin correr) la factura no se guarda: mensaje llano, rollback y sin commit',
+    $r === ['error', 'No se pudo guardar la factura. Inténtalo de nuevo y, si sigue pasando, avisa a soporte.']
+    && $c->contar('rollback') === 1 && $c->contar('commit') === 0, [$r, $c->llamadas]);
+wa_chk('C5: el detalle tecnico va solo al log', str_contains($log, 'factura_ajustes') && !str_contains(json_encode($r, JSON_UNESCAPED_UNICODE), 'SQLSTATE'), $log);
+
+// --- editar ---
+$lineasGuardadas = [['id' => 1, 'subtotal' => '118000.00', 'description' => 'Tubo PVC 2 pulgadas']];
+$filasAjustes = [['concepto' => 'mano_obra', 'monto' => '12000.00'], ['concepto' => 'retencion_isr', 'monto' => '5900.00']];
+$armar = static function (string $totalGuardado, bool $conAjustes) use ($filaGuardada, $lineasGuardadas, $filasAjustes): FsConexionFalsa {
+    $c = new FsConexionFalsa();
+    $c->filas['SELECT * FROM facturas WHERE id'] = [$filaGuardada($totalGuardado)];
+    $c->filas['FROM facturas f LEFT JOIN clients'] = [['id' => 7, 'tipo_ecf' => null, 'total' => $totalGuardado]];
+    $c->filas['FROM factura_items WHERE factura_id'] = $lineasGuardadas;
+    $c->filas['FROM factura_ajustes'] = $conAjustes ? $filasAjustes : [];
+    return $c;
+};
+$totalActualizado = static fn(FsConexionFalsa $c): mixed => $c->ejecutadas('UPDATE facturas SET')[0][1][':total'] ?? null;
+$sinEscrituras = static fn(FsConexionFalsa $c): bool => $c->ejecutadas('INSERT INTO factura_ajustes') === [] && $c->ejecutadas('DELETE FROM factura_ajustes') === [];
+
+fs_empresa('ferreteria');
+$c = $armar('130000.00', true);
+fs_modelo($c)->updateFacturaSimple(7, ['client_name' => 'Otro nombre']);
+wa_chk('U1: editar sin la llave y sin lineas deja el total guardado y las filas como estan',
+    $totalActualizado($c) === 130000.0 && $sinEscrituras($c), [$totalActualizado($c), $c->llamadas]);
+
+$c = $armar('130000.00', true);
+fs_modelo($c)->updateFacturaSimple(7, ['items' => [['description' => 'Tubo', 'quantity' => 1, 'amount' => 100000, 'unidad_medida' => '43']]]);
+wa_chk('U2: lineas nuevas sin la llave: el total y la retencion guardada se recalculan con el Subtotal nuevo',
+    $totalActualizado($c) === 112000.0
+    && count($c->ejecutadas('DELETE FROM factura_ajustes')) === 1
+    && fs_inserts_ajustes($c) === [['mano_obra', 12000.0], ['retencion_isr', 5000.0]],
+    [$totalActualizado($c), fs_inserts_ajustes($c)]);
+
+$c = $armar('130000.00', true);
+fs_modelo($c)->updateFacturaSimple(7, ['ajustes' => FacturaSimpleAjustes::normalizar([])]);
+wa_chk('U3: la llave en ceros borra las filas y el total vuelve a ser la suma de las lineas guardadas',
+    $totalActualizado($c) === 118000.0 && count($c->ejecutadas('DELETE FROM factura_ajustes')) === 1 && fs_inserts_ajustes($c) === [],
+    [$totalActualizado($c), $c->llamadas]);
+$c = $armar('130000.00', false);
+fs_modelo($c)->updateFacturaSimple(7, ['ajustes' => FacturaSimpleAjustes::normalizar([])]);
+wa_chk('U3b: la llave en ceros en una factura que no tenia cargos no cambia su total guardado',
+    $totalActualizado($c) === 130000.0 && fs_inserts_ajustes($c) === [], $totalActualizado($c));
+
+$c = $armar('118000.00', false);
+fs_modelo($c)->updateFacturaSimple(7, ['ajustes' => FacturaSimpleAjustes::normalizar(['mano_obra' => 5000])]);
+wa_chk('U4: agregar mano de obra sin tocar las lineas: Total = suma guardada + 5000 y una fila nueva',
+    $totalActualizado($c) === 123000.0 && count($c->ejecutadas('DELETE FROM factura_ajustes')) === 1 && fs_inserts_ajustes($c) === [['mano_obra', 5000.0]],
+    [$totalActualizado($c), fs_inserts_ajustes($c)]);
+
+$c = $armar('130000.00', true);
+fs_modelo($c)->updateFacturaSimple(7, ['total' => 1, 'client_name' => 'Otro nombre']);
+wa_chk('U4b: con cargos guardados el total del cuerpo se ignora', $totalActualizado($c) === 130000.0 && $sinEscrituras($c), $totalActualizado($c));
+
+$c = $armar('118000.00', false);
+fs_modelo($c)->updateFacturaSimple(7, ['items' => [['description' => 'Tubo', 'quantity' => 1, 'amount' => 90000, 'unidad_medida' => '43']]]);
+wa_chk('U5: lineas nuevas en una factura sin cargos: el total es la suma nueva y no se escribe nada en factura_ajustes',
+    $totalActualizado($c) === 90000.0 && $sinEscrituras($c), [$totalActualizado($c), $c->llamadas]);
+
+$c = $armar('118000.00', false);
+$r = fs_modelo($c)->updateFacturaSimple(7, ['ajustes' => FacturaSimpleAjustes::normalizar(['abono' => 200000])]);
+wa_chk('U7: un abono de mas se rechaza antes de abrir la transaccion',
+    ($r[0] ?? null) === 'error' && str_contains((string) ($r[1] ?? ''), 'El abono (RD$ 200,000.00)') && $c->contar('begin') === 0, $r);
+
+fs_empresa('estandar');
+$c = $armar('118000.00', false);
+fs_modelo($c)->updateFacturaSimple(7, ['items' => [['description' => 'Tubo', 'quantity' => 1, 'amount' => 90000, 'unidad_medida' => '43']]]);
+wa_chk('U6: una empresa sin la hoja de Ferreteria no toca ni lee factura_ajustes al editar',
+    $totalActualizado($c) === 90000.0 && !$c->nombra('factura_ajustes'), [$totalActualizado($c), $c->llamadas]);
+fs_empresa(null);
+$c = $armar('118000.00', false);
+fs_modelo($c)->updateFacturaSimple(7, ['client_name' => 'Otro nombre']);
+wa_chk('U6b: sin empresa resuelta tampoco', !$c->nombra('factura_ajustes'));
+
+// --- leer ---
+fs_empresa('ferreteria');
+$c = $armar('130000.00', true);
+$f = fs_modelo($c)->getFacturaSimple(7);
+wa_chk('G1: con la hoja, getFacturaSimple trae ajustes como objeto {concepto: monto}',
+    is_object($f['ajustes'] ?? null) && json_encode($f['ajustes']) === '{"mano_obra":"12000.00","retencion_isr":"5900.00"}', $f['ajustes'] ?? null);
+$c = $armar('118000.00', false);
+$f = fs_modelo($c)->getFacturaSimple(7);
+wa_chk('G1b: una factura sin cargos sale con ajustes {} (objeto vacio, no arreglo)', json_encode($f['ajustes'] ?? null) === '{}', $f['ajustes'] ?? null);
+$c = $armar('118000.00', false);
+$c->errores['FROM factura_ajustes'] = $errorTabla();
+[$f, , $log] = wa_con_log(static fn() => fs_modelo($c)->getFacturaSimple(7));
+wa_chk('G1c: si falta la tabla la factura se lee igual, con ajustes {}, y queda una linea en el log',
+    is_array($f) && json_encode($f['ajustes'] ?? null) === '{}' && count($f['items'] ?? []) === 1 && str_contains($log, 'cargos y abonos'), [$f, $log]);
+fs_empresa('estandar');
+$c = $armar('118000.00', false);
+$f = fs_modelo($c)->getFacturaSimple(7);
+wa_chk('G2: una empresa sin la hoja recibe la factura exactamente como antes: sin la llave ajustes y sin consultar la tabla',
+    is_array($f) && !array_key_exists('ajustes', $f) && !$c->nombra('factura_ajustes'), $f);
+fs_empresa(null);
+
 wa_fin();
