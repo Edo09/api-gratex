@@ -1,0 +1,65 @@
+{
+  "descripcion": "Cuentas de los cargos y abonos de la factura simple. Las leen tools/test_factura_simple_ajustes.php (FacturaSimpleAjustes::totales y errorAbono) y fiscalo scripts/parity-factura-simple-ajustes.ts (totalesFacturaSimple y errorAbonoFactura): los dos lados tienen que dar lo mismo al centavo. La copia de fiscalo (scripts/fixtures/factura_simple_ajustes.json) es identica byte a byte: un caso nuevo va en las dos.",
+  "casos": [
+    {
+      "id": "sin_ajustes",
+      "subtotal": 118000,
+      "ajustes": { "cargos_bancarios": 0, "manejo_bancario": 0, "mano_obra": 0, "abono": 0, "retencion_isr": false },
+      "esperado": {
+        "subtotal": 118000, "cargos_bancarios": 0, "manejo_bancario": 0, "mano_obra": 0, "total": 118000,
+        "retencion_isr": 0, "adeudado": 118000, "abono": 0, "restante": 118000, "mostrar_restante": false
+      },
+      "error_abono": null
+    },
+    {
+      "id": "solo_mano_de_obra",
+      "subtotal": 118000,
+      "ajustes": { "cargos_bancarios": 0, "manejo_bancario": 0, "mano_obra": 12000, "abono": 0, "retencion_isr": false },
+      "esperado": {
+        "subtotal": 118000, "cargos_bancarios": 0, "manejo_bancario": 0, "mano_obra": 12000, "total": 130000,
+        "retencion_isr": 0, "adeudado": 130000, "abono": 0, "restante": 130000, "mostrar_restante": false
+      },
+      "error_abono": null
+    },
+    {
+      "id": "completo",
+      "subtotal": 118000,
+      "ajustes": { "cargos_bancarios": 500, "manejo_bancario": 250, "mano_obra": 12000, "abono": 20000, "retencion_isr": true },
+      "esperado": {
+        "subtotal": 118000, "cargos_bancarios": 500, "manejo_bancario": 250, "mano_obra": 12000, "total": 130750,
+        "retencion_isr": 5900, "adeudado": 124850, "abono": 20000, "restante": 104850, "mostrar_restante": true
+      },
+      "error_abono": null
+    },
+    {
+      "id": "abono_igual_a_adeudado",
+      "subtotal": 1000,
+      "ajustes": { "cargos_bancarios": 0, "manejo_bancario": 0, "mano_obra": 0, "abono": 950, "retencion_isr": true },
+      "esperado": {
+        "subtotal": 1000, "cargos_bancarios": 0, "manejo_bancario": 0, "mano_obra": 0, "total": 1000,
+        "retencion_isr": 50, "adeudado": 950, "abono": 950, "restante": 0, "mostrar_restante": true
+      },
+      "error_abono": null
+    },
+    {
+      "id": "abono_un_centavo_arriba",
+      "subtotal": 16.17,
+      "ajustes": { "cargos_bancarios": 0, "manejo_bancario": 0, "mano_obra": 0, "abono": 15.37, "retencion_isr": true },
+      "esperado": {
+        "subtotal": 16.17, "cargos_bancarios": 0, "manejo_bancario": 0, "mano_obra": 0, "total": 16.17,
+        "retencion_isr": 0.81, "adeudado": 15.36, "abono": 15.37, "restante": -0.01, "mostrar_restante": true
+      },
+      "error_abono": "El abono (RD$ 15.37) no puede ser mayor que lo adeudado (RD$ 15.36)."
+    },
+    {
+      "id": "retencion_medio_centavo",
+      "subtotal": 118000.1,
+      "ajustes": { "cargos_bancarios": 0, "manejo_bancario": 0, "mano_obra": 0, "abono": 0, "retencion_isr": true },
+      "esperado": {
+        "subtotal": 118000.1, "cargos_bancarios": 0, "manejo_bancario": 0, "mano_obra": 0, "total": 118000.1,
+        "retencion_isr": 5900.01, "adeudado": 112100.09, "abono": 0, "restante": 112100.09, "mostrar_restante": true
+      },
+      "error_abono": null
+    }
+  ]
+}
