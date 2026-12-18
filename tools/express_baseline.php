@@ -64,6 +64,7 @@ const BASELINE_SUITES = [
     ['archivo' => 'test_grupo_multiempresa.php', 'pinned' => false],
     ['archivo' => 'test_integracion_request_log.php', 'pinned' => false],
     ['archivo' => 'test_acceso_global.php', 'pinned' => false],
+    ['archivo' => 'test_acceso_multiempresa.php', 'pinned' => false],
     ['archivo' => 'test_cobros.php', 'pinned' => false],
     ['archivo' => 'test_cobros_tenants.php', 'pinned' => false],
     ['archivo' => 'test_cobros_politica.php', 'pinned' => false],
