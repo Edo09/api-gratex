@@ -540,4 +540,251 @@ wa_chk("D9: la bandera sale de la hoja de cotizacion de la empresa y solo para l
     str_contains($br, "FacturaSimpleAjustes::habilitadoParaFormato(\$tenant['cotizacion_formato'] ?? null)")
     && preg_match("/'factura_simple_ajustes' => \(\\\$tenant\['tipo'\] \?\? 'app'\) === 'app'\s+&& FacturaSimpleAjustes::habilitadoParaFormato/", $br) === 1);
 
+// ---------------------------------------------------------------------------
+// E) Papel y tirilla: las filas de totales
+// ---------------------------------------------------------------------------
+echo "\n== E) Papel y tirilla ==\n";
+require_once __DIR__ . '/../src/Utils/Pdf/RepresentacionImpresa.php';
+require_once __DIR__ . '/../src/Utils/Pdf/libs.php';
+require_once __DIR__ . '/../src/Utils/Pdf/EcfDocumento.php';
+require_once __DIR__ . '/../src/Utils/Pdf/FacturaTemplateFactory.php';
+require_once __DIR__ . '/../src/Utils/Pdf/ReciboPos.php';
+
+// Una hoja de FPDF que anota cada celda (ancho de la celda y lo que mide su texto con la letra de ese momento).
+if (!class_exists('FsPdfRegistro', false)) {
+    class FsPdfRegistro extends FPDF
+    {
+        /** @var array<int,array{w:float,txt:string,ancho:float}> */
+        public array $celdas = [];
+
+        public function Cell($w, $h = 0, $txt = '', $border = 0, $ln = 0, $align = '', $fill = false, $link = '')
+        {
+            $this->celdas[] = ['w' => (float) $w, 'txt' => (string) $txt, 'ancho' => (float) $this->GetStringWidth((string) $txt)];
+            parent::Cell($w, $h, $txt, $border, $ln, $align, $fill, $link);
+        }
+
+        public function margenCelda(): float
+        {
+            return (float) $this->cMargin;
+        }
+    }
+}
+
+$e_caso = null;
+foreach ($fixture['casos'] as $c) {
+    if ($c['id'] === 'completo') {
+        $e_caso = $c;
+    }
+}
+$e_aj = $e_caso['ajustes'];   // cargos 500, manejo 250, mano de obra 12000, abono 20000, retencion marcada
+$e_ocho = [
+    ['Subtotal', 118000.0, false], ['Cargos bancarios', 500.0, false], ['Manejo bancario', 250.0, false],
+    ['Mano de obra', 12000.0, false], ['Total', 130750.0, true], ['Retención 5%', -5900.0, false],
+    ['Abono', -20000.0, false], ['Restante', 104850.0, true],
+];
+$e_norm = static fn(array $filas): array => array_map(static fn(array $f): array => [$f[0], (float) $f[1], (bool) $f[2]], $filas);
+$e_factura = static fn(array $extra = []): array => array_merge([
+    'no_factura' => 'T-1', 'tipo_ecf' => null, 'date' => '2026-12-18', 'tipo_pago' => 1, 'client_name' => 'Cliente',
+    'items' => [['description' => 'Tubo', 'amount' => 118000, 'quantity' => 1, 'subtotal' => 118000, 'descuento_monto' => 0, 'unidad_medida' => '43']],
+    'total' => 118000,
+], $extra);
+
+// --- filasPapel
+$e_filas = FacturaSimpleAjustes::filasPapel(118000.0, $e_aj);
+wa_chk('E1: filasPapel del caso completo = las ocho filas, con retencion y abono en negativo y Total y Restante en negrita',
+    $e_filas === $e_ocho, $e_filas);
+$e_mo = FacturaSimpleAjustes::filasPapel(118000.0, ['mano_obra' => 12000]);
+wa_chk('E1: solo mano de obra = Subtotal, Mano de obra y Total (sin Restante)',
+    $e_mo === [['Subtotal', 118000.0, false], ['Mano de obra', 12000.0, false], ['Total', 130000.0, true]], $e_mo);
+$e_get = (object) ['cargos_bancarios' => '500.00', 'manejo_bancario' => '250.00', 'mano_obra' => '12000.00', 'abono' => '20000.00', 'retencion_isr' => '5900.00'];
+wa_chk('E1: el objeto del GET (montos en texto, la retencion como monto) da las mismas ocho filas',
+    FacturaSimpleAjustes::filasPapel(118000.0, $e_get) === $e_ocho);
+$e_solo_abono = FacturaSimpleAjustes::filasPapel(1000.0, ['abono' => 400]);
+wa_chk('E1: solo un abono = Subtotal, Total, Abono y Restante',
+    $e_solo_abono === [['Subtotal', 1000.0, false], ['Total', 1000.0, true], ['Abono', -400.0, false], ['Restante', 600.0, true]], $e_solo_abono);
+
+// --- EcfDocumento::filasTotales
+$e_hoy = [['Subtotal', 118000.0, false], ['Total', 118000.0, true]];
+foreach ([
+    'sin la llave' => [],
+    'null' => ['ajustes' => null],
+    '[]' => ['ajustes' => []],
+    '(object) []' => ['ajustes' => (object) []],
+    'todo en ceros' => ['ajustes' => ['cargos_bancarios' => 0, 'manejo_bancario' => 0, 'mano_obra' => 0, 'abono' => 0, 'retencion_isr' => false]],
+    'un objeto con ceros en texto' => ['ajustes' => (object) ['mano_obra' => '0.00', 'retencion_isr' => '0.00']],
+] as $e_nombre => $e_extra) {
+    $e_doc = new EcfDocumento($e_factura($e_extra), [], true);
+    wa_chk("E2: factura simple con ajustes {$e_nombre}: las dos filas de siempre", $e_norm($e_doc->filasTotales()) === $e_hoy, $e_doc->filasTotales());
+}
+$e_doc = new EcfDocumento($e_factura(['ajustes' => $e_aj, 'total' => 130750]), [], true);
+wa_chk('E2: factura simple con el caso completo: las ocho filas', $e_norm($e_doc->filasTotales()) === $e_ocho, $e_doc->filasTotales());
+$e_doc = new EcfDocumento($e_factura(['ajustes' => $e_get, 'total' => 130750]), [], true);
+wa_chk('E2: lo mismo con el objeto que devuelve el GET', $e_norm($e_doc->filasTotales()) === $e_ocho);
+$e_ecf = (new EcfDocumento($e_factura(['ajustes' => $e_aj]), [], false))->filasTotales();
+wa_chk('E2: un comprobante electronico no usa las filas de la factura simple (sus etiquetas son las de la DGII)',
+    ($e_ecf[0][0] ?? null) === 'Subtotal Gravado' && end($e_ecf)[0] === 'Total', $e_ecf);
+
+// --- cada plantilla dibuja las ocho filas y cada etiqueta cabe en su celda
+$e_doc_simple = new EcfDocumento($e_factura(['ajustes' => $e_aj, 'total' => 130750]), [], true);
+$e_plantillas = [
+    'Clasico (sin documento)'                   => ['clasico', false],
+    'Clasico con la disposicion de la norma'    => ['clasico', true],
+    'Tenant1 (norma)'                           => ['custom:tenant1', true],
+    'Compacto'                                  => ['compacto', false],
+    'Moderno'                                   => ['moderno', false],
+    'Ferreventura (Ventura)'                    => ['custom:ferreventura', false],
+    'Tenant9'                                   => ['custom:tenant9', false],
+];
+$e_gz = static function (string $bytes): array {
+    $n = (int) preg_match_all('#/Type /Page\b#', $bytes);
+    preg_match_all('/stream\n(.*?)\nendstream/s', $bytes, $m);
+    $out = [];
+    foreach (array_slice($m[1], 0, $n) as $s) {
+        $plano = function_exists('gzuncompress') ? @gzuncompress($s) : false;
+        $out[] = $plano === false ? $s : $plano;
+    }
+    return $out;
+};
+$e_esc = static fn(string $s): string => strtr(mb_convert_encoding($s, 'ISO-8859-1', 'UTF-8'), ['\\' => '\\\\', '(' => '\\(', ')' => '\\)']);
+$e_tiene = static fn(string $pagina, string $s): bool => str_contains($pagina, $e_esc($s));
+foreach ($e_plantillas as $e_nombre => [$e_clave, $e_con_doc]) {
+    $e_tpl = FacturaTemplateFactory::create($e_clave, null);
+    if ($e_con_doc) {
+        $e_tpl->setDocumento($e_doc_simple);
+    }
+    $e_pdf = new FsPdfRegistro('P', 'mm', 'Letter');
+    $e_pdf->AddPage();
+    $e_pdf->SetAutoPageBreak(false);
+    $e_pdf->SetMargins(10, 0, 10);
+    $e_error = null;
+    try {
+        $e_tpl->drawTotals($e_pdf, $e_ocho);
+    } catch (Throwable $ex) {
+        $e_error = get_class($ex) . ': ' . $ex->getMessage();
+    }
+    wa_chk("E3: {$e_nombre} dibuja las ocho filas sin excepcion (16 celdas: etiqueta y valor)",
+        $e_error === null && count($e_pdf->celdas) === 16, $e_error ?? count($e_pdf->celdas));
+    $e_mal = [];
+    foreach ($e_ocho as $i => [$e_etiq, $e_valor]) {
+        $e_et = $e_pdf->celdas[2 * $i] ?? null;
+        $e_va = $e_pdf->celdas[2 * $i + 1] ?? null;
+        if ($e_et === null || $e_va === null) {
+            $e_mal[] = "fila {$i}: faltan celdas";
+            continue;
+        }
+        $e_txt = mb_convert_encoding($e_et['txt'], 'UTF-8', 'ISO-8859-1');
+        if ($e_txt !== $e_etiq && $e_txt !== $e_etiq . ':') {
+            $e_mal[] = "fila {$i}: etiqueta '{$e_txt}'";
+        }
+        if ($e_et['ancho'] > $e_et['w'] - 2 * $e_pdf->margenCelda() + 1e-9) {
+            $e_mal[] = sprintf("fila %d: '%s' mide %.2f mm y la celda deja %.2f", $i, $e_txt, $e_et['ancho'], $e_et['w'] - 2 * $e_pdf->margenCelda());
+        }
+        if ($e_va['txt'] !== number_format($e_valor, 2)) {
+            $e_mal[] = "fila {$i}: valor '{$e_va['txt']}'";
+        }
+        if ($e_va['ancho'] > $e_va['w'] - 2 * $e_pdf->margenCelda() + 1e-9) {
+            $e_mal[] = sprintf("fila %d: el valor '%s' mide %.2f mm y la celda deja %.2f", $i, $e_va['txt'], $e_va['ancho'], $e_va['w'] - 2 * $e_pdf->margenCelda());
+        }
+    }
+    wa_chk("E3: {$e_nombre}: cada etiqueta y cada valor caben en su celda y dicen lo que toca", $e_mal === [], $e_mal);
+    $e_hojas = $e_gz($e_pdf->Output('S'));
+    $e_flujo = implode("\n", $e_hojas);
+    $e_faltan = [];
+    foreach (array_merge(array_column($e_ocho, 0), ['130,750.00', '-5,900.00', '-20,000.00', '104,850.00']) as $e_buscado) {
+        if (!$e_tiene($e_flujo, $e_buscado)) {
+            $e_faltan[] = $e_buscado;
+        }
+    }
+    wa_chk("E4: {$e_nombre}: el flujo de la hoja trae cada etiqueta y los montos", $e_faltan === [], $e_faltan);
+}
+
+// --- la tirilla: la columna de etiquetas de ReciboPos deja sitio a cada etiqueta en los tres rollos y las tres familias
+$e_rc = new ReflectionClass('ReciboPos');
+$e_medidas = $e_rc->getConstant('MEDIDAS');
+$e_ref = (float) $e_rc->getConstant('REFERENCIA_UTIL');
+$e_col = (float) $e_rc->getConstant('TOTALES_ETIQUETA');
+$e_cortas = [];
+foreach ($e_medidas as $e_ancho => [$e_pagina, $e_margen]) {
+    $e_celda = $e_col * ($e_pagina - 2 * $e_margen) / $e_ref;
+    foreach (['Arial', 'Times', 'Courier'] as $e_fam) {
+        $e_fp = new FPDF('P', 'mm', [$e_pagina, 200]);
+        foreach ($e_ocho as [$e_etiq, , $e_total]) {
+            $e_fp->SetFont($e_fam, $e_total ? 'B' : '', $e_total ? 9 : 7);
+            $e_w = $e_fp->GetStringWidth(mb_convert_encoding($e_etiq . ':', 'ISO-8859-1', 'UTF-8'));
+            if ($e_w > $e_celda - 2) {
+                $e_cortas[] = sprintf('%s en %s mide %.2f mm y la celda del rollo de %d mm deja %.2f', $e_etiq, $e_fam, $e_w, $e_ancho, $e_celda - 2);
+            }
+        }
+    }
+}
+wa_chk('E4: en la tirilla cada etiqueta cabe en su columna (rollos de 80, 76 y 72 mm; Arial, Times y Courier)', $e_cortas === [], $e_cortas);
+
+// --- el PDF de la carta y los datos de la tirilla, de punta a punta
+$e_log_previo = ini_get('error_log');
+$e_log = tempnam(sys_get_temp_dir(), 'fsaj');
+ini_set('error_log', $e_log);
+$e_con = $e_factura(['ajustes' => $e_aj, 'total' => 130750]);
+$e_carta = RepresentacionImpresa::generar($e_con, [], true, null);
+$e_tirilla = RepresentacionImpresa::generar($e_con, [], true, 80);
+$e_datos = RepresentacionImpresa::datosRecibo($e_con, [], true, 80, 'x');
+$e_datos_sin = RepresentacionImpresa::datosRecibo($e_factura(), [], true, 80, 'x');
+ini_set('error_log', (string) $e_log_previo);
+@unlink($e_log);
+$e_carta_flujo = implode("\n", $e_gz($e_carta));
+wa_chk('E5: la carta imprime Restante, Retención 5% y los montos',
+    $e_tiene($e_carta_flujo, 'Restante') && $e_tiene($e_carta_flujo, 'Retención 5%') && $e_tiene($e_carta_flujo, '104,850.00')
+    && $e_tiene($e_carta_flujo, '130,750.00') && $e_tiene($e_carta_flujo, '-5,900.00') && $e_tiene($e_carta_flujo, '-20,000.00'));
+$e_tirilla_flujo = implode("\n", $e_gz($e_tirilla));
+wa_chk('E5: la tirilla en PDF imprime las filas con sus dos puntos y el Total y el Restante con la moneda',
+    $e_tiene($e_tirilla_flujo, 'Restante:') && $e_tiene($e_tirilla_flujo, 'Retención 5%:') && $e_tiene($e_tirilla_flujo, 'RD$104,850.00')
+    && $e_tiene($e_tirilla_flujo, 'RD$130,750.00'));
+$e_tot = $e_datos['totales'] ?? [];
+wa_chk('E5: datosRecibo trae las ocho filas, las ultimas cuatro con el formato de la tirilla',
+    count($e_tot) === 8 && array_slice($e_tot, -4) === [
+        ['etiqueta' => 'Total', 'valor' => 'RD$130,750.00', 'total' => true],
+        ['etiqueta' => 'Retención 5%', 'valor' => '-5,900.00', 'total' => false],
+        ['etiqueta' => 'Abono', 'valor' => '-20,000.00', 'total' => false],
+        ['etiqueta' => 'Restante', 'valor' => 'RD$104,850.00', 'total' => true],
+    ], $e_tot);
+wa_chk('E5: datosRecibo sin ajustes sigue con Subtotal y Total solamente',
+    ($e_datos_sin['totales'] ?? null) === [
+        ['etiqueta' => 'Subtotal', 'valor' => '118,000.00', 'total' => false],
+        ['etiqueta' => 'Total', 'valor' => 'RD$118,000.00', 'total' => true],
+    ], $e_datos_sin['totales'] ?? null);
+
+// --- una tabla larga: el cuadro de ocho filas sube mas que el de dos y pasa a otra hoja sin tapar lineas
+$e_lineas = static function (int $n): array {
+    $items = [];
+    for ($i = 1; $i <= $n; $i++) {
+        $items[] = ['description' => sprintf('Linea %02d de prueba', $i), 'amount' => 1000, 'quantity' => 1, 'subtotal' => 1000,
+            'descuento_monto' => 0, 'unidad_medida' => '43'];
+    }
+    return $items;
+};
+$e_hojas_de = static fn(string $bytes): int => (int) preg_match_all('#/Type /Page\b#', $bytes);
+ini_set('error_log', $e_log = tempnam(sys_get_temp_dir(), 'fsaj'));
+$e_corta_sin = RepresentacionImpresa::generar($e_factura(['items' => $e_lineas(10), 'total' => 10000]), [], true, null);
+$e_corta_con = RepresentacionImpresa::generar($e_factura(['items' => $e_lineas(10), 'total' => 10000, 'ajustes' => $e_aj]), [], true, null);
+$e_larga_sin = RepresentacionImpresa::generar($e_factura(['items' => $e_lineas(21), 'total' => 21000]), [], true, null);
+$e_larga_con = RepresentacionImpresa::generar($e_factura(['items' => $e_lineas(21), 'total' => 33750, 'ajustes' => $e_aj]), [], true, null);
+ini_set('error_log', (string) $e_log_previo);
+@unlink($e_log);
+wa_chk('E6: con pocas lineas el cuadro de ocho filas cabe en la misma hoja',
+    $e_hojas_de($e_corta_sin) === 1 && $e_hojas_de($e_corta_con) === 1, [$e_hojas_de($e_corta_sin), $e_hojas_de($e_corta_con)]);
+wa_chk('E6: con 21 lineas, sin ajustes caben en una hoja y con los ocho renglones del cuadro pasa a una hoja nueva',
+    $e_hojas_de($e_larga_sin) === 1 && $e_hojas_de($e_larga_con) === 2, [$e_hojas_de($e_larga_sin), $e_hojas_de($e_larga_con)]);
+$e_hojas = $e_gz($e_larga_con);
+$e_repetidas = [];
+for ($i = 1; $i <= 21; $i++) {
+    $nombre = sprintf('Linea %02d de prueba', $i);
+    $veces = array_sum(array_map(static fn(string $h): int => substr_count($h, $nombre), $e_hojas));
+    if ($veces !== 1) {
+        $e_repetidas[$nombre] = $veces;
+    }
+}
+wa_chk('E6: ninguna linea se repite ni se pierde al pasar el cuadro a la hoja nueva', $e_repetidas === [], $e_repetidas);
+wa_chk('E6: la hoja nueva lleva el cuadro de totales y ninguna linea de la tabla',
+    isset($e_hojas[1]) && $e_tiene($e_hojas[1], 'Restante') && $e_tiene($e_hojas[1], '12,700.00') && !str_contains($e_hojas[1], 'Linea 01'),
+    isset($e_hojas[1]) ? substr($e_hojas[1], 0, 200) : 'sin segunda hoja');
+
 wa_fin();

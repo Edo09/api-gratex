@@ -855,7 +855,9 @@ final class EcfDocumento
      *
      * La factura simple no declara impuestos, asi que no usa esas etiquetas:
      * 'Subtotal Gravado', 'Monto Exento' y 'Total ITBIS' son vocabulario fiscal
-     * de la norma DGII. Lleva un pie llano de Subtotal y Total.
+     * de la norma DGII. Lleva un pie llano de Subtotal y Total; si tiene cargos y
+     * abonos (las empresas con la hoja de Ferreteria, FacturaSimpleAjustes) lleva
+     * ademas una fila por concepto con valor, hasta Retencion, Abono y Restante.
      *
      * @return array<int,array{0:string,1:float,2:bool}> [etiqueta, valor, esTotal]
      */
@@ -863,6 +865,16 @@ final class EcfDocumento
     {
         $t = $this->totales();
         if ($this->noElectronica) {
+            // Con cargos y abonos las filas son las de FacturaSimpleAjustes::filasPapel, sobre el Subtotal de
+            // las lineas. Sin ellos (la llave ausente, vacia o en ceros: toda factura de una empresa sin la hoja
+            // y las anteriores a la migracion 045) quedan las dos de siempre, identicas.
+            $ajustes = $this->factura['ajustes'] ?? null;
+            if (is_array($ajustes) || is_object($ajustes)) {
+                require_once __DIR__ . '/../FacturaSimpleAjustes.php';
+                if (FacturaSimpleAjustes::hayAjustes(FacturaSimpleAjustes::desdeFilas($ajustes))) {
+                    return FacturaSimpleAjustes::filasPapel((float) $t['subtotal'], $ajustes);
+                }
+            }
             return [
                 ['Subtotal', $t['subtotal'], false],
                 ['Total', $t['total'], true],
