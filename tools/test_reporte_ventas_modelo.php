@@ -497,7 +497,7 @@ wa_chk(
     'README de migraciones: nombra la 043, la cuenta en los encabezados y dice que no es compuerta',
     str_contains($readmeMigraciones, '043_facturas_date_index.sql') && str_contains($readmeMigraciones, 'No es compuerta de despliegue')
     && str_contains($readmeMigraciones, 'hasta la 045') && !str_contains($readmeMigraciones, 'hasta la 044')
-    && str_contains($readmeMigraciones, '039, 040, 042, 043, 044 y 045;') && str_contains($readmeMigraciones, '012–035, 038, 039, 040, 041, 042, 043, 044 y 045')
+    && str_contains($readmeMigraciones, '039, 040, 042, 043, 044 y 045;') && str_contains($readmeMigraciones, '012–045, salvo la 036 y la 037')
 );
 wa_chk('schema.md: facturas.date lleva idx_facturas_date (migración 043)', str_contains($leer('docs/database/schema.md'), 'idx_facturas_date'));
 $runbook = $leer('docs/integrations/alta-tenant-runbook.md');
