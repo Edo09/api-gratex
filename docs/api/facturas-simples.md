@@ -8,6 +8,10 @@ interna / comprobantes sin validez fiscal electrónica.
 > lleva ITBIS**: las líneas no tienen tasa ni indicador de facturación, el PDF no
 > imprime columna ni total de ITBIS, y `total` es la suma de los subtotales.
 
+> **Cargos y abonos (solo la hoja «Ferretería»).** Las empresas cuya hoja de cotización es
+> «Ferretería» pueden agregar a la factura el grupo «Cargos y abonos» de su cotización
+> (`ajustes`): ver [Cargos y abonos](#cargos-y-abonos-ajustes). Para las demás nada cambia.
+
 Controlador: `src/Controllers/facturaSimpleController.php`
 Base URL (local): `http://localhost:8000`
 
@@ -122,6 +126,11 @@ del cliente (`company_name`, `client_email`, `client_phone`, `client_rnc`).
 migración 025: convertirlos a número antes de operar y darles formato al
 mostrarlos (`"2.000"` se imprime `2`).
 
+Una empresa con la hoja «Ferretería» recibe además `ajustes`, un objeto
+`{ concepto: monto }` con los cargos y abonos de la factura (`{}` si no tiene; ver
+[Cargos y abonos](#cargos-y-abonos-ajustes)); `total` ya es el Total guardado, con los
+cargos. Las demás empresas reciben la factura exactamente como antes, sin esa llave.
+
 **`404`** si no existe o si el id corresponde a un e-CF emitido:
 `{ "status": false, "error": "No encontramos esta factura. Puede que la hayan eliminado; vuelve al listado." }`
 
@@ -144,6 +153,7 @@ Body (JSON):
 | `date` | ❌ | Default: ahora |
 | `NCF` | ❌ | NCF tradicional (no e-CF) |
 | `total` | ❌ | Si se omite, suma el `subtotal` de las líneas (sin impuestos) |
+| `ajustes` | ❌ | Cargos y abonos (solo las empresas con la hoja «Ferretería»; ver [Cargos y abonos](#cargos-y-abonos-ajustes)). Con algún valor el servidor calcula `total` y **ignora el del body** |
 | `user_id` | ❌ | Se toma del token; el body solo es respaldo |
 
 **Línea (`items[]`)**
@@ -275,7 +285,9 @@ por el mismo normalizador que el guardado, así que la vista previa y el
 documento final coinciden.
 
 Mismo body que el `POST` de creación (acepta `client_id` **o** `client_name`,
-e `items` con ≥ 1 línea). `no_factura` y `total` son opcionales.
+e `items` con ≥ 1 línea). `no_factura` y `total` son opcionales. Con `ajustes` (solo las
+empresas con la hoja «Ferretería»; mismas reglas y mismos `422` que el `POST`) el PDF lleva
+el cuadro de totales con los cargos y abonos y el mismo Total que se guardaría.
 
 **Formato de salida** — vía `?format=` (query) o `"format"` (body):
 
@@ -374,6 +386,13 @@ Si se envía `items`, **reemplaza todas las líneas** (debe traer ≥ 1).
 > tocarla la vuelve una línea nueva y se rechaza. Cada línea guardada tolera una sola
 > entrante. Un `PUT` sin `items` no revisa nada.
 >
+> **Cargos y abonos.** Solo las empresas con la hoja «Ferretería» (ver
+> [Cargos y abonos](#cargos-y-abonos-ajustes)). Sin la llave `ajustes` se conservan los
+> guardados; si el `PUT` reemplaza las `items`, el `total` y la retención se vuelven a
+> calcular con el Subtotal nuevo (y si el abono quedara por encima de lo adeudado, `422`).
+> Con la llave se **reemplaza el conjunto completo**: lo que no se manda queda en 0 y todo
+> en cero borra los guardados (`total` vuelve a ser la suma de las líneas).
+>
 > **Crédito.** `tipo_pago = 2` exige que el cliente tenga `permitir_credito`. Si
 > el body no reenvía `client_id`, se valida contra el cliente ya guardado en la
 > factura.
@@ -398,3 +417,108 @@ Si se envía `items`, **reemplaza todas las líneas** (debe traer ≥ 1).
 > nota de crédito E34, que ya entra mercancía por su propia vía.
 
 **Respuestas**: `200` (ok), `404` (no existe), `409` (viene de una venta del POS), `400` (es e-CF / fallo), `422` (sin id).
+
+---
+
+## Cargos y abonos (`ajustes`)
+
+Las empresas cuya hoja de cotización es **«Ferretería»** (`GET /api/branding` →
+`cotizacion_formato: "ferreteria"`; hoy, Ventura) capturan en su cotización el grupo
+«Cargos y abonos». En la factura simple tienen el mismo grupo, **sin el descuento** (cada
+línea ya lleva el suyo) **y sin ITBIS aparte** (va dentro del precio de cada línea). Es una
+capacidad de la empresa: `GET /api/branding` devuelve `factura_simple_ajustes: true` solo
+para las de tipo `app` con esa hoja, y la web muestra el grupo solo si lo lee en `true`.
+
+**Cuerpo.** `POST`, `PUT` y `POST /preview` aceptan `ajustes`:
+
+```json
+"ajustes": { "cargos_bancarios": 500, "manejo_bancario": 250, "mano_obra": 12000, "abono": 20000, "retencion_isr": true }
+```
+
+| Campo | Tipo | En pantalla |
+|-------|------|-------------|
+| `cargos_bancarios` | número ≥ 0, hasta 2 decimales | Cargos bancarios |
+| `manejo_bancario` | ídem | Manejos de operaciones bancarias |
+| `mano_obra` | ídem | Costo mano de obra |
+| `abono` | ídem | Abono realizado |
+| `retencion_isr` | booleano | Casilla «Retención Renta 5%» |
+
+Un concepto ausente o `null` vale 0, y un monto puede ir como número o como texto numérico
+(`500` o `"500.00"`). Cualquier otro concepto, incluido `descuento`, da `422`. La casilla tiene
+que ser `true` o `false`: `1`, `"1"` o `null` se rechazan.
+
+**Cuentas.** Son las de la cotización, sobre el **Subtotal** impreso (la suma de las líneas,
+con el ITBIS que ya llevan sus precios); cada monto se redondea a centavos antes de operar:
+
+```
+Total      = Subtotal + cargos_bancarios + manejo_bancario + mano_obra     ← es lo que se guarda en `total`
+Retención  = casilla marcada ? 5% del Subtotal : 0
+Adeudado   = Total − Retención
+Restante   = Adeudado − abono
+```
+
+La retención y el abono **no cambian `total`**: solo lo que queda por pagar. Con algún cargo,
+abono o retención el servidor **calcula `total` y ignora el del body**; sin ninguno, `total`
+manda como siempre. El abono no puede pasar de lo adeudado.
+
+Ejemplo con un Subtotal de 118,000.00 (es el caso `completo` de
+`tools/fixtures/factura_simple_ajustes.json`, el que la web y el API prueban al centavo):
+
+| Fila | Monto |
+|------|------:|
+| Subtotal | 118,000.00 |
+| Cargos bancarios | 500.00 |
+| Manejo bancario | 250.00 |
+| Mano de obra | 12,000.00 |
+| **Total** (`total`) | **130,750.00** |
+| Retención 5% (el 5% de 118,000.00) | −5,900.00 |
+| Abono | −20,000.00 |
+| **Restante** | **104,850.00** |
+
+**Lectura.** El `GET` devuelve `ajustes` solo con los conceptos que tienen valor, como texto
+decimal (igual que `total`), y `{}` si la factura no tiene ninguno. `retencion_isr` es el
+**monto** de la retención, no la casilla (la casilla vuelve a estar marcada si el monto es
+mayor que 0):
+
+```json
+{
+  "total": "130750.00",
+  "ajustes": { "cargos_bancarios": "500.00", "manejo_bancario": "250.00", "mano_obra": "12000.00",
+               "abono": "20000.00", "retencion_isr": "5900.00" }
+}
+```
+
+**Escritura.** El `POST` guarda los montos con la factura en una sola transacción. En el `PUT`,
+sin la llave `ajustes` se conservan los guardados y con ella se reemplaza el conjunto completo
+(ver arriba). La retención se guarda como monto: se calcula en el servidor sobre el Subtotal.
+
+**Errores `422`** (`{ "status": false, "error": "…" }`, texto para el usuario):
+
+| Caso | `error` |
+|------|---------|
+| Abono mayor que lo adeudado | `El abono (RD$ 15.37) no puede ser mayor que lo adeudado (RD$ 15.36).` (se compara ya redondeado a centavos) |
+| Monto que no es un número | `«Cargos bancarios» no es un monto válido. Revísalo.` |
+| Monto negativo | `«Costo mano de obra» no puede ser negativo.` |
+| Más de 2 decimales | `«Abono realizado» admite hasta 2 decimales.` |
+| Casilla que no es booleana | `La casilla «Retención Renta 5%» no es válida: tiene que ser sí o no.` |
+| `ajustes` que no es un objeto | `Los cargos y abonos de la factura no son válidos. Revísalos.` |
+| Concepto desconocido | `Los cargos y abonos traen un concepto que las facturas no conocen («descuento»).` |
+| Empresa sin la hoja, con algún valor | `Tu empresa no usa cargos ni abonos en las facturas simples.` |
+
+**Empresa sin la hoja.** Un `ajustes` vacío o en ceros (con la casilla en `false`) se acepta y
+se ignora, así que un cliente común puede mandar siempre la llave; con algún monto o la casilla
+marcada responde `422`. Su `GET` no trae la llave `ajustes`: la respuesta es idéntica a la de antes.
+
+**Datos y papel.** Los montos viven en `factura_ajustes` (migración 045: una fila por concepto
+con valor, que se borra con la factura) y `facturas.total` guarda el Total. **No son líneas**: no
+mueven inventario ni cambian lo que se factura por línea. El papel y la tirilla imprimen una fila
+por concepto con valor
+([../business-rules/representacion-impresa.md](../business-rules/representacion-impresa.md#8-factura-simple-con-cargos-y-abonos)).
+Los conduces no tienen cargos ni abonos.
+
+**Orden de despliegue.** La migración 045 va antes del código, en la base de cada empresa. No es
+compuerta de despliegue: sin ella el `GET` sigue devolviendo la factura (sin `ajustes`, y el fallo
+queda en el log) y solo falla guardar una factura **con** cargos, que responde `400` sin guardar
+nada. Código: `src/Utils/FacturaSimpleAjustes.php` (reglas), `src/Models/facturaModel.php`
+(guardar y leer), `src/Controllers/facturaSimpleController.php` (validar) y
+`tools/test_factura_simple_ajustes.php` (pruebas).

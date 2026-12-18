@@ -70,6 +70,8 @@ La tabla debe estar estandarizada con las siguientes columnas mínimas:
 *   **Subtotal Gravado:** Suma de los montos antes de impuestos.
 *   **Total ITBIS:** Sumatoria de los impuestos de todas las líneas.
 *   **Total:** Monto final a pagar en pesos dominicanos (DOP).
+*   **Factura simple (no e-CF):** no declara impuestos, así que su cuadro lleva solo **Subtotal** y
+    **Total**; con cargos y abonos, una fila más por concepto (ver la sección 8).
 
 ## 6. Pie de Documento y Seguridad
 
@@ -87,3 +89,35 @@ la RI que los tenía a la derecha. Vale para la hoja carta y para la tirilla POS
 *   **Modalidad de Envío Diferido:** Debe incluir una leyenda informativa indicando que la validez fiscal podrá consultarse tras 24 horas.
 *   **Modalidad de Contingencia (Incapacidad Técnica):** Si el sistema falla, el modelo cambia a un formato **no electrónico** (Serie B), eliminando el QR y la firma digital en ese momento.
 *   **Paginación:** Si el documento tiene más de una hoja, debe indicar "Página X de Y".
+
+## 8. Factura simple con cargos y abonos
+
+La factura simple (`tipo_ecf IS NULL`) no usa las etiquetas de la DGII (Subtotal Gravado, Total ITBIS):
+imprime **Subtotal** y **Total**. Las empresas con la hoja de cotización «Ferretería» pueden agregarle
+cargos y abonos (`ajustes`; ver [../api/facturas-simples.md](../api/facturas-simples.md#cargos-y-abonos-ajustes)).
+Entonces el cuadro lleva **una fila por concepto con valor**, en este orden, con la letra y el ancho de cada
+plantilla (hoja carta) y de cada rollo (tirilla POS):
+
+| Fila | Valor | Negrita |
+|------|-------|:-------:|
+| Subtotal | suma de las líneas | no |
+| Cargos bancarios | monto | no |
+| Manejo bancario | monto | no |
+| Mano de obra | monto | no |
+| Total | Subtotal + los tres cargos (es `facturas.total`) | sí |
+| Retención 5% | −5% del Subtotal | no |
+| Abono | −monto | no |
+| Restante | Total − retención − abono (solo si hubo retención o abono) | sí |
+
+Sin cargos ni abonos el cuadro es el de siempre, de dos filas, idéntico. Las filas salen de
+`FacturaSimpleAjustes::filasPapel` (a través de `EcfDocumento::filasTotales()`), así que la carta, la vista
+previa y la tirilla dicen lo mismo; cada plantilla solo decide cómo se ven.
+
+*   **Etiquetas cortas a propósito.** Cada una cabe en la celda de etiqueta de cada plantilla (28 a 38 mm) y en
+    la columna de etiquetas de los tres rollos; `tools/test_factura_simple_ajustes.php` las mide contra las
+    celdas reales. Un texto más largo se corta o se sale de la celda: hay que acortarlo, no ensanchar la celda.
+*   **El cuadro sube desde el pie.** Cada fila de más lo sube 5 mm (la fila de abajo queda fija). Si la tabla
+    llega a esa zona, el cuadro pasa a una hoja nueva, como ya pasa con el e-CF: no tapa ninguna línea. Con
+    ocho filas y líneas de un solo renglón, desde unas 19 líneas el cuadro ya va a la segunda hoja.
+*   **En la tirilla** cada fila es un renglón con su etiqueta y dos puntos; el Total y el Restante llevan
+    `RD$` y van en negrita.
