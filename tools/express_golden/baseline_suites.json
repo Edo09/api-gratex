@@ -1,8 +1,8 @@
 {
     "version": 1,
-    "git_sha": "bd7b67d123b708750c3df617f9366a1cc6f4d84d",
+    "git_sha": "9a9655cc3ada25707fd00f84c8e5ab03d5d2f05c",
     "php": "8.5",
-    "capturado": "2026-12-14T23:39:39-04:00",
+    "capturado": "2026-12-18T13:35:47-04:00",
     "suites": {
         "test_write_ahead_puro.php": {
             "total": 463,
@@ -125,6 +125,13 @@
         },
         "test_acceso_global.php": {
             "total": 137,
+            "fallos": 0,
+            "saltadas": 0,
+            "pinned": false,
+            "estado": "OK"
+        },
+        "test_acceso_multiempresa.php": {
+            "total": 146,
             "fallos": 0,
             "saltadas": 0,
             "pinned": false,
