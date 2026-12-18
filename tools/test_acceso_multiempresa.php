@@ -641,6 +641,66 @@ if (!extension_loaded('pdo_sqlite')) {
     wa_chk('count coincide con lo que lista (3): la paginacion no deja huecos', $aud->count($f2) === 3);
     wa_chk('filtrar por el id de marta la trae (2 filas); por el de soporte no trae nada',
         $aud->count($f2 + ['user_id' => 20]) === 2 && $aud->count($f2 + ['user_id' => 22]) === 0);
+
+    // ===========================================================================
+    // Parte 4b — La cuenta de un usuario con varias empresas no se toca desde Usuarios ni Roles
+    // ===========================================================================
+    echo "\n== Parte 4b: userModel y RoleModel protegen la cuenta de quien entra a mas de una empresa ==\n";
+    require_once __DIR__ . '/../src/Models/userModel.php';
+    $pdoU = $crearMaster();
+    $usarMaster($pdoU);
+    $usuarios = new userModel();
+    $roles = new RoleModel();
+    /** Una columna de una fila de users. */
+    $campo = static fn(PDO $p, int $id, string $col): mixed => $p->query("SELECT {$col} FROM users WHERE id = {$id}")->fetchColumn();
+    $msgUsuario = ['error', AccesoGlobal::MSG_USUARIO_MULTIEMPRESA, 403];
+    $msgRol = ['error', AccesoGlobal::MSG_ROL_MULTIEMPRESA, 403];
+
+    $r = $usuarios->updateUser(1, 20, ['name' => 'Otro'], 99);
+    wa_chk('otro usuario NO le cambia el nombre a marta -> 403 con el texto de la cuenta protegida, y el nombre sigue igual',
+        $r === $msgUsuario && $campo($pdoU, 20, 'name') === 'Marta', [$r, $campo($pdoU, 20, 'name')]);
+    $claveMarta = $campo($pdoU, 20, 'password');
+    $r = $usuarios->updateUser(1, 20, ['password' => 'nueva-clave-1'], 21);
+    wa_chk('ni otro usuario de su empresa le cambia la clave -> el mismo 403, y el hash no cambia',
+        $r === $msgUsuario && $campo($pdoU, 20, 'password') === $claveMarta, $r);
+    $r = $usuarios->updateUser(1, 20, ['name' => 'Marta B'], 20);
+    wa_chk('marta si se cambia su nombre ella misma', $r === ['success', null] && $campo($pdoU, 20, 'name') === 'Marta B', $r);
+    $r = $usuarios->updateUser(1, 20, ['role' => 'user'], 20);
+    wa_chk('ni ella se cambia el rol -> 403 con el texto del cambio de rol, y el rol sigue admin',
+        $r === $msgRol && $campo($pdoU, 20, 'role') === 'admin', [$r, $campo($pdoU, 20, 'role')]);
+    $r = $usuarios->updateUser(1, 20, ['name' => 'Marta C', 'role' => 'admin'], 20);
+    wa_chk('...pero si manda el mismo rol que ya tiene (el formulario lo manda siempre), se guarda el resto',
+        $r === ['success', null] && $campo($pdoU, 20, 'name') === 'Marta C', $r);
+    $r = $usuarios->deleteUser(1, 20);
+    wa_chk('borrar a marta -> 403 con el texto de la cuenta protegida, y la fila sigue',
+        $r === $msgUsuario && (int) $pdoU->query('SELECT COUNT(*) FROM users WHERE id = 20')->fetchColumn() === 1, $r);
+    $r = $roles->assignUserRole(1, 20, 'user');
+    wa_chk('cambiarle el rol por /api/roles/assign -> 403 con el texto del cambio de rol, y el rol sigue admin',
+        $r === $msgRol && $campo($pdoU, 20, 'role') === 'admin', [$r, $campo($pdoU, 20, 'role')]);
+
+    $r = $usuarios->updateUser(1, 21, ['name' => 'Pedro B'], 20);
+    wa_chk('pedro (sin empresas extra) se edita como siempre', $r === ['success', null] && $campo($pdoU, 21, 'name') === 'Pedro B', $r);
+    $r = $roles->assignUserRole(1, 21, 'admin');
+    wa_chk('...y se le cambia el rol como siempre', $r === ['success', null] && $campo($pdoU, 21, 'role') === 'admin', $r);
+    $roles->assignUserRole(1, 21, 'user');
+
+    $r = $usuarios->updateUser(1, 22, ['name' => 'X'], 99);
+    wa_chk('el usuario de soporte sigue con su propio texto, no el nuevo',
+        $r === ['error', AccesoGlobal::MSG_USUARIO_SOPORTE, 403], $r);
+    $pdoU->exec('INSERT INTO user_tenants (user_id, tenant_id) VALUES (22, 2)');
+    $r = $usuarios->updateUser(1, 22, ['name' => 'X'], 99);
+    $rRol = $roles->assignUserRole(1, 22, 'user');
+    wa_chk('con las dos cosas (soporte y una fila en user_tenants) gana el texto de soporte, en usuarios y en roles',
+        $r === ['error', AccesoGlobal::MSG_USUARIO_SOPORTE, 403] && $rRol === ['error', AccesoGlobal::MSG_ROL_SOPORTE, 403], [$r, $rRol]);
+    $pdoU->exec('DELETE FROM user_tenants WHERE user_id = 22');
+
+    // Master sin la tabla: sin la 028 nadie es miembro y no hay nada que proteger.
+    $pdoU2 = $crearMaster(false);
+    $usarMaster($pdoU2);
+    $r = (new userModel())->updateUser(1, 20, ['name' => 'Otro'], 99);
+    wa_chk('sin la tabla (master sin la 028): se edita a marta como a cualquiera, sin fallar',
+        $r === ['success', null] && $campo($pdoU2, 20, 'name') === 'Otro', $r);
+    $usarMaster($pdo);
 }
 
 // ===========================================================================

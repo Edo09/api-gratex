@@ -229,7 +229,8 @@ class RoleModel
 
     /**
      * Asigna un rol (por nombre) a un usuario del mismo tenant.
-     * Valida que el rol exista para ese tenant.
+     * Valida que el rol exista para ese tenant. El rol de un usuario de soporte o con varias
+     * empresas no se cambia desde aqui (403): por SQL en la master.
      */
     public function assignUserRole(?int $tenantId, int $userId, string $roleName): array
     {
@@ -249,6 +250,11 @@ class RoleModel
         // cambiarlo desde la app de una cambiaria lo que puede hacer en todas. Solo por SQL.
         if (self::multiTenant() && AccesoGlobal::tieneAcceso($this->conexion, $userId)) {
             return ['error', AccesoGlobal::MSG_ROL_SOPORTE, 403];
+        }
+        // Igual un usuario con varias empresas (user_tenants): su rol se busca por NOMBRE en cada una, y cambiarlo
+        // desde la app de una cambiaria lo que puede hacer en las demas (o lo dejaria sin permisos alla).
+        if (self::multiTenant() && AccesoGlobal::tieneEmpresasExtra($this->conexion, $userId)) {
+            return ['error', AccesoGlobal::MSG_ROL_MULTIEMPRESA, 403];
         }
         // El rol debe existir para el tenant.
         $r = $this->conexion->prepare('SELECT id FROM roles WHERE tenant_id = :tid AND name = :name LIMIT 1');

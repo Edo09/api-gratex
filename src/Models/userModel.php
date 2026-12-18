@@ -70,12 +70,23 @@ class userModel
     }
 
     /**
+     * ¿Entra el usuario a mas de una empresa (tiene filas en master.user_tenants, migracion 028)?
+     * Quien pudiera cambiarle la clave, el correo o el rol desde la app de una de sus empresas se
+     * quedaria con su acceso a las demas: se protege como la cuenta de soporte, solo que sin los
+     * otros poderes de soporte. Sin multi-tenant, o con el master sin la 028, no hay nadie asi.
+     */
+    private function esUsuarioMultiempresa(int $id): bool
+    {
+        return self::multiTenant() && AccesoGlobal::tieneEmpresasExtra($this->conexion, $id);
+    }
+
+    /**
      * Actualiza campos de un usuario del tenant. Solo campos enviados.
      * $fields: name, last_name, email, username, role, password (cualquier subconjunto).
-     * Un usuario de soporte solo lo cambia el mismo ($actorId), y nunca su rol: lo demas,
-     * por SQL en la master.
+     * Un usuario de soporte o con varias empresas (user_tenants) solo lo cambia el mismo
+     * ($actorId), y nunca su rol: lo demas, por SQL en la master.
      * @param ?int $actorId el usuario que hace el cambio (el de la sesion)
-     * @return array ['success', null] | ['error', mensaje] | ['error', mensaje, 403] (usuario de soporte)
+     * @return array ['success', null] | ['error', mensaje] | ['error', mensaje, 403] (usuario de soporte o con varias empresas)
      */
     public function updateUser(?int $tenantId, int $id, array $fields, ?int $actorId = null): array
     {
@@ -84,12 +95,14 @@ class userModel
             // Otro administrador lo borro mientras se editaba (o no es de esta empresa).
             return ['error', 'Ese usuario ya no existe. Recarga la lista.'];
         }
-        if ($this->esUsuarioSoporte($id)) {
+        // Soporte o varias empresas: el mensaje depende de cual es (con las dos cosas gana el de soporte).
+        $soporte = $this->esUsuarioSoporte($id);
+        if ($soporte || $this->esUsuarioMultiempresa($id)) {
             if ($actorId !== $id) {
-                return ['error', AccesoGlobal::MSG_USUARIO_SOPORTE, 403];
+                return ['error', $soporte ? AccesoGlobal::MSG_USUARIO_SOPORTE : AccesoGlobal::MSG_USUARIO_MULTIEMPRESA, 403];
             }
             if (isset($fields['role']) && trim((string) $fields['role']) !== (string) $current['role']) {
-                return ['error', AccesoGlobal::MSG_ROL_SOPORTE, 403];
+                return ['error', $soporte ? AccesoGlobal::MSG_ROL_SOPORTE : AccesoGlobal::MSG_ROL_MULTIEMPRESA, 403];
             }
         }
 
@@ -139,7 +152,7 @@ class userModel
         }
     }
 
-    /** Borra un usuario del tenant. Un usuario de soporte no se borra desde la app (403). */
+    /** Borra un usuario del tenant. Un usuario de soporte o con varias empresas no se borra desde la app (403). */
     public function deleteUser(?int $tenantId, int $id): array
     {
         if (!$this->getUser($tenantId, $id)) {
@@ -147,6 +160,9 @@ class userModel
         }
         if ($this->esUsuarioSoporte($id)) {
             return ['error', AccesoGlobal::MSG_USUARIO_SOPORTE, 403];
+        }
+        if ($this->esUsuarioMultiempresa($id)) {
+            return ['error', AccesoGlobal::MSG_USUARIO_MULTIEMPRESA, 403];
         }
         try {
             $this->conexion->prepare('DELETE FROM users WHERE id = :id')->execute([':id' => $id]);
