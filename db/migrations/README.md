@@ -5,7 +5,7 @@ Migraciones incrementales para DBs de **tenant** (tipo app) **ya desplegados**.
 - Los tenants **nuevos** NO corren migraciones: `tools/create_tenant.php` aplica
   `db/tenant_schema.sql`, que es el snapshot completo consolidado (base + todas las
   migraciones ya incluidas, hasta la 045: la 036 y la 037 están reservadas, ver más abajo).
-  Las migraciones sueltas activas (012–035, 038, 039, 040, 041, 042, 043, 044 y 045) son solo para DBs de tenant **ya desplegados**.
+  Las migraciones sueltas activas (012–045, salvo la 036 y la 037, que están reservadas) son solo para DBs de tenant **ya desplegados**.
 - Un cambio de esquema nuevo se hace en DOS lugares:
   1. `db/migrations/NNN_descripcion.sql` — para aplicar a mano en los DBs de
      tenant existentes (Gratex, etc.).
