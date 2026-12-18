@@ -8,6 +8,11 @@ empresa en la barra superior.
 > atada a ella (`master.api_tokens.tenant_id`). Sigue siendo así para todos: el acceso global es
 > una columna aparte que solo se enciende a mano.
 
+Un usuario de un cliente que maneja **dos o tres empresas puntuales** no necesita este acceso (ni debe
+tenerlo: abre Cobros de tenants y esconde sus movimientos de la bitácora). Para él está
+[«Usuario con varias empresas»](#usuario-con-varias-empresas-user_tenants): el mismo selector, solo con
+sus empresas y sin los poderes de soporte.
+
 ## Cómo funciona
 
 - **`master.users.acceso_global`** (`TINYINT(1)`, default `0`, [master 019](../../db/master_migrations/019_users_acceso_global.sql),
@@ -149,6 +154,170 @@ los datos fiscales de todos los clientes.
   empresas, ver [cobros.md](cobros.md)). Se exige en el servidor y no depende de la empresa en la que esté la sesión. Quitar el
   acceso lo cierra de inmediato; lo ya cobrado queda en la master.
 
+## Usuario con varias empresas (`user_tenants`)
+
+Un usuario de un cliente que maneja **dos (o tres) empresas** entra a todas con su mismo login y pasa de
+una a otra con el selector de empresa de la barra superior, el que ya usa soporte. **Este usuario no es
+soporte**: solo entra a las empresas que se le den, y no abre nada de lo exclusivo de soporte. Las empresas
+extra viven en la tabla master `user_tenants` ([master 028](../../db/master_migrations/028_user_tenants.sql)) y
+se dan por SQL, como el acceso global (no hay pantalla). Diseño y decisiones:
+[2026-12-18-acceso-multiempresa-design.md](../superpowers/specs/2026-12-18-acceso-multiempresa-design.md).
+
+- **`master.user_tenants`** (`user_id`, `tenant_id`, `created_at`; PK `(user_id, tenant_id)`; las dos FK con
+  `ON DELETE CASCADE`). Guarda solo las empresas **extra**: la de siempre sigue siendo `users.tenant_id`, y
+  una fila de su propia empresa se ignora en todo.
+- **El mismo rol en todas.** `users.role` se busca **por nombre** en la empresa de la sesión, igual que con
+  soporte: si el rol no existe en la otra empresa, el usuario queda sin permisos allá, y si existe con
+  otros permisos, tiene esos.
+- **Sin la migración no pasa nada.** La tabla se lee aparte, nunca dentro de la consulta del login ni del
+  token: en un master sin la 028 nadie es miembro (una línea de log por proceso) y nadie gana acceso por un
+  error de lectura.
+
+### En qué se diferencia de soporte
+
+| | Soporte (`acceso_global`) | Usuario con varias empresas (`user_tenants`) |
+|---|---|---|
+| Empresas a las que entra | Todas las `app` activas que no sean solo Express | La suya y las que se le den (con la misma regla de empresa disponible) |
+| Lista de empresas (selector) | Todas las disponibles | La suya y sus extra disponibles |
+| Cobros de tenants | Sí: lo abre `acceso_global` | No |
+| Bitácora de las empresas | Oculta: el administrador de un cliente no ve nada de lo que hace soporte (bitácora oculta) | **No se oculta**: cada administrador ve la entrada y lo que haga |
+| Rótulo en la web | Muestra la etiqueta «Soporte» | Solo el selector de empresa |
+| Vencimiento fuera de su empresa | 12 horas sin uso | Igual: 12 horas sin uso |
+| Cuenta protegida | Sí (textos de soporte) | Sí (textos de «más de una empresa») |
+
+Si a un usuario se le dan las dos cosas, gana soporte en todo: el login trae solo `acceso_global`, la lista es
+la de soporte y se aplican sus textos.
+
+### Qué cambia en la API
+
+- **El token** en la empresa del usuario vale como siempre, sin consultas extra. Uno en **otra** empresa vale si
+  es de soporte **o** la empresa está en `user_tenants`, la empresa sigue disponible (tipo `app`, activa, no solo
+  Express) y la sesión no lleva más de **12 horas** sin uso. Si se niega por algo definitivo (le quitaron la fila,
+  la empresa dejó de estar disponible, la sesión venció), el token se **revoca**; si no se pudo leer la lista, solo
+  se niega esa petición y no se revoca nada.
+- **Los endpoints son los de soporte** (ver arriba), con otra regla de quién entra:
+  - `GET /api/auth/empresas` responde `{actual, empresas}` con la empresa de siempre del usuario y sus extra
+    disponibles, ordenadas por nombre y con `propia`. 403 `SIN_ACCESO_GLOBAL` para quien no es soporte ni tiene
+    empresas extra.
+  - `POST /api/auth/empresa` `{tenant_id}` abre una sesión **nueva** (token nuevo en cada cambio: dos pestañas no se
+    mezclan de empresa). Una empresa que no es la suya ni una extra da 403 `SIN_ACCESO_GLOBAL` (exista o no: no
+    revela cuáles hay); una suya que no está disponible, 404 `EMPRESA_NO_DISPONIBLE`; si ya está en ella,
+    409 `MISMA_EMPRESA`.
+  - `POST /api/auth/signout` con `{todas: true}` cierra **todas** sus sesiones, en todas sus empresas: cada
+    cambio dejó viva la anterior.
+  - El canje del botón POS acepta la empresa de la sesión de un usuario con varias empresas.
+- **Login y `GET /api/auth/me`** de este usuario traen `multiempresa: true` y `empresa: {id, nombre, rnc, ambiente,
+  propia}` (la empresa de la sesión; `propia: false` = está en una extra). **No** traen `acceso_global`. Para quien
+  no tiene filas en `user_tenants`, la respuesta no cambia: esas claves no aparecen.
+- **La web** (fiscalo) muestra el selector si el login trae `multiempresa: true` (o `acceso_global: true`). Lo
+  exclusivo de soporte (la etiqueta «Soporte», Cobros de tenants) sigue colgando de `acceso_global`.
+
+### Cuenta protegida
+
+Quien pudiera cambiarle la clave, el correo o el rol a este usuario desde la pantalla Usuarios de su empresa de
+siempre se quedaría con el acceso a las otras. Igual que con soporte:
+
+- `PUT /api/users/{id}` lo puede hacer **solo el mismo usuario**. Cualquier otro, aunque sea admin, recibe 403
+  «Este usuario entra a más de una empresa: no se puede cambiar ni borrar desde aquí. Pídele el cambio a soporte.»
+- Su **rol** no cambia desde la app, ni por `PUT /api/users/{id}` ni por `PUT /api/roles/assign` (403): «El rol de
+  un usuario que entra a más de una empresa no se cambia desde aquí. Pídele el cambio a soporte.» (Si el formulario
+  manda el mismo rol que ya tiene, se guarda lo demás.)
+- `DELETE /api/users/{id}` responde 403 con el primer texto.
+
+Todo eso, por SQL en la master. Si olvida su clave, la restablece soporte por SQL.
+
+### Bitácora
+
+Cada cambio de empresa deja una fila `CAMBIO_EMPRESA` con `tenant_id` = la empresa a la que entra, el usuario y la
+sesión nueva, y el texto «Entró a esta empresa desde otra de sus empresas.»: no nombra ni numera la empresa de
+origen (pueden tener dueños distintos) y no lleva `old_values`. A diferencia de soporte, el administrador de la
+empresa **sí la ve**, y también todo lo que haga después: `AuditLogModel` solo oculta a quien tiene
+`acceso_global = 1`. «Cerrar sesión» con `{todas: true}` deja «Cierre de sesion: token revocado y N sesion(es) mas
+cerradas en sus empresas.».
+
+### Dar el acceso
+
+Por SQL en la master, con la migración 028 ya corrida. Antes, **dos consultas de solo lectura**:
+
+```sql
+-- 1. Su empresa de siempre tiene que ser completa o ambas (una solo Express no deja usar la web).
+--    Debe salir UNA fila: users.username es único.
+SELECT u.id, u.username, u.role, t.id AS empresa, t.nombre, t.edicion
+  FROM users u JOIN tenants t ON t.id = u.tenant_id
+ WHERE u.username = '<usuario>';
+
+-- 2. Su rol tiene que existir en la empresa extra, y con qué permisos lo tiene ahí frente a la de siempre.
+--    Deben salir DOS filas (una por empresa); si sale una sola, en la extra el usuario quedaría sin permisos.
+SELECT r.tenant_id, r.name AS rol, GROUP_CONCAT(rp.permission ORDER BY rp.permission SEPARATOR ', ') AS permisos
+  FROM users u
+  JOIN roles r ON r.name = u.role AND r.tenant_id IN (u.tenant_id, <empresa_extra_id>)
+  LEFT JOIN role_permissions rp ON rp.role_id = r.id
+ WHERE u.username = '<usuario>'
+ GROUP BY r.id, r.tenant_id, r.name;
+```
+
+Con eso a la vista, **una fila por empresa extra** (nunca la propia):
+
+```sql
+-- No inserta nada (0 filas) si la empresa no está disponible (tipo app, activa, no solo Express),
+-- si es la propia del usuario o si el usuario no existe. Si ya la tenía, MySQL da clave duplicada.
+INSERT INTO user_tenants (user_id, tenant_id)
+SELECT u.id, t.id
+  FROM users u
+  JOIN tenants t ON t.id = <empresa_extra_id> AND t.tipo = 'app' AND t.activo = 1 AND t.edicion <> 'express'
+ WHERE u.username = '<usuario>' AND u.tenant_id <> t.id;
+
+-- Qué empresas extra tiene
+SELECT ut.user_id, u.username, ut.tenant_id, t.nombre
+  FROM user_tenants ut JOIN users u ON u.id = ut.user_id JOIN tenants t ON t.id = ut.tenant_id
+ ORDER BY u.username, t.nombre;
+```
+
+Hasta este paso, nada cambia para nadie. El selector le aparece en su siguiente login (o cuando la web vuelva a
+pedir `/me`).
+
+### Quitar el acceso
+
+```sql
+-- Quitar UNA empresa extra: desde su siguiente petición, sus sesiones ahí dejan de valer y se revocan solas
+DELETE FROM user_tenants WHERE tenant_id = <empresa_extra_id>
+   AND user_id = (SELECT id FROM users WHERE username = '<usuario>');
+
+-- Cerrarle ya las sesiones que tenga abiertas en esa empresa (por si no se quiere esperar a su siguiente petición)
+UPDATE api_tokens t JOIN users u ON u.id = t.user_id SET t.is_active = 0
+ WHERE u.username = '<usuario>' AND t.tenant_id = <empresa_extra_id> AND t.is_active = 1;
+
+-- Si usó el POS en esa empresa: revocar los equipos de caja que habilitó (sobreviven a quitarle el acceso)
+UPDATE pos_equipos e JOIN users u ON u.id = e.habilitado_por SET e.revocado_at = NOW()
+ WHERE u.username = '<usuario>' AND e.tenant_id = <empresa_extra_id> AND e.revocado_at IS NULL;
+```
+
+Si la cuenta pudo quedar comprometida, ciérrale **todas** las sesiones con el SQL de «Dar y quitar el acceso» de soporte
+(arriba). Borrar a quien tenga filas en `user_tenants` (por SQL) las borra con él (`ON DELETE CASCADE`).
+
+### Orden de despliegue
+
+1. **Master 028** en la base master (solo toca la master: no hay nada que correr en las bases de las empresas).
+   Va **antes** de subir el código.
+2. **API.** Subirla antes de la migración no rompe el login de nadie: la tabla se lee aparte y, si no existe, nadie
+   es miembro (lo prueba `tools/test_acceso_multiempresa.php`).
+3. **Web** (fiscalo): el selector aparece solo si el login trae `multiempresa` (o `acceso_global`), así que el orden
+   entre API y web no rompe nada.
+4. **Dar el acceso** al usuario, por SQL. Hasta aquí nada cambió para nadie.
+
+### Límites
+
+- **No aparece en la pantalla Usuarios de la empresa extra** (esa lista sale de `users.tenant_id`) y no es empleado
+  de ella. En su POS puede usar el botón POS solo si su rol incluye el módulo `pos`, y ahí solo habilita la caja:
+  el POS le responde que su usuario es de otra empresa y no entra a vender.
+- En el reporte de ventas por usuario de la empresa extra, lo que venda sale como «Usuario #id» (igual que con
+  soporte): ese reporte solo nombra a los usuarios de la empresa.
+- Los equipos de caja que habilite en la empresa extra no dependen de su acceso: al quitárselo, revocarlos con el
+  SQL de arriba.
+- Un rol que se llame distinto en la otra empresa (o que no exista allá) deja al usuario sin permisos en ella:
+  por eso se revisa antes de dar el acceso.
+- El acceso lo da solo el operador, por SQL; no hay pantalla.
+
 ## Pruebas
 
 - `tools/test_acceso_global.php` (en la línea base de suites, `tools/express_baseline.php`):
@@ -160,5 +329,14 @@ los datos fiscales de todos los clientes.
     columna.
   - Parte 3, leyendo el fuente: que los controllers pasen la empresa de la sesión, el actor y los
     códigos (los modelos solos no lo garantizan).
+- `tools/test_acceso_multiempresa.php` (también en la línea base de suites): el usuario con varias empresas.
+  - Parte 0, sin base: que la migración 028 y su registro (esquema, verificador, README) existan.
+  - Partes 1 y 2: las reglas de `AccesoGlobal` con la membresía (`sesionPermitida`, `leerMiembro`,
+    `tieneEmpresasExtra`, `empresasDeMiembro`) y los dos modos de fallar (tabla ausente y error de lectura).
+  - Parte 3: el `authModel` real contra un master SQLite (login y `/me` sin cambio para quien no es miembro, token
+    en la empresa extra, empresa no permitida, quitar la fila revoca, Express e inactiva, vencimiento, lista,
+    cambio, volver a la propia, 409, cierre de todas las sesiones y un master sin la tabla).
+  - Parte 4: la bitácora (a un miembro no se le oculta, a soporte sí), `userModel` y `RoleModel` (cuenta
+    protegida), lo que se lee en el fuente de `authController` y este mismo texto.
 - En la web, `scripts/test-acceso-global.ts` (fiscalo-react) prueba la búsqueda y los rótulos del
   selector.

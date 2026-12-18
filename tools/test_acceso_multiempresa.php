@@ -734,4 +734,72 @@ wa_chk('...y las dos de soporte (con y sin el nombre de su empresa) no cambian',
     str_contains($cambio, "'Soporte (acceso global) entró a esta empresa desde ' . \$nombreOrigen . '.'")
     && str_contains($cambio, "'Soporte (acceso global) entró a esta empresa.'"));
 
+// ===========================================================================
+// Parte 4c — La documentacion que el operador usa para dar y quitar el acceso
+// ===========================================================================
+// El SQL de «Dar el acceso» es lo que se corre en la master de produccion: si el texto pierde la guarda de
+// disponibilidad o el DELETE, el operador dara un acceso que la API no honra o no podra quitarlo a tiempo.
+echo "\n== Parte 4c: docs/modules/acceso-global.md, auditoria.md y README ==\n";
+$docAcceso = $leer('docs/modules/acceso-global.md');
+$docAuditoria = $leer('docs/modules/auditoria.md');
+$docReadme = $leer('docs/README.md');
+// Solo la seccion nueva: «Cobros de tenants» o «12 horas» ya salen en el texto de soporte y pasarian en vacio.
+$iniSeccion = strpos($docAcceso, '## Usuario con varias empresas (`user_tenants`)');
+$seccion = '';
+if ($iniSeccion !== false) {
+    $finSeccion = strpos($docAcceso, "\n## ", $iniSeccion + 1);
+    $seccion = $finSeccion === false ? substr($docAcceso, $iniSeccion) : substr($docAcceso, $iniSeccion, $finSeccion - $iniSeccion);
+}
+wa_chk('acceso-global.md tiene la seccion «Usuario con varias empresas (`user_tenants`)»', $seccion !== '');
+// El texto que se lee, sin los saltos de linea ni la sangria con que esta partido en el archivo: una frase
+// partida en dos renglones sigue siendo la misma frase.
+$plana = preg_replace('/\s+/u', ' ', $seccion);
+wa_chk('...explica que entra a mas de una empresa con un solo login y que no es soporte',
+    str_contains($plana, 'entra a más de una empresa') && str_contains($plana, 'no es soporte'));
+wa_chk('...compara con soporte: Cobros de tenants, bitacora oculta, etiqueta «Soporte», lista de empresas, 12 h y proteccion de la cuenta',
+    str_contains($plana, 'Cobros de tenants') && str_contains($plana, 'etiqueta «Soporte»')
+    && str_contains($plana, 'bitácora oculta') && str_contains($plana, '12 horas')
+    && str_contains($plana, 'Lista de empresas') && str_contains($plana, 'Cuenta protegida'));
+wa_chk('...dice que el login y /me traen `multiempresa` (y `empresa`) para ese usuario',
+    str_contains($plana, '`multiempresa: true`') && str_contains($plana, '`empresa: {id, nombre, rnc, ambiente, propia}`'));
+wa_chk('...documenta la cuenta protegida con los dos textos del servidor',
+    str_contains($plana, AccesoGlobal::MSG_USUARIO_MULTIEMPRESA) && str_contains($plana, AccesoGlobal::MSG_ROL_MULTIEMPRESA));
+wa_chk('...documenta el texto exacto de la bitacora de la entrada y que esa fila SI la ve el administrador de la empresa',
+    str_contains($plana, 'Entró a esta empresa desde otra de sus empresas.') && str_contains($plana, 'sí la ve'));
+wa_chk('«Dar el acceso» trae el INSERT INTO user_tenants ... SELECT',
+    preg_match('/INSERT INTO user_tenants \(user_id, tenant_id\)\s*SELECT/', $seccion) === 1);
+wa_chk('...con la guarda de disponibilidad (app, activa, no solo Express) y que no sea la propia empresa',
+    str_contains($seccion, "t.tipo = 'app'") && str_contains($seccion, 't.activo = 1')
+    && str_contains($seccion, "t.edicion <> 'express'") && str_contains($seccion, 'u.tenant_id <> t.id'));
+wa_chk('...y las consultas previas de solo lectura: que el rol exista en la empresa extra y los permisos de las dos',
+    str_contains($seccion, 'JOIN roles r') && str_contains($seccion, 'role_permissions'));
+wa_chk('«Quitar el acceso» trae el DELETE FROM user_tenants, el UPDATE api_tokens y los equipos del POS',
+    str_contains($seccion, 'DELETE FROM user_tenants') && str_contains($seccion, 'UPDATE api_tokens')
+    && str_contains($seccion, 'pos_equipos'));
+wa_chk('...el orden de despliegue pone la master 028 antes que el API, la web y el acceso',
+    preg_match('/Master 028.*API.*Web.*dar el acceso/siu', $seccion) === 1);
+wa_chk('...y la lista de limites avisa que no sale en Usuarios de la empresa extra y que un rol con otro nombre queda sin permisos',
+    mb_stripos($plana, 'no aparece en la pantalla Usuarios') !== false && mb_stripos($plana, 'sin permisos') !== false);
+$iniPruebas = strpos($docAcceso, "\n## Pruebas");
+wa_chk('...y la seccion «Pruebas» nombra esta suite',
+    $iniPruebas !== false && str_contains(substr($docAcceso, $iniPruebas), 'tools/test_acceso_multiempresa.php'));
+wa_chk('el aviso del principio de acceso-global.md manda a la seccion nueva',
+    str_contains($docAcceso, '(#usuario-con-varias-empresas-user_tenants)'));
+$filaCambio = '';
+foreach (explode("\n", $docAuditoria) as $l) {
+    if (str_starts_with($l, '| `CAMBIO_EMPRESA`')) {
+        $filaCambio = $l;
+    }
+}
+wa_chk('auditoria.md: la fila de CAMBIO_EMPRESA dice que tambien la deja un usuario con varias empresas y que su administrador SI la ve',
+    $filaCambio !== '' && str_contains($filaCambio, 'usuario con varias empresas') && str_contains($filaCambio, '**sí la ve**'));
+$filaReadme = '';
+foreach (explode("\n", $docReadme) as $l) {
+    if (str_contains($l, '[modules/acceso-global.md]')) {
+        $filaReadme = $l;
+    }
+}
+wa_chk('README.md: la fila de acceso-global.md menciona «varias empresas»',
+    $filaReadme !== '' && str_contains($filaReadme, 'varias empresas'));
+
 wa_fin();
