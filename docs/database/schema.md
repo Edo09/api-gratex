@@ -90,6 +90,7 @@ Fuente: `db/tenant_schema.sql` (snapshot consolidado, base + migraciones 001–0
 | `cotizaciones` / `cotizacion_items` / `cotizacion_ajustes` | Cotizaciones; el formato del tenant decide qué columnas usa (migración 026) |
 | `conduces` / `conduce_items` / `conduce_secuencia` | Conduces de mercancía del formato Ferretería; ninguna fila se borra (migración 031) |
 | `facturas` / `factura_items` | Facturas (+ tracking e-CF completo) |
+| `factura_ajustes` | Cargos y abonos de una factura simple, solo en las empresas con la hoja de cotización Ferretería (migración 045) |
 | `ncf_sequences` | Secuencias NCF / e-NCF como **rangos autorizados** por DGII |
 | `emisor_config` | Config fiscal del emisor (fila única) |
 | `ecf_recibidos` | e-CF entrantes de otros emisores (rol receptor) |
@@ -265,6 +266,21 @@ Columnas base + tracking e-CF (migraciones 001/003/005/006).
 | `isr_retencion_porcentaje` | decimal(5,2) NULL | (044) % de ISR retenido en la línea (E31, servicios); NULL = sin retención |
 | `isr_retenido` | decimal(18,2) NULL | (044) monto de ISR retenido en la línea (`MontoISRRetenido`); NULL = sin retención |
 
+### `factura_ajustes` (045)
+Cargos y abonos de una **factura simple** (`tipo_ecf IS NULL`), solo para las empresas cuya hoja de
+cotización es `ferreteria`. Una fila por concepto distinto de cero, como `cotizacion_ajustes`.
+
+| Columna | Tipo | Notas |
+|---|---|---|
+| `id` | int PK AI | |
+| `factura_id` | int (el tipo de `facturas.id`) | FK → facturas(id) CASCADE |
+| `concepto` | varchar(30) | `cargos_bancarios`, `manejo_bancario`, `mano_obra`, `abono` o `retencion_isr` |
+| `monto` | decimal(18,2) | default 0.00; en `retencion_isr` es el monto calculado (5 % del Subtotal) |
+
+UNIQUE `uk_factura_ajuste (factura_id, concepto)`. `facturas.total` guarda el Total (Subtotal + cargos
+bancarios + manejo bancario + mano de obra); la retención y el abono no lo cambian. Reglas y cuentas:
+`docs/api/facturas-simples.md`.
+
 ### `ncf_sequences` — rangos autorizados (migración 014)
 Cada fila representa **un rango autorizado** por DGII para un tipo y ambiente.
 
@@ -351,6 +367,7 @@ cotizaciones 1───* cotizacion_ajustes             (FK CASCADE, 026)
 cotizaciones 1───* conduces                       (cotizacion_id, FK SET NULL, 031)
 conduces     1───* conduce_items                  (FK RESTRICT, 031: nunca se borran)
 facturas     1───* factura_items                  (FK CASCADE)
+facturas     1───* factura_ajustes                (FK CASCADE, 045)
 facturas     1───* aprobaciones_comerciales        (factura_id, soft link por e_ncf)
 gastos       1───* gasto_items                     (FK CASCADE)
 products     1───* cotizacion_items / factura_items / gasto_items / conduce_items  (product_id, SET NULL)

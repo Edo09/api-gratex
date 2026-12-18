@@ -5,7 +5,7 @@
 -- migraciones ya aplicadas:
 --   - 001..011  hoy en db/migrations/deprecated/ (solo historial de los DBs que
 --               se actualizaron incrementalmente, ej. Gratex).
---   - 012..044  en db/migrations/ (activas solo para DBs de tenant ya desplegados;
+--   - 012..045  en db/migrations/ (activas solo para DBs de tenant ya desplegados;
 --               la 036 y la 037 estan reservadas y no tienen archivo: ver el README).
 --
 -- Un tenant nuevo corre SOLO este archivo (tools/create_tenant.php lo aplica);
@@ -365,6 +365,22 @@ CREATE TABLE IF NOT EXISTS factura_items (
   KEY idx_factura_items_product (product_id),
   CONSTRAINT factura_items_ibfk_1 FOREIGN KEY (factura_id) REFERENCES facturas (id) ON DELETE CASCADE,
   CONSTRAINT factura_items_product_fk FOREIGN KEY (product_id) REFERENCES products (id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Cargos y abonos de la factura simple (empresas con la hoja de cotizacion
+-- Ferreteria): una fila por concepto distinto de cero, como cotizacion_ajustes.
+-- facturas.total guarda el Total (Subtotal + cargos + manejo + mano de obra); la
+-- retencion y el abono viven solo aqui y no lo cambian.
+-- Ver db/migrations/045_factura_ajustes.sql.
+CREATE TABLE IF NOT EXISTS factura_ajustes (
+  id          INT(11)        NOT NULL AUTO_INCREMENT,
+  factura_id  INT(11)        NOT NULL,
+  concepto    VARCHAR(30)    NOT NULL
+                COMMENT 'cargos_bancarios, manejo_bancario, mano_obra, abono o retencion_isr',
+  monto       DECIMAL(18,2)  NOT NULL DEFAULT 0.00,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_factura_ajuste (factura_id, concepto),
+  CONSTRAINT factura_ajustes_factura_fk FOREIGN KEY (factura_id) REFERENCES facturas (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ----------------------------------------------------------------------------

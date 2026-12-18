@@ -482,8 +482,8 @@ wa_chk('043: el encabezado dice que no es puerta de despliegue', str_contains($m
 $esquemaTenant = $leer('db/tenant_schema.sql');
 preg_match('/CREATE TABLE IF NOT EXISTS facturas \(.*?\) ENGINE/s', $esquemaTenant, $tablaFacturas);
 wa_chk(
-    'snapshot: encabezado 012..044 y KEY idx_facturas_date (date) en la tabla facturas',
-    str_contains($esquemaTenant, '012..044') && str_contains($tablaFacturas[0] ?? '', 'KEY idx_facturas_date (date)'),
+    'snapshot: encabezado 012..045 y KEY idx_facturas_date (date) en la tabla facturas',
+    str_contains($esquemaTenant, '012..045') && str_contains($tablaFacturas[0] ?? '', 'KEY idx_facturas_date (date)'),
     $tablaFacturas[0] ?? null
 );
 $verificadorTenant = $leer('tools/verificar_migraciones_tenant.sql');
@@ -496,8 +496,8 @@ $readmeMigraciones = $leer('db/migrations/README.md');
 wa_chk(
     'README de migraciones: nombra la 043, la cuenta en los encabezados y dice que no es compuerta',
     str_contains($readmeMigraciones, '043_facturas_date_index.sql') && str_contains($readmeMigraciones, 'No es compuerta de despliegue')
-    && str_contains($readmeMigraciones, 'hasta la 044') && !str_contains($readmeMigraciones, 'hasta la 043')
-    && str_contains($readmeMigraciones, '039, 040, 042, 043 y 044;') && str_contains($readmeMigraciones, '012–035, 038, 039, 040, 041, 042, 043 y 044')
+    && str_contains($readmeMigraciones, 'hasta la 045') && !str_contains($readmeMigraciones, 'hasta la 044')
+    && str_contains($readmeMigraciones, '039, 040, 042, 043, 044 y 045;') && str_contains($readmeMigraciones, '012–035, 038, 039, 040, 041, 042, 043, 044 y 045')
 );
 wa_chk('schema.md: facturas.date lleva idx_facturas_date (migración 043)', str_contains($leer('docs/database/schema.md'), 'idx_facturas_date'));
 $runbook = $leer('docs/integrations/alta-tenant-runbook.md');

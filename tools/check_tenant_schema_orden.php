@@ -293,6 +293,13 @@ $columnas = [
         'concepto'      => '/^VARCHAR\(30\) NOT NULL\b/i',
         'monto'         => '/^DECIMAL\(18,2\) NOT NULL DEFAULT 0\.00\b/i',
     ],
+    // 045: cargos y abonos de la factura simple (misma forma que cotizacion_ajustes).
+    'factura_ajustes' => [
+        'id'         => '/^INT\(11\) NOT NULL AUTO_INCREMENT\b/i',
+        'factura_id' => '/^INT\(11\) NOT NULL\b/i',
+        'concepto'   => '/^VARCHAR\(30\) NOT NULL\b/i',
+        'monto'      => '/^DECIMAL\(18,2\) NOT NULL DEFAULT 0\.00\b/i',
+    ],
     // 031: conduces de mercancia. Nada se borra (activo = 0); cotizacion_id y
     // product_id llevan el tipo de una DB del repo (la 031 lo copia del id).
     'conduces' => [
@@ -338,6 +345,10 @@ $indices = [
     'cotizacion_ajustes' => [
         'UNIQUE KEY uk_cotizacion_ajuste (cotizacion_id, concepto)',
         'CONSTRAINT cotizacion_ajustes_cot_fk FOREIGN KEY (cotizacion_id) REFERENCES cotizaciones (id) ON DELETE CASCADE',
+    ],
+    'factura_ajustes' => [
+        'UNIQUE KEY uk_factura_ajuste (factura_id, concepto)',
+        'CONSTRAINT factura_ajustes_factura_fk FOREIGN KEY (factura_id) REFERENCES facturas (id) ON DELETE CASCADE',
     ],
     'conduces' => [
         'UNIQUE KEY uk_conduces_numero (numero)',
@@ -932,6 +943,83 @@ $chk('snapshot: la misma sentencia va una sola vez, despues del CREATE TABLE pos
     && substr_count($snapPlano, $insertCaja1) === 1);
 $chk('verificador: la 041 no tiene fila (es solo datos y el verificador solo lee information_schema)',
     $verificador !== '' && !str_contains($verificador, "'041'"));
+
+echo "\n== Migracion 045 (factura_ajustes: cargos y abonos de la factura simple) ==\n";
+// Una tabla nueva, como cotizacion_ajustes (026) pero con la base nombrada (@db), guardia y un resultado de una fila, como
+// la 031. No es puerta de despliegue (solo la usan las empresas con la hoja de Ferreteria) pero si tiene fila en el verificador.
+$ruta045 = $raiz . '/db/migrations/045_factura_ajustes.sql';
+$hay045 = is_file($ruta045);
+$chk('existe db/migrations/045_factura_ajustes.sql', $hay045);
+$mig045 = $hay045 ? sinComentarios((string) file_get_contents($ruta045)) : '';
+foreach (['uk_factura_ajuste', 'factura_ajustes_factura_fk', 'factura_ajustes'] as $nombre) {
+    $chk("045 nombra {$nombre}", $mig045 !== '' && preg_match('/\b' . $nombre . '\b/', $mig045) === 1);
+}
+preg_match_all('/^\s*PREPARE\s+(\w+)\s+FROM\s+(@\w+)\s*;/mi', $mig045, $prep045);
+preg_match_all('/^\s*EXECUTE\s+(\w+)\s*;/mi', $mig045, $exec045);
+preg_match_all('/^\s*DEALLOCATE\s+PREPARE\s+(\w+)\s*;/mi', $mig045, $deal045);
+$chk('045: cada PREPARE tiene su EXECUTE y su DEALLOCATE (' . count($prep045[1]) . ' sentencias)',
+    $prep045[1] !== [] && $prep045[1] === $exec045[1] && $prep045[1] === $deal045[1]);
+$chk('045: ningun nombre de sentencia preparada se repite', count($prep045[1]) === count(array_unique($prep045[1])));
+$sent045 = sentencias($mig045);
+$plano045 = static fn(string $s): string => trim((string) preg_replace('/\s+/', ' ', $s));
+$chk('045: la primera sentencia es SET @db := DATABASE() y la segunda la guardia (nombra facturas y ALTO_elige_la_base_de_la_empresa_en_el_panel)',
+    count($sent045) > 2
+    && $plano045($sent045[0]) === 'SET @db := DATABASE()'
+    && str_starts_with($plano045($sent045[1]), 'SET @guardia := IF(')
+    && str_contains($sent045[1], '.facturas LIMIT 1') && str_contains($sent045[1], 'ALTO_elige_la_base_de_la_empresa_en_el_panel'));
+$selects045 = array_keys(array_filter($sent045, static fn(string $s): bool => stripos(ltrim($s), 'SELECT') === 0));
+$ultima045 = $sent045 === [] ? '' : $sent045[count($sent045) - 1];
+$chk('045: el unico SELECT de nivel superior es el ultimo y devuelve base, columnas, fk_al_borrar y todo_ok',
+    $sent045 !== [] && $selects045 === [count($sent045) - 1]
+    && str_contains($ultima045, '@db AS base') && str_contains($ultima045, 'AS columnas')
+    && str_contains($ultima045, 'AS fk_al_borrar') && str_contains($ultima045, 'AS todo_ok'));
+// Por sentencia de nivel superior: el ON DELETE CASCADE del CREATE TABLE (dentro del SQL armado) no cuenta.
+$chk('045: ninguna sentencia de nivel superior es UPDATE, DELETE, ALTER, DROP, TRUNCATE ni INSERT (solo crea la tabla)',
+    $hay045 && array_filter($sent045, static fn(string $s): bool => preg_match('/^(UPDATE|DELETE|ALTER|DROP|TRUNCATE|INSERT)\b/i', ltrim($s)) === 1) === []);
+// El SQL armado de la 045 (con la base 'tenant', el tipo de una DB del repo y la guarda en 1) solo puede crear factura_ajustes,
+// y toda REFERENCES nombra la base.
+$ejemplo045 = [
+    '@db'                      => 'tenant',
+    '@tipo_factura_id'         => 'int(11)',
+    '@crear_factura_ajustes'   => '1',
+];
+$dinamicos045 = armarDinamicos($mig045, $ejemplo045);
+$chk('045: cada @sql_* se prepara una vez (' . count($dinamicos045) . ' sentencia dinamica, mas la guardia)',
+    $dinamicos045 !== [] && array_column($dinamicos045, 'variable') === array_values(array_diff($prep045[2], ['@guardia'])));
+$tablas045 = [];
+foreach ($dinamicos045 as $d) {
+    $ok = $d['desconocida'] === null
+        && ($ejemplo045[$d['guarda']] ?? null) === $d['valor']
+        && preg_match('/^CREATE TABLE IF NOT EXISTS `tenant`\.factura_ajustes \(/', $d['sql']) === 1
+        && preg_match('/REFERENCES (?!`tenant`\.)/', $d['sql']) === 0
+        && balanceado($d['sql']);
+    $chk("045: {$d['variable']} arma un CREATE TABLE valido (guarda {$d['guarda']} = {$d['valor']})"
+        . ($d['desconocida'] !== null ? " (variable sin ejemplo: {$d['desconocida']})" : ''), $ok);
+    if ($mostrar) {
+        echo "         {$d['sql']}\n";
+    }
+    foreach (tablas(str_replace('`tenant`.', '', $d['sql'])) as $t) {
+        $tablas045[$t['nombre']] = $t['elementos'];
+    }
+}
+// Lo que crea la 045 y lo que crea el snapshot deben ser la misma tabla: mismas columnas en el mismo orden, tipos, defaults,
+// COMMENT, indices y FK. Si no, un tenant nuevo y uno migrado quedan distintos.
+$de045 = array_map('strtoupper', $tablas045['factura_ajustes'] ?? []);
+$deSnapshot045 = array_map('strtoupper', $porNombre['factura_ajustes'] ?? []);
+$distinto045 = '';
+foreach (array_keys($de045 + $deSnapshot045) as $i) {
+    if (($de045[$i] ?? '') !== ($deSnapshot045[$i] ?? '')) {
+        $distinto045 = ' (045: ' . ($de045[$i] ?? 'nada') . ' | snapshot: ' . ($deSnapshot045[$i] ?? 'nada') . ')';
+        break;
+    }
+}
+$chk("045: factura_ajustes queda igual que en el snapshot{$distinto045}", $de045 !== [] && $distinto045 === '');
+$chk('verificador: la fila 045 pide las cuatro columnas de factura_ajustes y su indice uk_factura_ajuste',
+    preg_match("/SELECT '045', '045_factura_ajustes\.sql',\s*'[^']*',\s*"
+        . "\(SELECT COUNT\(\*\) FROM information_schema\.COLUMNS\s+WHERE TABLE_SCHEMA = DATABASE\(\) AND TABLE_NAME = 'factura_ajustes'\s+"
+        . "AND COLUMN_NAME IN \('id', 'factura_id', 'concepto', 'monto'\)\) = 4\s+"
+        . "AND \(SELECT COUNT\(\*\) FROM information_schema\.STATISTICS\s+WHERE TABLE_SCHEMA = DATABASE\(\) AND TABLE_NAME = 'factura_ajustes' "
+        . "AND INDEX_NAME = 'uk_factura_ajuste'\) > 0/", $verificador) === 1);
 
 printf("\n%d/%d OK\n", $total - $fallos, $total);
 exit($fallos === 0 ? 0 : 1);
