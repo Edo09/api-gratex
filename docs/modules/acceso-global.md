@@ -224,7 +224,8 @@ siempre se quedaría con el acceso a las otras. Igual que con soporte:
   manda el mismo rol que ya tiene, se guarda lo demás.)
 - `DELETE /api/users/{id}` responde 403 con el primer texto.
 
-Todo eso, por SQL en la master. Si olvida su clave, la restablece soporte por SQL.
+Todo eso, por SQL en la master. Un usuario cuyo rol no incluye el módulo `users` ni siquiera puede cambiarse la clave
+desde la app (`/api/users` lo pide): si quiere otra o la olvida, la restablece soporte por SQL.
 
 ### Bitácora
 
@@ -237,7 +238,7 @@ cerradas en sus empresas.».
 
 ### Dar el acceso
 
-Por SQL en la master, con la migración 028 ya corrida. Antes, **dos consultas de solo lectura**:
+Por SQL en la master, con la migración 028 ya corrida. Antes, **dos consultas de solo lectura** y **una pregunta**:
 
 ```sql
 -- 1. Su empresa de siempre tiene que ser completa o ambas (una solo Express no deja usar la web).
@@ -256,7 +257,13 @@ SELECT r.tenant_id, r.name AS rol, GROUP_CONCAT(rp.permission ORDER BY rp.permis
  GROUP BY r.id, r.tenant_id, r.name;
 ```
 
-Con eso a la vista, **una fila por empresa extra** (nunca la propia):
+**¿Quién conoce su clave?** Quien conoce la clave de este usuario entra con ella a todas sus empresas: la cuenta
+protegida solo impide *cambiarla* desde Usuarios, no que la sepa quien la puso, y así se crean las cuentas (la clave la
+elige un administrador de la empresa de siempre). Antes de dar el acceso, que la cambie la propia persona (su rol tiene
+que incluir el módulo `users` para poder hacerlo desde la app) o restablécela tú por SQL y se la entregas. Si no puedes
+asegurar que solo ella la conoce, el acceso se da sabiendo que quien la conozca también podrá entrar a la otra empresa.
+
+Con eso a la vista, **una fila por empresa extra** (nunca la propia) y **cerrarle las sesiones** que ya tenía:
 
 ```sql
 -- No inserta nada (0 filas) si la empresa no está disponible (tipo app, activa, no solo Express),
@@ -271,10 +278,15 @@ SELECT u.id, t.id
 SELECT ut.user_id, u.username, ut.tenant_id, t.nombre
   FROM user_tenants ut JOIN users u ON u.id = ut.user_id JOIN tenants t ON t.id = ut.tenant_id
  ORDER BY u.username, t.nombre;
+
+-- Cerrarle las sesiones que ya tenía abiertas: una de su empresa de siempre, abierta antes del acceso, podría abrir
+-- sesión en la extra (las sesiones en su propia empresa no vencen por inactividad). Entra de nuevo y ahí le llega el selector.
+UPDATE api_tokens t JOIN users u ON u.id = t.user_id SET t.is_active = 0
+ WHERE u.username = '<usuario>' AND t.is_active = 1;
 ```
 
-Hasta este paso, nada cambia para nadie. El selector le aparece en su siguiente login (o cuando la web vuelva a
-pedir `/me`).
+Hasta el INSERT, nada cambia para nadie. Tras cerrarle las sesiones, el usuario entra de nuevo y el selector le aparece
+(el login trae `multiempresa`).
 
 ### Quitar el acceso
 

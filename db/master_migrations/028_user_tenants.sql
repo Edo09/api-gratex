@@ -56,12 +56,18 @@
 --   -- queda sin permisos alla) y la empresa de siempre del usuario debe ser completa o ambas.
 --   SELECT r.id, r.name FROM roles r JOIN users u ON u.role = r.name
 --    WHERE u.username = '<usuario>' AND r.tenant_id = <empresa_id>;
+--   -- Y su clave: quien conoce la clave de este usuario entra con ella a todas sus empresas (la cuenta
+--   -- protegida solo impide CAMBIARLA desde Usuarios, no que la sepa quien la creo). Que la cambie la propia
+--   -- persona, o restablecela tu por SQL y se la entregas, ANTES de darle el acceso.
 --   -- Dar: una fila por empresa extra (la empresa tiene que ser app, activa y no solo Express;
 --   -- nunca la propia del usuario).
 --   INSERT INTO user_tenants (user_id, tenant_id)
 --   SELECT u.id, t.id FROM users u
 --     JOIN tenants t ON t.id = <empresa_id> AND t.tipo = 'app' AND t.activo = 1 AND t.edicion <> 'express'
 --    WHERE u.username = '<usuario>' AND u.tenant_id <> t.id;
+--   -- Y cerrarle las sesiones que ya tenia abiertas (una de su empresa de siempre, abierta antes, podria abrir
+--   -- sesion en la extra; entra de nuevo y ahi le llega el selector):
+--   UPDATE api_tokens SET is_active = 0 WHERE user_id = (SELECT id FROM users WHERE username = '<usuario>');
 --   -- Quitar (y cerrar sus sesiones en esa empresa: la siguiente peticion ya no vale):
 --   DELETE FROM user_tenants WHERE tenant_id = <empresa_id> AND user_id = (SELECT id FROM users WHERE username = '<usuario>');
 --   UPDATE api_tokens SET is_active = 0 WHERE tenant_id = <empresa_id> AND user_id = (SELECT id FROM users WHERE username = '<usuario>');

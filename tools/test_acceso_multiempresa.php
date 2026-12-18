@@ -169,6 +169,12 @@ wa_chk('028: ninguna cadena queda abierta y los parentesis de cada sentencia est
     $mig !== '' && !$dentroDeCadena && $desbalanceadas === [], array_map(static fn(string $s): string => substr($s, 0, 70), $desbalanceadas));
 wa_chk('028: la cabecera dice que va ANTES de subir el codigo y como se da y se quita el acceso',
     str_contains($mig, 'ANTES de subir el codigo') && str_contains($mig, 'INSERT INTO user_tenants') && str_contains($mig, 'DELETE FROM user_tenants'));
+// Revision final: la cuenta protegida impide CAMBIAR la clave, no que la sepa quien la puso (el administrador de la empresa de
+// siempre elige la clave al crear la cuenta), y una sesion suya abierta ANTES del acceso podria abrir sesion en la empresa extra.
+$cabeceraDar = preg_match('/COMO SE DA Y SE QUITA EL ACCESO.*?(?=-- Quitar)/s', $mig, $mDar) === 1 ? $mDar[0] : '';
+wa_chk('028: la cabecera pide, antes de dar el acceso, que solo la persona conozca su clave y cerrarle las sesiones que ya tenia abiertas',
+    stripos($cabeceraDar, 'conoce la clave') !== false
+    && str_contains($cabeceraDar, 'UPDATE api_tokens SET is_active = 0 WHERE user_id = (SELECT id FROM users WHERE username ='), $cabeceraDar);
 
 // El registro: verificador, README y la doc del esquema.
 $verificador = $leer('tools/verificar_migraciones_master.sql');
@@ -773,6 +779,17 @@ wa_chk('...con la guarda de disponibilidad (app, activa, no solo Express) y que 
     && str_contains($seccion, "t.edicion <> 'express'") && str_contains($seccion, 'u.tenant_id <> t.id'));
 wa_chk('...y las consultas previas de solo lectura: que el rol exista en la empresa extra y los permisos de las dos',
     str_contains($seccion, 'JOIN roles r') && str_contains($seccion, 'role_permissions'));
+// Revision final: «Dar el acceso» es lo que corre el operador en produccion y tiene que decir lo de la clave y las sesiones previas.
+$iniDar = strpos($seccion, '### Dar el acceso');
+$iniQuitar = strpos($seccion, '### Quitar el acceso');
+$dar = ($iniDar !== false && $iniQuitar !== false && $iniQuitar > $iniDar) ? substr($seccion, $iniDar, $iniQuitar - $iniDar) : '';
+$darPlano = preg_replace('/\s+/u', ' ', $dar);
+wa_chk('«Dar el acceso» avisa que quien conoce la clave entra con ella a las otras empresas y que se cambia (o se restablece) ANTES de dar el acceso',
+    mb_stripos($darPlano, 'conoce la clave') !== false && mb_stripos($darPlano, 'antes de dar el acceso') !== false, $darPlano);
+wa_chk('...y cierra las sesiones que el usuario ya tenia abiertas (UPDATE api_tokens de todas sus sesiones, dentro de «Dar el acceso»)',
+    preg_match("/UPDATE api_tokens t JOIN users u ON u\\.id = t\\.user_id SET t\\.is_active = 0\\s+WHERE u\\.username = '<usuario>' AND t\\.is_active = 1;/", $dar) === 1);
+wa_chk('«Cuenta protegida» dice que un usuario cuyo rol no incluye el modulo `users` no puede cambiarse la clave desde la app',
+    mb_stripos($plana, 'no incluye el módulo `users`') !== false);
 wa_chk('«Quitar el acceso» trae el DELETE FROM user_tenants, el UPDATE api_tokens y los equipos del POS',
     str_contains($seccion, 'DELETE FROM user_tenants') && str_contains($seccion, 'UPDATE api_tokens')
     && str_contains($seccion, 'pos_equipos'));
