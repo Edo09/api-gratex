@@ -314,10 +314,17 @@ líneas ligadas a sus productos (así la factura mueve inventario). El descuento
 del cliente se aplica como siempre, con un aviso, salvo que la cotización traiga el suyo
 (el renglón "Descuento"): entonces ese pasa a las líneas de la factura, repartido por
 línea y en % (cada línea recibe el % que le hace dar justo su parte, así la factura e-CF
-da el mismo ITBIS y TOTAL), y el del cliente no se suma (sería descontar dos veces). Los
-cargos no se copian como líneas (sale un aviso) y la retención y el abono tampoco (el
-pago se registra en la factura). Un conduce no lleva descuento: lo avisa al abrirlo.
-En factura simple, cada precio lleva su ITBIS dentro. Una cotización no revisa ni reserva
+da el mismo ITBIS y TOTAL), y el del cliente no se suma (sería descontar dos veces). En la
+factura e-CF los cargos no se copian como líneas (sale un aviso) y la retención y el abono
+tampoco (el pago se registra en la factura). En la factura simple sí pasan: los cargos, el
+abono y la casilla de retención se abren en su grupo «Cargos y abonos» (contrato en
+[../api/facturas-simples.md](../api/facturas-simples.md#cargos-y-abonos-ajustes)). La
+retención no se copia como monto: la factura la calcula sobre su Subtotal (que ya lleva el
+ITBIS dentro, mientras la de la cotización es el 5% del Sub-total sin ITBIS) y la pantalla
+avisa cuando los dos montos no coinciden, que es casi siempre. Con un API anterior a esa
+función, o una empresa sin la hoja de Ferretería, los cargos y abonos no pasan y sale el
+aviso de los cargos de siempre. Un conduce no lleva descuento ni cargos y abonos: lo avisa
+al abrirlo (el descuento). En factura simple, cada precio lleva su ITBIS dentro. Una cotización no revisa ni reserva
 existencia: con «Bloquear ventas sin existencia» encendido, la factura puede rechazarse con
 `422` `STOCK_INSUFICIENTE` al facturar, o `LINEA_SIN_PRODUCTO` si una línea de la cotización
 está escrita a mano ([inventario.md](inventario.md#solo-productos-del-catálogo)); contrato de
