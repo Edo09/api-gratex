@@ -5,7 +5,7 @@
 -- migraciones ya aplicadas:
 --   - 001..011  hoy en db/migrations/deprecated/ (solo historial de los DBs que
 --               se actualizaron incrementalmente, ej. Gratex).
---   - 012..045  en db/migrations/ (activas solo para DBs de tenant ya desplegados;
+--   - 012..046  en db/migrations/ (activas solo para DBs de tenant ya desplegados;
 --               la 036 y la 037 estan reservadas y no tienen archivo: ver el README).
 --
 -- Un tenant nuevo corre SOLO este archivo (tools/create_tenant.php lo aplica);
@@ -564,6 +564,11 @@ CREATE TABLE IF NOT EXISTS ecf_recibidos (
   aprobacion_comercial_fecha DATETIME NULL
     COMMENT 'Fecha/hora en que se envio la aprobacion/rechazo a DGII',
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  -- 046: lo que Por pagar lee del XML una sola vez.
+  tipo_pago TINYINT NULL COMMENT 'TipoPago del XML: NULL = sin leer, 0 = sin TipoPago',
+  fecha_limite_pago DATE NULL,
+  ncf_modificado VARCHAR(19) NULL,
+  monto_neto DECIMAL(18,2) NULL COMMENT 'MontoTotal menos las retenciones del XML',
   PRIMARY KEY (id),
   UNIQUE KEY uk_track_id (track_id),
   UNIQUE KEY uk_e_ncf_emisor (rnc_emisor, e_ncf),
@@ -674,6 +679,9 @@ CREATE TABLE IF NOT EXISTS gastos (
   user_id INT(11) NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  -- 046: condicion de la compra (Por pagar).
+  tipo_pago TINYINT NOT NULL DEFAULT 1 COMMENT '1=Contado 2=Credito (condicion de la compra)',
+  fecha_limite_pago DATE NULL COMMENT 'Vencimiento de una compra a credito',
   PRIMARY KEY (id),
   UNIQUE KEY uk_proveedor_ncf (rnc_proveedor, ncf),
   KEY idx_categoria (categoria),
@@ -1180,4 +1188,80 @@ CREATE TABLE IF NOT EXISTS cobro_recordatorios (
   PRIMARY KEY (id),
   KEY idx_cobro_recordatorios_cobro (cobro_id, fecha_hora),
   CONSTRAINT cobro_recordatorios_cobro_fk FOREIGN KEY (cobro_id) REFERENCES cobros (id) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
+-- Cuentas por cobrar y por pagar (migracion 046). Una cuenta por documento a
+-- credito; las sincroniza la API al abrir la pantalla (docs/modules/cuentas.md).
+-- ----------------------------------------------------------------------------
+-- La fecha desde la que la empresa lleva sus cuentas: una sola fila (id = 1).
+CREATE TABLE IF NOT EXISTS cuentas_config (
+  id TINYINT UNSIGNED NOT NULL,
+  fecha_arranque DATE NOT NULL,
+  user_id INT(11) NULL,
+  updated_at DATETIME NOT NULL,
+  PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- clave_compra es 'RNC|NCF' (una compra por dos puertas sale una vez) y queda NULL en una cuenta anulada.
+CREATE TABLE IF NOT EXISTS cuentas (
+  id INT(11) NOT NULL AUTO_INCREMENT,
+  tipo ENUM('cobrar','pagar') NOT NULL,
+  origen ENUM('factura','gasto','recibido','saldo') NOT NULL,
+  factura_id INT(11) NULL,
+  gasto_id INT(11) NULL,
+  recibido_id INT(11) NULL,
+  clave_compra VARCHAR(40) NULL,
+  client_id INT(11) NULL,
+  tercero_nombre VARCHAR(255) NOT NULL,
+  tercero_rnc VARCHAR(20) NULL,
+  documento VARCHAR(40) NOT NULL,
+  tipo_documento VARCHAR(10) NOT NULL,
+  fecha DATE NOT NULL,
+  fecha_vencimiento DATE NOT NULL,
+  monto DECIMAL(18,2) NOT NULL,
+  abonado DECIMAL(18,2) NOT NULL DEFAULT 0.00,
+  aviso VARCHAR(255) NULL,
+  anulada_at DATETIME NULL,
+  anulada_motivo VARCHAR(255) NULL,
+  idempotency_key CHAR(36) NULL,
+  user_id INT(11) NULL,
+  created_at DATETIME NOT NULL,
+  updated_at DATETIME NOT NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_cuentas_factura (factura_id),
+  UNIQUE KEY uk_cuentas_gasto (gasto_id),
+  UNIQUE KEY uk_cuentas_recibido (recibido_id),
+  UNIQUE KEY uk_cuentas_clave (clave_compra),
+  UNIQUE KEY uk_cuentas_idem (idempotency_key),
+  KEY idx_cuentas_lista (tipo, anulada_at, fecha_vencimiento),
+  KEY idx_cuentas_client (client_id),
+  CONSTRAINT cuentas_factura_fk FOREIGN KEY (factura_id) REFERENCES facturas (id) ON DELETE SET NULL,
+  CONSTRAINT cuentas_gasto_fk FOREIGN KEY (gasto_id) REFERENCES gastos (id) ON DELETE SET NULL,
+  CONSTRAINT cuentas_recibido_fk FOREIGN KEY (recibido_id) REFERENCES ecf_recibidos (id) ON DELETE SET NULL,
+  CONSTRAINT cuentas_client_fk FOREIGN KEY (client_id) REFERENCES clients (id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Un abono no se edita ni se borra: se anula. nota_ref ('factura:{id}' o 'recibido:{id}') es la nota de credito aplicada.
+CREATE TABLE IF NOT EXISTS cuenta_abonos (
+  id INT(11) NOT NULL AUTO_INCREMENT,
+  cuenta_id INT(11) NOT NULL,
+  monto DECIMAL(18,2) NOT NULL,
+  fecha DATE NOT NULL,
+  metodo ENUM('efectivo','transferencia','cheque','tarjeta','retencion','nota_credito') NOT NULL,
+  observaciones VARCHAR(255) NULL,
+  automatico TINYINT(1) NOT NULL DEFAULT 0,
+  nota_ref VARCHAR(40) NULL,
+  nota_ncf VARCHAR(19) NULL,
+  idempotency_key CHAR(36) NULL,
+  anulado_at DATETIME NULL,
+  motivo_anulacion VARCHAR(255) NULL,
+  anulado_por INT(11) NULL,
+  user_id INT(11) NULL,
+  created_at DATETIME NOT NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_abono_idem (idempotency_key),
+  UNIQUE KEY uk_abono_nota (nota_ref),
+  KEY idx_abono_cuenta (cuenta_id, anulado_at),
+  CONSTRAINT abono_cuenta_fk FOREIGN KEY (cuenta_id) REFERENCES cuentas (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

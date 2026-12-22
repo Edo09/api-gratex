@@ -4,8 +4,8 @@ Migraciones incrementales para DBs de **tenant** (tipo app) **ya desplegados**.
 
 - Los tenants **nuevos** NO corren migraciones: `tools/create_tenant.php` aplica
   `db/tenant_schema.sql`, que es el snapshot completo consolidado (base + todas las
-  migraciones ya incluidas, hasta la 045: la 036 y la 037 están reservadas, ver más abajo).
-  Las migraciones sueltas activas (012–045, salvo la 036 y la 037, que están reservadas) son solo para DBs de tenant **ya desplegados**.
+  migraciones ya incluidas, hasta la 046: la 036 y la 037 están reservadas, ver más abajo).
+  Las migraciones sueltas activas (012–046, salvo la 036 y la 037, que están reservadas) son solo para DBs de tenant **ya desplegados**.
 - Un cambio de esquema nuevo se hace en DOS lugares:
   1. `db/migrations/NNN_descripcion.sql` — para aplicar a mano en los DBs de
      tenant existentes (Gratex, etc.).
@@ -17,7 +17,7 @@ Migraciones incrementales para DBs de **tenant** (tipo app) **ya desplegados**.
      MySQL.
 - Si la DDL de producción puede no ser la del repo, la migración se escribe
   idempotente: cada cambio se condiciona a `information_schema` y se ejecuta con
-  `PREPARE/EXECUTE` (ver 018, 026, 027, 028, 029, 030, 031, 032, 033, 034, 035, 038, 039, 040, 042, 043, 044 y 045; en el master, 007, 008, 010, 011, 012, 013, 014, 015, 017, 018, 019, 020, 021, 022, 023, 024, 026, 027 y 028).
+  `PREPARE/EXECUTE` (ver 018, 026, 027, 028, 029, 030, 031, 032, 033, 034, 035, 038, 039, 040, 042, 043, 044, 045 y 046; en el master, 007, 008, 010, 011, 012, 013, 014, 015, 017, 018, 019, 020, 021, 022, 023, 024, 026, 027, 028 y 029).
 - En phpMyAdmin, un `SELECT` sobre `information_schema` cambia la base actual a
   `information_schema` para las sentencias que siguen (la 028 falló así el
   2026-10-05: "#1109 - Unknown table 'FACTURAS' in information_schema"). Una
@@ -27,7 +27,7 @@ Migraciones incrementales para DBs de **tenant** (tipo app) **ya desplegados**.
   para el final. Ver 028 y 031 (la 031 también nombra con `@db` las tablas de
   sus `REFERENCES`, y lee con SQL armado la fila que muestra al final: una
   tabla que quizá no se creó no se puede nombrar en el `SELECT` final).
-- Desde la 029/030/031/032/033/034/035/038/039/040/041/042/043/044/045 (y la master 012) la segunda sentencia es una **guardia**: si
+- Desde la 029/030/031/032/033/034/035/038/039/040/041/042/043/044/045/046 (y la master 012) la segunda sentencia es una **guardia**: si
   `@db` es `information_schema` u otra base de sistema, o no tiene la tabla que
   la migracion espera, falla con `#1049 Unknown database 'ALTO_elige_la_base_...'`
   o `#1146 Table '<base>.<tabla>' doesn't exist` ANTES de tocar nada. Paso el
@@ -179,9 +179,16 @@ que ningún otro plan los tome:
   una base sin la 045 emite y consulta como siempre. En esas empresas hay que correrla ANTES de subir el API: sin
   ella, guardar una factura con cargos o abonos falla y al consultar una factura salen sin ellos. En las demás va
   por paridad. Va en la base de CADA empresa y tiene fila en `tools/verificar_migraciones_tenant.sql`.
-- Los encabezados que dicen "hasta la 045" (este README y `db/tenant_schema.sql`) cuentan la
-  038, la 039, la 040, la 041, la 042, la 043, la 044 y la 045, que sí tienen archivo; `tools/verificar_migraciones_tenant.sql`
-  llega hasta la 045 (la 041 no tiene fila).
+- **Tenant 046**: `db/migrations/046_cuentas.sql` (2026-12-22). Crea `cuentas_config`, `cuentas` y `cuenta_abonos`
+  (cuentas por cobrar y por pagar, una por documento; `docs/specs/cuentas-por-cobrar-pagar.md`) y agrega la condición de
+  pago a `gastos` (`tipo_pago`, `fecha_limite_pago`) y lo que se lee del XML a `ecf_recibidos` (`tipo_pago`,
+  `fecha_limite_pago`, `ncf_modificado`, `monto_neto`). **Es compuerta de despliegue**: registrar una compra nombra
+  `gastos.tipo_pago`, así que se corre en TODAS las bases de empresa (y la master 029, los permisos) ANTES de subir el
+  API. Las tablas exigen InnoDB en `facturas`, `gastos`, `ecf_recibidos` y `clients`; sus columnas se agregan igual.
+  Va en la base de CADA empresa y tiene fila en `tools/verificar_migraciones_tenant.sql`.
+- Los encabezados que dicen "hasta la 046" (este README y `db/tenant_schema.sql`) cuentan la
+  038, la 039, la 040, la 041, la 042, la 043, la 044, la 045 y la 046, que sí tienen archivo; `tools/verificar_migraciones_tenant.sql`
+  llega hasta la 046 (la 041 no tiene fila).
   Siguen sin nombrar la 036 ni la 037: un snapshot o un verificador no debe nombrar
   una migración cuyo archivo no existe. Los planes de Express que crean la master
   015 y la tenant 036 los suben junto con el SQL; mientras tanto, este bloque y

@@ -1,7 +1,7 @@
 -- =============================================================================
 -- verificar_migraciones_tenant.sql — SOLO LECTURA. No cambia nada.
 --
--- Dice que migraciones de db/migrations/ (012 a 035, la 038, la 039, la 040, la 042, la 043, la 044 y la 045; la 036 y
+-- Dice que migraciones de db/migrations/ (012 a 035, la 038, la 039, la 040, la 042, la 043, la 044, la 045 y la 046; la 036 y
 -- la 037 estan reservadas y no tienen archivo ni fila; la 041, "Caja 1" por defecto, es
 -- solo datos y tampoco tiene fila: este verificador solo lee information_schema y contar
 -- filas de pos_cajas lo romperia en una base sin la 030) ya estan aplicadas en la
@@ -15,12 +15,14 @@
 --
 -- Cada fila dice APLICADA o FALTA. Corre SOLO las que dicen FALTA, en orden de
 -- numero: varias (014, 016, 019, 020, 021, 023) fallan si se corren dos veces.
--- La 025, la 026, la 027, la 028, la 029, la 030, la 031, la 032, la 033, la 034, la 035, la 038, la 039, la 040, la 042, la 043, la 044 y la 045 si se pueden repetir sin dano.
+-- La 025, la 026, la 027, la 028, la 029, la 030, la 031, la 032, la 033, la 034, la 035, la 038, la 039, la 040, la 042, la 043, la 044, la 045 y la 046 si se pueden repetir sin dano.
 -- La 043 (un indice) no es puerta de despliegue: si dice FALTA el reporte de ventas funciona igual, solo mas lento.
 -- La 044 (la retencion de ISR de las lineas de un E31) tampoco: si dice FALTA todo emite y consulta igual, pero un E31 con retencion
 -- no se puede guardar. Corrala en el tenant ANTES de que use ISR.
 -- La 045 (la tabla de cargos y abonos de la factura simple) tampoco: si dice FALTA todo emite y consulta igual, pero en la empresa con la hoja de
 -- Ferreteria (Ventura) guardar una factura con cargos o abonos falla. Corrala ahi ANTES de subir el API; en las demas va por paridad.
+-- La 046 (cuentas por cobrar y por pagar) SI es puerta de despliegue: registrar una compra nombra gastos.tipo_pago. Corrala en
+-- TODAS las bases de empresa ANTES de subir el API.
 --
 -- Las de db/migrations/deprecated/ no hacen falta: son anteriores al snapshot.
 -- Solo mira information_schema: funciona aunque falte una tabla entera.
@@ -245,5 +247,14 @@ FROM (
             AND COLUMN_NAME IN ('id', 'factura_id', 'concepto', 'monto')) = 4
          AND (SELECT COUNT(*) FROM information_schema.STATISTICS
           WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'factura_ajustes' AND INDEX_NAME = 'uk_factura_ajuste') > 0
+  UNION ALL
+  SELECT '046', '046_cuentas.sql',
+         'tablas cuentas_config, cuentas y cuenta_abonos + condicion de pago en gastos y ecf_recibidos (puerta de despliegue)',
+         (SELECT COUNT(*) FROM information_schema.TABLES
+          WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ('cuentas_config', 'cuentas', 'cuenta_abonos')) = 3
+         AND (SELECT COUNT(*) FROM information_schema.COLUMNS
+          WHERE TABLE_SCHEMA = DATABASE()
+            AND ((TABLE_NAME = 'gastos' AND COLUMN_NAME IN ('tipo_pago', 'fecha_limite_pago'))
+              OR (TABLE_NAME = 'ecf_recibidos' AND COLUMN_NAME IN ('tipo_pago', 'fecha_limite_pago', 'ncf_modificado', 'monto_neto')))) = 6
 ) m
 ORDER BY m.migracion;

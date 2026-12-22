@@ -320,8 +320,8 @@ wa_chk('verificador del master: la cabecera menciona la 015',
 // La lista del README son TODAS las migraciones del master que condicionan cada cambio a information_schema y
 // lo ejecutan con PREPARE/EXECUTE (007, 008, 010 a 015, 017 a 024, 026, 027 y 028; la lista del tenant, 018 y 026 a 035, ya
 // era completa): quien agregue otra del mismo estilo la suma al README y a este texto en el mismo cambio.
-wa_chk('README de migraciones: en el master, 007, 008, 010, 011, 012, 013, 014, 015, 017, 018, 019, 020, 021, 022, 023, 024, 026, 027 y 028 son las idempotentes con PREPARE/EXECUTE',
-    str_contains($s1Leer('db/migrations/README.md'), 'en el master, 007, 008, 010, 011, 012, 013, 014, 015, 017, 018, 019, 020, 021, 022, 023, 024, 026, 027 y 028'));
+wa_chk('README de migraciones: en el master, 007, 008, 010, 011, 012, 013, 014, 015, 017, 018, 019, 020, 021, 022, 023, 024, 026, 027, 028 y 029 son las idempotentes con PREPARE/EXECUTE',
+    str_contains($s1Leer('db/migrations/README.md'), 'en el master, 007, 008, 010, 011, 012, 013, 014, 015, 017, 018, 019, 020, 021, 022, 023, 024, 026, 027, 028 y 029'));
 $s1Doc = $s1Leer('docs/database/schema.md');
 $s1Faltan = array_values(array_filter(
     ['edicion', 'modulos_habilitados', 'tipos_ecf_habilitados', 'cert_vence', 'inventario_estricto', 'pos_enabled', 'grupo_id',
@@ -3065,9 +3065,11 @@ foreach ($s8SqlTenant as $s8Archivo) {
 // RESTRICT (un cliente con cobros no se borra: su historial de cuentas por cobrar se conserva) y cobro_config.client_id es CASCADE (su
 // configuracion mensual cae con el cliente). El DELETE de abajo solo corre para una empresa NUEVA (sin facturas ecf), que no tiene cobros;
 // si un cliente de prueba los tuviera, el RESTRICT frena el DELETE con un error de MySQL en vez de borrar cuentas por cobrar sin avisar.
-// Una tercera FK hacia clients (de cualquier tabla) cambia estos conteos y obliga a revisar el plan otra vez.
-wa_chk('la base de la empresa (esquema y migraciones de tenant) solo declara las dos llaves foraneas hacia clients de Cobros (cobros y cobro_config, en el esquema y en la 038): el DELETE de clientes de prueba del plan no puede chocar con otra (cotizaciones, conduces y facturas guardan client_id sin FK)',
-    count($s8SqlTenant) > 20 && $s8FkPorArchivo === ['tenant_schema.sql' => 2, '038_cobros.sql' => 2], $s8FkPorArchivo);
+// Una FK nueva hacia clients (de cualquier tabla) cambia estos conteos y obliga a revisar el plan otra vez.
+// Revisada con la 046 (cuentas por cobrar y por pagar): cuentas.client_id es ON DELETE SET NULL, asi que el DELETE no choca
+// ni borra cuentas; la cuenta guarda el nombre del cliente en su fila. check_tenant_schema_orden.php exige el SET NULL.
+wa_chk('la base de la empresa (esquema y migraciones de tenant) declara solo tres llaves foraneas hacia clients: las dos de Cobros (cobros y cobro_config, en el esquema y en la 038) y la de cuentas (046, SET NULL): el DELETE de clientes de prueba del plan no puede chocar con otra (cotizaciones, conduces y facturas guardan client_id sin FK)',
+    count($s8SqlTenant) > 20 && $s8FkPorArchivo === ['tenant_schema.sql' => 3, '038_cobros.sql' => 2, '046_cuentas.sql' => 1], $s8FkPorArchivo);
 
 $s8Rechazo = $s8Con(['m036' => false]);
 wa_chk('express_plan: es [] cuando la evaluacion trae algun rechazo, aunque lo demas se pueda corregir',

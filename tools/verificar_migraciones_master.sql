@@ -20,7 +20,7 @@
 -- La 017 (edicion 'ambas') solo amplia el ENUM de tenants.edicion: su fila dice
 -- APLICADA cuando el tipo de la columna ya trae el valor 'ambas'. Necesita la 015.
 -- La 016 sigue reservada para el plan ITBIS (no esta escrita): no tiene fila aqui.
--- La 020 (permiso cobros al rol user) son solo datos: no tiene fila. La 021 (Cobros de la plataforma a sus
+-- La 020 (permiso cobros al rol user) y la 029 (permisos de cuentas por cobrar y por pagar) son solo datos: no tienen fila. La 021 (Cobros de la plataforma a sus
 -- tenants) crea cuatro tablas: su fila dice APLICADA con las cuatro y la UNIQUE uk_cobros_cliente_periodo.
 -- La 022 (tenants que no son clientes) crea la tabla cobro_excluidos: su fila dice APLICADA con la tabla.
 -- La 023 (empresas de un grupo que no pagan la mensualidad) crea la tabla cobro_sin_pago: su fila dice APLICADA con la tabla.

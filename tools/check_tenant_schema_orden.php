@@ -325,6 +325,65 @@ $columnas = [
         'id'     => '/^TINYINT NOT NULL\b/i',
         'ultimo' => '/^INT UNSIGNED NOT NULL DEFAULT 0\b/i',
     ],
+    // 046: cuentas por cobrar y por pagar (una cuenta por documento) y la condicion de pago.
+    'cuentas_config' => [
+        'id'             => '/^TINYINT UNSIGNED NOT NULL\b/i',
+        'fecha_arranque' => '/^DATE NOT NULL\b/i',
+        'user_id'        => '/^INT\(11\) NULL\b/i',
+        'updated_at'     => '/^DATETIME NOT NULL\b/i',
+    ],
+    'cuentas' => [
+        'id'                => '/^INT\(11\) NOT NULL AUTO_INCREMENT\b/i',
+        'tipo'              => "/^ENUM\('cobrar','pagar'\) NOT NULL\b/i",
+        'origen'            => "/^ENUM\('factura','gasto','recibido','saldo'\) NOT NULL\b/i",
+        'factura_id'        => '/^INT\(11\) NULL\b/i',
+        'gasto_id'          => '/^INT\(11\) NULL\b/i',
+        'recibido_id'       => '/^INT\(11\) NULL\b/i',
+        'clave_compra'      => '/^VARCHAR\(40\) NULL\b/i',
+        'client_id'         => '/^INT\(11\) NULL\b/i',
+        'tercero_nombre'    => '/^VARCHAR\(255\) NOT NULL\b/i',
+        'tercero_rnc'       => '/^VARCHAR\(20\) NULL\b/i',
+        'documento'         => '/^VARCHAR\(40\) NOT NULL\b/i',
+        'tipo_documento'    => '/^VARCHAR\(10\) NOT NULL\b/i',
+        'fecha'             => '/^DATE NOT NULL\b/i',
+        'fecha_vencimiento' => '/^DATE NOT NULL\b/i',
+        'monto'             => '/^DECIMAL\(18,2\) NOT NULL\b/i',
+        'abonado'           => '/^DECIMAL\(18,2\) NOT NULL DEFAULT 0\.00\b/i',
+        'aviso'             => '/^VARCHAR\(255\) NULL\b/i',
+        'anulada_at'        => '/^DATETIME NULL\b/i',
+        'anulada_motivo'    => '/^VARCHAR\(255\) NULL\b/i',
+        'idempotency_key'   => '/^CHAR\(36\) NULL\b/i',
+        'user_id'           => '/^INT\(11\) NULL\b/i',
+        'created_at'        => '/^DATETIME NOT NULL\b/i',
+        'updated_at'        => '/^DATETIME NOT NULL\b/i',
+    ],
+    'cuenta_abonos' => [
+        'id'               => '/^INT\(11\) NOT NULL AUTO_INCREMENT\b/i',
+        'cuenta_id'        => '/^INT\(11\) NOT NULL\b/i',
+        'monto'            => '/^DECIMAL\(18,2\) NOT NULL\b/i',
+        'fecha'            => '/^DATE NOT NULL\b/i',
+        'metodo'           => "/^ENUM\('efectivo','transferencia','cheque','tarjeta','retencion','nota_credito'\) NOT NULL\b/i",
+        'observaciones'    => '/^VARCHAR\(255\) NULL\b/i',
+        'automatico'       => '/^TINYINT\(1\) NOT NULL DEFAULT 0\b/i',
+        'nota_ref'         => '/^VARCHAR\(40\) NULL\b/i',
+        'nota_ncf'         => '/^VARCHAR\(19\) NULL\b/i',
+        'idempotency_key'  => '/^CHAR\(36\) NULL\b/i',
+        'anulado_at'       => '/^DATETIME NULL\b/i',
+        'motivo_anulacion' => '/^VARCHAR\(255\) NULL\b/i',
+        'anulado_por'      => '/^INT\(11\) NULL\b/i',
+        'user_id'          => '/^INT\(11\) NULL\b/i',
+        'created_at'       => '/^DATETIME NOT NULL\b/i',
+    ],
+    'gastos' => [
+        'tipo_pago'         => '/^TINYINT NOT NULL DEFAULT 1\b/i',
+        'fecha_limite_pago' => '/^DATE NULL\b/i',
+    ],
+    'ecf_recibidos' => [
+        'tipo_pago'         => '/^TINYINT NULL\b/i',
+        'fecha_limite_pago' => '/^DATE NULL\b/i',
+        'ncf_modificado'    => '/^VARCHAR\(19\) NULL\b/i',
+        'monto_neto'        => '/^DECIMAL\(18,2\) NULL\b/i',
+    ],
 ];
 foreach ($columnas as $tabla => $cols) {
     $chk("tabla {$tabla} existe", isset($porNombre[$tabla]));
@@ -366,6 +425,28 @@ $indices = [
     // Una sola fila (id = 1): el INSERT IGNORE de la siembra depende de esta PK.
     'conduce_secuencia' => [
         'PRIMARY KEY (id)',
+    ],
+    'cuentas_config' => [
+        'PRIMARY KEY (id)',
+    ],
+    'cuentas' => [
+        'UNIQUE KEY uk_cuentas_factura (factura_id)',
+        'UNIQUE KEY uk_cuentas_gasto (gasto_id)',
+        'UNIQUE KEY uk_cuentas_recibido (recibido_id)',
+        'UNIQUE KEY uk_cuentas_clave (clave_compra)',
+        'UNIQUE KEY uk_cuentas_idem (idempotency_key)',
+        'KEY idx_cuentas_lista (tipo, anulada_at, fecha_vencimiento)',
+        'KEY idx_cuentas_client (client_id)',
+        'CONSTRAINT cuentas_factura_fk FOREIGN KEY (factura_id) REFERENCES facturas (id) ON DELETE SET NULL',
+        'CONSTRAINT cuentas_gasto_fk FOREIGN KEY (gasto_id) REFERENCES gastos (id) ON DELETE SET NULL',
+        'CONSTRAINT cuentas_recibido_fk FOREIGN KEY (recibido_id) REFERENCES ecf_recibidos (id) ON DELETE SET NULL',
+        'CONSTRAINT cuentas_client_fk FOREIGN KEY (client_id) REFERENCES clients (id) ON DELETE SET NULL',
+    ],
+    'cuenta_abonos' => [
+        'UNIQUE KEY uk_abono_idem (idempotency_key)',
+        'UNIQUE KEY uk_abono_nota (nota_ref)',
+        'KEY idx_abono_cuenta (cuenta_id, anulado_at)',
+        'CONSTRAINT abono_cuenta_fk FOREIGN KEY (cuenta_id) REFERENCES cuentas (id)',
     ],
 ];
 foreach ($indices as $tabla => $lst) {
@@ -1020,6 +1101,125 @@ $chk('verificador: la fila 045 pide las cuatro columnas de factura_ajustes y su 
         . "AND COLUMN_NAME IN \('id', 'factura_id', 'concepto', 'monto'\)\) = 4\s+"
         . "AND \(SELECT COUNT\(\*\) FROM information_schema\.STATISTICS\s+WHERE TABLE_SCHEMA = DATABASE\(\) AND TABLE_NAME = 'factura_ajustes' "
         . "AND INDEX_NAME = 'uk_factura_ajuste'\) > 0/", $verificador) === 1);
+
+echo "\n== Migracion 046 (cuentas por cobrar y por pagar) ==\n";
+// Tres tablas nuevas y la condicion de pago en gastos y ecf_recibidos. Puerta de despliegue: el registro de compras
+// nombra gastos.tipo_pago, asi que va en TODAS las bases antes de subir la API.
+$ruta046 = $raiz . '/db/migrations/046_cuentas.sql';
+$hay046 = is_file($ruta046);
+$chk('existe db/migrations/046_cuentas.sql', $hay046);
+$mig046 = $hay046 ? sinComentarios((string) file_get_contents($ruta046)) : '';
+foreach (['uk_cuentas_factura', 'uk_cuentas_gasto', 'uk_cuentas_recibido', 'uk_cuentas_clave', 'uk_cuentas_idem', 'idx_cuentas_lista',
+    'idx_cuentas_client', 'cuentas_factura_fk', 'cuentas_gasto_fk', 'cuentas_recibido_fk', 'cuentas_client_fk', 'uk_abono_idem',
+    'uk_abono_nota', 'idx_abono_cuenta', 'abono_cuenta_fk'] as $nombre) {
+    $chk("046 nombra {$nombre}", $mig046 !== '' && preg_match('/\b' . $nombre . '\b/', $mig046) === 1);
+}
+preg_match_all('/^\s*PREPARE\s+(\w+)\s+FROM\s+(@\w+)\s*;/mi', $mig046, $prep046);
+preg_match_all('/^\s*EXECUTE\s+(\w+)\s*;/mi', $mig046, $exec046);
+preg_match_all('/^\s*DEALLOCATE\s+PREPARE\s+(\w+)\s*;/mi', $mig046, $deal046);
+$chk('046: cada PREPARE tiene su EXECUTE y su DEALLOCATE (' . count($prep046[1]) . ' sentencias)',
+    $prep046[1] !== [] && $prep046[1] === $exec046[1] && $prep046[1] === $deal046[1]);
+$chk('046: ningun nombre de sentencia preparada se repite', count($prep046[1]) === count(array_unique($prep046[1])));
+$sent046 = sentencias($mig046);
+$chk('046: la primera sentencia es SET @db := DATABASE() y la segunda la guardia (nombra facturas y ALTO_elige_la_base_de_la_empresa_en_el_panel)',
+    count($sent046) > 2
+    && $plano045($sent046[0]) === 'SET @db := DATABASE()'
+    && str_starts_with($plano045($sent046[1]), 'SET @guardia := IF(')
+    && str_contains($sent046[1], '.facturas LIMIT 1') && str_contains($sent046[1], 'ALTO_elige_la_base_de_la_empresa_en_el_panel'));
+$selects046 = array_keys(array_filter($sent046, static fn(string $s): bool => stripos(ltrim($s), 'SELECT') === 0));
+$ultima046 = $sent046 === [] ? '' : $sent046[count($sent046) - 1];
+$chk('046: el unico SELECT de nivel superior es el ultimo y devuelve base, tablas, columnas y todo_ok',
+    $sent046 !== [] && $selects046 === [count($sent046) - 1]
+    && str_contains($ultima046, '@db AS base') && str_contains($ultima046, 'AS tablas')
+    && str_contains($ultima046, 'AS columnas') && str_contains($ultima046, 'AS todo_ok'));
+$chk('046: ninguna sentencia de nivel superior es UPDATE, DELETE, ALTER, DROP, TRUNCATE ni INSERT (lo que cambia va en SQL armado)',
+    $hay046 && array_filter($sent046, static fn(string $s): bool => preg_match('/^(UPDATE|DELETE|ALTER|DROP|TRUNCATE|INSERT)\b/i', ltrim($s)) === 1) === []);
+$ejemplo046 = [
+    '@db'                 => 'tenant',
+    '@tipo_factura_id'    => 'int(11)',
+    '@tipo_gasto_id'      => 'int(11)',
+    '@tipo_recibido_id'   => 'int(11)',
+    '@tipo_client_id'     => 'int(11)',
+    '@crear_config'       => '1',
+    '@crear_cuentas'      => '1',
+    '@crear_abonos'       => '1',
+    '@falta_gasto_tipo'   => '1',
+    '@falta_gasto_limite' => '1',
+    '@falta_rec_tipo'     => '1',
+    '@falta_rec_limite'   => '1',
+    '@falta_rec_ncf'      => '1',
+    '@falta_rec_neto'     => '1',
+];
+$dinamicos046 = armarDinamicos($mig046, $ejemplo046);
+$chk('046: cada @sql_* se prepara una vez (' . count($dinamicos046) . ' sentencias dinamicas, mas la guardia)',
+    count($dinamicos046) === 9 && array_column($dinamicos046, 'variable') === array_values(array_diff($prep046[2], ['@guardia'])));
+$tablas046 = [];
+foreach ($dinamicos046 as $d) {
+    $ok = $d['desconocida'] === null
+        && ($ejemplo046[$d['guarda']] ?? null) === $d['valor']
+        && preg_match('/^(CREATE TABLE IF NOT EXISTS `tenant`\.(cuentas_config|cuentas|cuenta_abonos) \(|ALTER TABLE `tenant`\.(gastos|ecf_recibidos) ADD COLUMN )/', $d['sql']) === 1
+        && preg_match('/REFERENCES (?!`tenant`\.)/', $d['sql']) === 0
+        && balanceado($d['sql']);
+    $chk("046: {$d['variable']} arma un CREATE TABLE o ADD COLUMN valido (guarda {$d['guarda']} = {$d['valor']})"
+        . ($d['desconocida'] !== null ? " (variable sin ejemplo: {$d['desconocida']})" : ''), $ok);
+    if ($mostrar) {
+        echo "         {$d['sql']}\n";
+    }
+    foreach (tablas(str_replace('`tenant`.', '', $d['sql'])) as $t) {
+        $tablas046[$t['nombre']] = $t['elementos'];
+    }
+}
+// Lo que crea la 046 y lo que crea el snapshot deben ser las mismas tablas.
+foreach (['cuentas_config', 'cuentas', 'cuenta_abonos'] as $tabla) {
+    $de046 = array_map('strtoupper', $tablas046[$tabla] ?? []);
+    $deSnapshot046 = array_map('strtoupper', $porNombre[$tabla] ?? []);
+    $distinto046 = '';
+    foreach (array_keys($de046 + $deSnapshot046) as $i) {
+        if (($de046[$i] ?? '') !== ($deSnapshot046[$i] ?? '')) {
+            $distinto046 = ' (046: ' . ($de046[$i] ?? 'nada') . ' | snapshot: ' . ($deSnapshot046[$i] ?? 'nada') . ')';
+            break;
+        }
+    }
+    $chk("046: {$tabla} queda igual que en el snapshot{$distinto046}", $de046 !== [] && $distinto046 === '');
+}
+// Las columnas que agrega, con el mismo tipo que en el snapshot.
+foreach ([
+    'gastos' => ['tipo_pago', 'fecha_limite_pago'],
+    'ecf_recibidos' => ['tipo_pago', 'fecha_limite_pago', 'ncf_modificado', 'monto_neto'],
+] as $tabla => $nuevas) {
+    foreach ($nuevas as $col) {
+        $deSnap = definicion($porNombre[$tabla] ?? [], $col);
+        $deSnap = $deSnap === null ? null : strtoupper((string) preg_replace("/ COMMENT '.*$/i", '', $deSnap));
+        $enMig = null;
+        foreach ($dinamicos046 as $d) {
+            if (preg_match('/^ALTER TABLE `tenant`\.' . $tabla . ' ADD COLUMN ' . $col . ' (.+)$/', trim($d['sql']), $m)) {
+                $enMig = strtoupper((string) preg_replace("/ COMMENT '.*$/i", '', trim($m[1])));
+            }
+        }
+        $chk("046: {$tabla}.{$col} igual que en el snapshot", $deSnap !== null && $enMig === $deSnap);
+    }
+}
+$chk('verificador: la fila 046 pide las tres tablas y las seis columnas',
+    preg_match("/SELECT '046', '046_cuentas\.sql',\s*'[^']*',\s*"
+        . "\(SELECT COUNT\(\*\) FROM information_schema\.TABLES\s+WHERE TABLE_SCHEMA = DATABASE\(\) AND TABLE_NAME IN \('cuentas_config', 'cuentas', 'cuenta_abonos'\)\) = 3\s+"
+        . "AND \(SELECT COUNT\(\*\) FROM information_schema\.COLUMNS\s+WHERE TABLE_SCHEMA = DATABASE\(\)\s+"
+        . "AND \(\(TABLE_NAME = 'gastos' AND COLUMN_NAME IN \('tipo_pago', 'fecha_limite_pago'\)\)\s+"
+        . "OR \(TABLE_NAME = 'ecf_recibidos' AND COLUMN_NAME IN \('tipo_pago', 'fecha_limite_pago', 'ncf_modificado', 'monto_neto'\)\)\)\) = 6/", $verificador) === 1);
+
+echo "\n== Master 029 (permisos de cuentas) ==\n";
+$rutaM029 = $raiz . '/db/master_migrations/029_cuentas_permisos.sql';
+$hayM029 = is_file($rutaM029);
+$chk('existe db/master_migrations/029_cuentas_permisos.sql', $hayM029);
+$m029 = $hayM029 ? sinComentarios((string) file_get_contents($rutaM029)) : '';
+$sentM029 = sentencias($m029);
+$chk('master 029: SET @db primero, guardia sobre tenants despues y el resultado armado (ningun SELECT de nivel superior)',
+    count($sentM029) > 2 && $plano045($sentM029[0]) === 'SET @db := DATABASE()' && str_contains($sentM029[1], '.tenants LIMIT 1')
+    && array_keys(array_filter($sentM029, static fn(string $s): bool => stripos(ltrim($s), 'SELECT') === 0)) === [] );
+$chk('master 029: inserta cuentas-cobrar y cuentas-pagar al rol user de las empresas app, sin duplicar',
+    str_contains($m029, "''cuentas-cobrar''") && str_contains($m029, "''cuentas-pagar''") && str_contains($m029, "t.tipo = ''app''")
+    && str_contains($m029, "r.name = ''user''") && str_contains($m029, 'NOT EXISTS'));
+$chk('verificador del master: la 029 no tiene fila (es solo datos)',
+    !str_contains((string) file_get_contents($rutaVerificadorMaster), "'029'"));
 
 printf("\n%d/%d OK\n", $total - $fallos, $total);
 exit($fallos === 0 ? 0 : 1);
