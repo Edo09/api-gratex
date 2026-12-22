@@ -87,4 +87,214 @@ wa_chk('monto igual a lo abonado sí; sin abonos todo sí', $p(['monto_c' => 400
 wa_chk('el mensaje nombra la factura en Por cobrar o la compra en Por pagar', str_contains((string) $p(['tipo_pago' => 1], 1), 'factura') && str_contains((string) $p(['tipo_pago' => 1], 1), 'Por cobrar')
     && str_contains((string) $p(['tipo_pago' => 1], 1, true), 'compra') && str_contains((string) $p(['tipo_pago' => 1], 1, true), 'Por pagar'));
 
+if (!extension_loaded('pdo_sqlite')) {
+    echo "\n(SALTADA: las partes con base — pdo_sqlite no esta activo; corre con -d extension=pdo_sqlite)\n";
+    wa_fin();
+}
+
+require_once __DIR__ . '/../src/Utils/Cuentas/CuentaSincronizador.php';
+
+// ===========================================================================
+// Ayudas de las partes con base
+// ===========================================================================
+const CC_AHORA = '2026-12-22 10:00:00';
+
+/** Base con la fecha de arranque puesta. */
+function cc_base(string $arranque = '2026-12-01', ?PDO $pdo = null): PDO
+{
+    $db = cuentas_base($pdo);
+    cuentas_insertar($db, 'cuentas_config', ['id' => 1, 'fecha_arranque' => $arranque, 'updated_at' => CC_AHORA]);
+    return $db;
+}
+
+function cc_sincro(PDO $db): CuentaSincronizador
+{
+    return new CuentaSincronizador($db, 'ecf', static fn(): string => CC_AHORA);
+}
+
+function cc_cliente(PDO $db): int
+{
+    return cuentas_insertar($db, 'clients', ['email' => 'a@b.do', 'client_name' => 'Ana', 'company_name' => 'ACME SRL',
+        'razon_social' => 'ACME Dominicana SRL', 'rnc' => '101010101', 'phone_number' => '8095550000']);
+}
+
+/** Una factura simple a credito (B01). */
+function cc_simple(PDO $db, array $cambios = []): int
+{
+    static $n = 0;
+    $n++;
+    return cuentas_factura($db, array_merge(['tipo_ecf' => null, 'e_ncf' => null, 'ambiente_dgii' => null, 'estado_dgii' => 'PENDIENTE',
+        'xml_firmado' => null, 'NCF' => sprintf('B01%08d', $n), 'total' => '5000.00', 'client_name' => 'Pérez'], $cambios));
+}
+
+/** La cuenta de un documento ($columna: factura_id, gasto_id o recibido_id) o null. */
+function cc_cuenta(PDO $db, string $columna, int $id): ?array
+{
+    $filas = cuentas_filas($db, 'cuentas', "{$columna} = {$id}");
+    return $filas[0] ?? null;
+}
+
+function cc_c(?array $fila, string $col): ?int
+{
+    return $fila === null ? null : CobroReglas::centavosDb($fila[$col]);
+}
+
+/** Un abono puesto a mano en la base, como los que deja el modelo (manual) o las notas (automatico). */
+function cc_abono(PDO $db, int $cuentaId, string $monto, array $cambios = []): int
+{
+    $id = cuentas_insertar($db, 'cuenta_abonos', array_merge(['cuenta_id' => $cuentaId, 'monto' => $monto, 'fecha' => '2026-12-10',
+        'metodo' => 'efectivo', 'automatico' => 0, 'created_at' => CC_AHORA], $cambios));
+    $db->exec("UPDATE cuentas SET abonado = (SELECT COALESCE(SUM(monto), 0) FROM cuenta_abonos WHERE cuenta_id = {$cuentaId} AND anulado_at IS NULL) WHERE id = {$cuentaId}");
+    return $id;
+}
+
+// ===========================================================================
+// Parte 2 — Sincronizacion por cobrar
+// ===========================================================================
+echo "\n== Parte 2: sincronización por cobrar ==\n";
+$db = cuentas_base();
+cuentas_factura($db);
+cc_sincro($db)->sincronizar();
+wa_chk('sin fecha de arranque no crea cuentas', cuentas_filas($db) === []);
+
+$db = cc_base();
+$cli = cc_cliente($db);
+$e31 = cuentas_factura($db, ['client_id' => $cli, 'client_name' => 'ACME', 'e_ncf' => 'E310000000001',
+    'xml_firmado' => cuentas_xml(11800, ['isr_retenido' => 500, 'tipo_pago' => 2, 'fecha_limite' => '15-01-2027'])]);
+$simple = cc_simple($db);
+cuentas_insertar($db, 'factura_ajustes', ['factura_id' => $simple, 'concepto' => 'retencion_isr', 'monto' => '250.00']);
+cuentas_insertar($db, 'factura_ajustes', ['factura_id' => $simple, 'concepto' => 'abono', 'monto' => '1000.00']);
+cuentas_factura($db, ['tipo_pago' => 1]);
+cuentas_factura($db, ['estado_dgii' => 'RECHAZADO']);
+cuentas_factura($db, ['ambiente_dgii' => 'certecf']);
+cuentas_factura($db, ['date' => '2026-11-30 23:59:59']);
+cuentas_factura($db, ['tipo_ecf' => '34', 'e_ncf' => 'E340000000001']);
+cc_sincro($db)->sincronizar();
+$todas = cuentas_filas($db);
+$a = cc_cuenta($db, 'factura_id', $e31);
+$b = cc_cuenta($db, 'factura_id', $simple);
+wa_chk('dos cuentas: el e-CF y la simple (ni contado, ni rechazada, ni certecf, ni antes del arranque, ni E34)', count($todas) === 2 && $a !== null && $b !== null, $todas);
+wa_chk('e-CF: neto del XML, FechaLimitePago y los datos de la ficha', cc_c($a, 'monto') === 1130000 && $a['fecha_vencimiento'] === '2027-01-15' && $a['fecha'] === '2026-12-05'
+    && (int) $a['client_id'] === $cli && $a['tercero_nombre'] === 'ACME Dominicana SRL' && $a['tercero_rnc'] === '101010101'
+    && $a['documento'] === 'E310000000001' && $a['tipo_documento'] === 'E31' && $a['tipo'] === 'cobrar' && $a['origen'] === 'factura' && $a['clave_compra'] === null, $a);
+wa_chk('simple: total − retención − abono y vence a los 30 días', cc_c($b, 'monto') === 375000 && $b['fecha_vencimiento'] === '2027-01-04'
+    && str_starts_with($b['documento'], 'B01') && $b['tipo_documento'] === 'Factura' && $b['tercero_nombre'] === 'Pérez' && $b['client_id'] === null, $b);
+cc_sincro($db)->sincronizar();
+wa_chk('repetir no duplica ni reescribe', cuentas_filas($db) === $todas, cuentas_filas($db));
+
+$db->exec("UPDATE facturas SET estado_dgii = 'RECHAZADO' WHERE id = {$e31}");
+cc_sincro($db)->sincronizar();
+$a = cc_cuenta($db, 'factura_id', $e31);
+wa_chk('el e-CF pasa a RECHAZADO: anulada con motivo', $a['anulada_at'] !== null && str_contains((string) $a['anulada_motivo'], 'DGII'), $a);
+$db->exec("UPDATE facturas SET estado_dgii = 'ACEPTADO' WHERE id = {$e31}");
+cc_sincro($db)->sincronizar();
+$a = cc_cuenta($db, 'factura_id', $e31);
+wa_chk('vuelve a ACEPTADO: revive', $a['anulada_at'] === null && $a['anulada_motivo'] === null && cc_c($a, 'monto') === 1130000, $a);
+
+$db = cc_base();
+$vieja = cuentas_factura($db, ['e_ncf' => 'E310000000002']);
+cc_sincro($db)->sincronizar();
+$db->exec("UPDATE facturas SET estado_dgii = 'RECHAZADO_ARCHIVADO', e_ncf = NULL WHERE id = {$vieja}");
+$nueva = cuentas_factura($db, ['e_ncf' => 'E310000000002']);
+cc_sincro($db)->sincronizar();
+$abiertas = cuentas_filas($db, 'cuentas', 'anulada_at IS NULL');
+wa_chk('reenvío: una sola cuenta abierta, la de la fila nueva', count($abiertas) === 1 && (int) $abiertas[0]['factura_id'] === $nueva, cuentas_filas($db));
+
+$db = cc_base();
+$s1 = cc_simple($db);
+$s2 = cc_simple($db);
+cc_sincro($db)->sincronizar();
+$idS2 = (int) cc_cuenta($db, 'factura_id', $s2)['id'];
+cc_abono($db, $idS2, '100.00', ['anulado_at' => CC_AHORA, 'motivo_anulacion' => 'error']);
+$db->exec("DELETE FROM facturas WHERE id IN ({$s1}, {$s2})");
+cc_sincro($db)->sincronizar();
+$quedan = cuentas_filas($db);
+wa_chk('simple borrada: sin abonos se borra; con un abono anulado queda anulada', count($quedan) === 1 && (int) $quedan[0]['id'] === $idS2
+    && $quedan[0]['anulada_at'] !== null && $quedan[0]['factura_id'] === null, $quedan);
+
+$db = cc_base();
+$s1 = cc_simple($db);
+$s2 = cc_simple($db);
+cc_sincro($db)->sincronizar();
+$db->exec("UPDATE facturas SET tipo_pago = 1 WHERE id = {$s1}");
+$db->exec("UPDATE facturas SET total = '9000.00', dias_credito = 15 WHERE id = {$s2}");
+cc_sincro($db)->sincronizar();
+$b = cc_cuenta($db, 'factura_id', $s2);
+wa_chk('pasa a contado sin abonos: la cuenta se borra', cc_cuenta($db, 'factura_id', $s1) === null && count(cuentas_filas($db)) === 1);
+wa_chk('cambian total y plazo: se actualizan monto y vencimiento', cc_c($b, 'monto') === 900000 && $b['fecha_vencimiento'] === '2026-12-20', $b);
+$db->exec("UPDATE facturas SET total = '8000.00' WHERE id = {$s2}");
+cc_sincro($db)->revisarCuenta((int) $b['id']);
+wa_chk('revisarCuenta pone al día esa cuenta', cc_c(cc_cuenta($db, 'factura_id', $s2), 'monto') === 800000);
+$db->exec("DELETE FROM facturas WHERE id = {$s2}");
+cc_sincro($db)->revisarCuenta((int) $b['id']);
+wa_chk('revisarCuenta borra la de un documento borrado sin abonos', cuentas_filas($db) === []);
+
+$db = cc_base();
+$cli = cc_cliente($db);
+$f = cuentas_factura($db, ['client_id' => $cli, 'client_name' => 'ACME']);
+cc_sincro($db)->sincronizar();
+$db->exec("DELETE FROM clients WHERE id = {$cli}");
+cc_sincro($db)->sincronizar();
+$a = cc_cuenta($db, 'factura_id', $f);
+wa_chk('cliente borrado (Review Focus 2): sin error, client_id NULL y el nombre de la factura', $a !== null && $a['client_id'] === null && $a['tercero_nombre'] === 'ACME'
+    && $a['tercero_rnc'] === null && $a['anulada_at'] === null, $a);
+
+$db = cc_base();
+$pos = cuentas_factura($db, ['estado_dgii' => 'PENDIENTE_ENVIO', 'pos_idempotency_key' => '11111111-1111-4111-8111-111111111111']);
+$web = cuentas_factura($db, ['estado_dgii' => 'PENDIENTE_ENVIO']);
+cc_sincro($db)->sincronizar();
+wa_chk('en vuelo: la venta del POS tiene cuenta y la otra no', cc_cuenta($db, 'factura_id', $pos) !== null && cc_cuenta($db, 'factura_id', $web) === null);
+
+$db = cc_base();
+$e = cuentas_factura($db, ['e_ncf' => 'E310000000003']);
+cc_sincro($db)->sincronizar();
+$idA = (int) cc_cuenta($db, 'factura_id', $e)['id'];
+$auto = cc_abono($db, $idA, '100.00', ['metodo' => 'nota_credito', 'automatico' => 1, 'nota_ref' => 'factura:999', 'nota_ncf' => 'E340000000009']);
+$manual = cc_abono($db, $idA, '200.00');
+$db->exec("UPDATE facturas SET estado_dgii = 'ERROR' WHERE id = {$e}");
+cc_sincro($db)->sincronizar();
+$ab = cuentas_filas($db, 'cuenta_abonos', "id = {$auto}")[0];
+$ma = cuentas_filas($db, 'cuenta_abonos', "id = {$manual}")[0];
+wa_chk('anular la cuenta anula sus automáticos (nota_ref NULL) y no los manuales', $ab['anulado_at'] !== null && $ab['nota_ref'] === null && $ab['nota_ncf'] === 'E340000000009'
+    && $ma['anulado_at'] === null && cc_c(cc_cuenta($db, 'factura_id', $e), 'abonado') === 20000, [$ab, $ma]);
+$db = cc_base();
+$e = cuentas_factura($db);
+cc_sincro($db)->sincronizar();
+cc_abono($db, (int) cc_cuenta($db, 'factura_id', $e)['id'], '100.00', ['metodo' => 'nota_credito', 'automatico' => 1, 'nota_ref' => 'factura:998']);
+$db->exec("UPDATE facturas SET tipo_pago = 1 WHERE id = {$e}");
+cc_sincro($db)->sincronizar();
+wa_chk('solo con automáticos se borra junto con ellos', cuentas_filas($db) === [] && cuentas_filas($db, 'cuenta_abonos') === []);
+
+$db = cc_base();
+$db->exec('DROP TABLE factura_ajustes');
+$s = cc_simple($db);
+cc_sincro($db)->sincronizar();
+wa_chk('una base sin factura_ajustes: la simple se cobra por su total', cc_c(cc_cuenta($db, 'factura_id', $s), 'monto') === 500000);
+
+/** Otra sesion crea la misma cuenta justo antes de que esta empiece a insertarla. */
+class CcPdoCarrera extends PDO
+{
+    public ?Closure $antesDeEscribir = null;
+
+    public function beginTransaction(): bool
+    {
+        if ($this->antesDeEscribir !== null) {
+            $hacer = $this->antesDeEscribir;
+            $this->antesDeEscribir = null;
+            $hacer($this);
+        }
+        return parent::beginTransaction();
+    }
+}
+
+$db = cc_base('2026-12-01', new CcPdoCarrera('sqlite::memory:'));
+$f = cuentas_factura($db);
+$db->antesDeEscribir = static function (PDO $db) use ($f): void {
+    cuentas_insertar($db, 'cuentas', ['tipo' => 'cobrar', 'origen' => 'factura', 'factura_id' => $f, 'tercero_nombre' => 'ACME SRL',
+        'documento' => 'E31', 'tipo_documento' => 'E31', 'fecha' => '2026-12-05', 'fecha_vencimiento' => '2027-01-04', 'monto' => '11800.00',
+        'created_at' => CC_AHORA, 'updated_at' => CC_AHORA]);
+};
+cc_sincro($db)->sincronizar();
+wa_chk('dos sesiones a la vez: sin error y una sola cuenta', $db->antesDeEscribir === null && count(cuentas_filas($db)) === 1, cuentas_filas($db));
+
 wa_fin();
