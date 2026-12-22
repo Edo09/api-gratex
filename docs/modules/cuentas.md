@@ -122,7 +122,7 @@ a mano (también anulados) ni saldos iniciales; las cuentas se rehacen.
 ## Pagos a proveedores
 
 `GET /api/cuentas-pagar/pagos` (en `cuentas-cobrar` no existe; permiso `cuentas-pagar`). Consulta: `proveedor_rnc` (con o sin
-guiones) o `proveedor` (nombre, para los que no tienen RNC), `documento` (parte del número), `desde` y `hasta` (inclusive),
+guiones) o `proveedor` (nombre exacto; solo busca entre los que no tienen RNC), `documento` (parte del número), `desde` y `hasta` (inclusive),
 `page`, `pageSize`. `desde` posterior a `hasta` → 422. `data`: `filas`, `totales` (`pagado` y `no_monetario`, en texto),
 `proveedores` (`nombre`, `rnc`: todos los que tienen alguna fila, sin aplicar filtros, por nombre), `pagination`, `arranque`,
 `aviso`. Sincroniza antes de leer. No hay tabla de pagos: la lista se arma al leer.
@@ -179,6 +179,11 @@ Este orden no se cambia:
    completar la subida.
 4. Publicar la web.
 
+Actualización «Pagos» (047), sobre una API que ya tiene cuentas: después de la 047, subir en este orden
+`CuentaReglas.php`, `GastoCondicion.php`, `CuentaSincronizador.php`, `cuentaModel.php`, `cuentasController.php` y
+`gastoModel.php`. Los cuatro últimos usan lo nuevo de los dos primeros: al revés, registrar un gasto o abrir las cuentas
+falla hasta completar la subida.
+
 ## Pruebas
 
 `php -d extension=pdo_sqlite tools/test_cuentas.php` (reglas, sincronización, notas, modelo, protecciones, condición de compra
@@ -189,3 +194,4 @@ y lista de pagos, sobre SQLite en memoria). Con `--fixtures=<carpeta>` escribe l
 - Los bloqueos de fila (`FOR UPDATE`) solo corren en MySQL: las pruebas en SQLite no los ejercen.
 - La lista sincroniza en cada apertura; con muchos documentos a crédito es el primer lugar a mirar si va lenta.
 - Sin estado de cuenta imprimible, envíos automáticos, mora ni saldo a favor.
+- Una compra registrada a crédito cuyo e-CF recibido dice contado no sale en «Por pagar» ni en «Pagos» (manda el e-CF).

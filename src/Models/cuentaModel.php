@@ -360,7 +360,9 @@ class cuentaModel
         if ($q['proveedor_rnc'] !== null && $f['proveedor']['rnc'] !== $q['proveedor_rnc']) {
             return false;
         }
-        if ($q['proveedor'] !== null && mb_strtolower($f['proveedor']['nombre']) !== mb_strtolower($q['proveedor'])) {
+        // Por nombre solo se filtra a quien no tiene RNC: el del mismo nombre con RNC es otro proveedor de la lista.
+        if ($q['proveedor'] !== null
+            && ($f['proveedor']['rnc'] !== null || mb_strtolower($f['proveedor']['nombre']) !== mb_strtolower($q['proveedor']))) {
             return false;
         }
         if ($q['documento'] !== null && !str_contains(mb_strtolower($f['documento']), mb_strtolower($q['documento']))) {

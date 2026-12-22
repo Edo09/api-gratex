@@ -1204,6 +1204,35 @@ wa_chk('controlador: sincroniza antes de listar los pagos', $posPagos !== false 
 $r = cc_modelo(cuentas_base())->pagos(CuentaReglas::validarFiltrosPagos([])[1]);
 wa_chk('sin fecha de arranque: lista vacía', $r[0] === 'success' && $r[1]['filas'] === [] && $r[1]['proveedores'] === []
     && $r[1]['totales'] === ['pagado' => '0.00', 'no_monetario' => '0.00'], $r);
+// Dos «Juan Perez», uno sin RNC (gasto menor) y otro con cédula: el filtro por nombre trae solo al que no tiene RNC.
+$dbJuan = cc_base();
+cuentas_gasto($dbJuan, ['categoria' => 'gastos_menores', 'tipo_gasto' => 'E43', 'ncf' => 'E430000000301', 'rnc_proveedor' => null,
+    'nombre_proveedor' => 'Juan Perez', 'total' => '100.00', 'tipo_pago' => 1, 'es_auto_emision' => 1, 'estado_dgii' => 'ACEPTADO']);
+cc_compra($dbJuan, ['tipo_gasto' => 'E41', 'ncf' => 'E410000000302', 'rnc_proveedor' => '00112345678', 'nombre_proveedor' => 'Juan Perez',
+    'total' => '300.00', 'tipo_pago' => 1, 'es_auto_emision' => 1, 'estado_dgii' => 'ACEPTADO']);
+$x = cc_pagos(cc_modelo($dbJuan), ['proveedor' => 'juan perez']);
+wa_chk('filtrar por un proveedor sin RNC no mezcla al del mismo nombre con RNC', cc_lineas($x['filas']) === ['contado E430000000301 100.00']
+    && $x['totales']['pagado'] === '100.00' && count($x['proveedores']) === 2, $x);
+// Lo que la DGII no aceptó tampoco suma en E43 ni E47, ni con NO_ENCONTRADO, ni en una E41 a crédito pasada a contado.
+$dbRech = cc_base();
+$mRech = cc_modelo($dbRech);
+$propio = ['es_auto_emision' => 1, 'rnc_proveedor' => '00112345678'];
+cuentas_gasto($dbRech, ['categoria' => 'gastos_menores', 'tipo_gasto' => 'E43', 'ncf' => 'E430000000311', 'total' => '10.00', 'tipo_pago' => 1,
+    'estado_dgii' => 'RECHAZADO'] + $propio);
+cc_compra($dbRech, ['tipo_gasto' => 'E47', 'ncf' => 'E470000000312', 'total' => '20.00', 'tipo_pago' => 1, 'estado_dgii' => 'NO_ENCONTRADO'] + $propio);
+$gRech = cc_compra($dbRech, ['tipo_gasto' => 'E41', 'ncf' => 'E410000000313', 'total' => '30.00', 'estado_dgii' => 'RECHAZADO'] + $propio);
+$mRech->sincronizar();
+$p = $mRech->registrarAbono('pagar', (int) cc_cuenta($dbRech, 'gasto_id', $gRech)['id'], cc_datos(3000, ['fecha' => '2026-12-10']), 1);
+$mRech->anularAbono('pagar', $p[1]['abono']['id'], null, 1);
+$dbRech->exec("UPDATE gastos SET tipo_pago = 1, fecha_limite_pago = NULL WHERE id = {$gRech}");
+$mRech->sincronizar();
+$x = cc_pagos($mRech);
+wa_chk('nada de lo no aceptado suma: E43, E47 no encontrada y una E41 a crédito pasada a contado', cc_lineas($x['filas']) === [
+    'abono E410000000313 30.00 anulado (Cuenta anulada)',
+    'contado E410000000313 30.00 anulado (La DGII no la aceptó)',
+    'contado E430000000311 10.00 anulado (La DGII no la aceptó)',
+    'contado E470000000312 20.00 anulado (La DGII no la aceptó)',
+] && $x['totales'] === ['pagado' => '0.00', 'no_monetario' => '0.00'], $x);
 $sin047 = cc_base();
 cc_compra($sin047, ['tipo_pago' => 1]);
 $sin047->exec('ALTER TABLE gastos DROP COLUMN metodo_pago');
