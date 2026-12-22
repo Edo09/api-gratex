@@ -40,12 +40,13 @@ No salen los abonos automáticos (las notas de crédito que el sistema aplica so
 
 - Un abono anulado, o de una cuenta anulada, se ve tachado y no suma (lo de una cuenta anulada se vuelve a registrar en la
   cuenta nueva: sumar los dos lo contaría doble).
+- Una compra E41 o E47 que la DGII no aceptó sale tachada y no suma (si se registró otra vez, contarla la pagaría dos veces).
 - Totales del filtro completo, no de la página: «Pagado» (efectivo, transferencia, cheque, tarjeta y contado sin forma) y
   aparte «Retenciones y notas de crédito», que saldan sin que salga dinero.
-- Filtros: proveedor (por su RNC, o por nombre si no tiene), factura (parte del NCF o número) y fecha **del pago** desde/hasta.
-  Orden: lo más reciente primero.
-- **Registrar pago:** proveedor → sus facturas pendientes con saldo → una → el formulario de abono de siempre (monto, fecha,
-  cómo, observaciones). Cada pago va a una factura.
+- Filtros: proveedor (una lista con los que tienen pagos; se compara por RNC, o por nombre si no tiene), factura (parte del
+  NCF o número) y fecha **del pago** desde/hasta. Orden: lo más reciente primero.
+- **Registrar pago:** se escribe el proveedor (o el número de factura) → salen sus facturas pendientes con saldo → una → el
+  formulario de abono de siempre (monto, fecha, cómo, observaciones). Cada pago va a una factura.
 - **Anular:** desde la lista, con motivo, como en el detalle de la cuenta. Una compra de contado no se anula ahí: se le
   cambia la condición en Compras.
 - Sin fecha de arranque la pantalla la pide, igual que «Por pagar».

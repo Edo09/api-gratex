@@ -24,17 +24,19 @@
 
 ## Review Focus
 
-1. Compra de contado cuyo e-CF llegó a crédito (mismo RNC y NCF): se debe; no sale como pagada. (Tarea 2)
-2. El mismo proveedor con guiones en la compra y sin ellos en la cuenta: el filtro y el descarte lo reconocen. (Tarea 2)
+1. Una E41 o E47 que la DGII no aceptó y se registró otra vez: la rechazada (también si se pasó a contado) sale tachada y no suma. (Tarea 2)
+2. Compra de contado cuyo e-CF llegó a crédito (mismo RNC y NCF): se debe; no sale como pagada. (Tarea 2)
 3. Una base sin la 047: registrar, emitir y cambiar la condición funcionan como hoy. (Tarea 1)
-4. Una E34 (nota de crédito, «contado» por defecto) no sale como pago. (Tarea 2)
-5. Un pago hecho en una cuenta que después quedó anulada y se volvió a registrar no suma dos veces. (Tarea 2)
+4. Un pago hecho en una cuenta que después quedó anulada y se volvió a registrar no suma dos veces. (Tarea 2)
+5. Un proveedor que solo llegó por e-CF recibido (no está en el catálogo): se puede filtrar y pagarle. (Tareas 2, 4 y 5)
 
 ## Decisiones tomadas al planificar (revísalas)
 
 1. Las compras de contado salen desde la fecha de arranque, como las cuentas: antes de ella «contado» era el valor por defecto y no dice si se pagó.
 2. Lo pagado a una cuenta anulada se ve tachado y no suma.
 3. Una compra marcada a crédito cuyo e-CF recibido dice contado no sale en ningún lado (hoy tampoco sale en «Por pagar»).
+4. Una E41 o E47 que la DGII no aceptó sale tachada y no suma.
+5. La lista de proveedores del filtro sale de los pagos, y «Registrar pago» busca entre las facturas pendientes (por proveedor o número): así salen también los que no están en el catálogo.
 
 ---
 
@@ -50,7 +52,7 @@
 **Interfaces:**
 - Produces: `GastoCondicion::METODOS_CONTADO = ['efectivo', 'transferencia', 'cheque', 'tarjeta']`
 - Produces: `GastoCondicion::leer()` agrega `'metodo_pago' => ?string` a su resultado (a crédito siempre `null`; contado sin método: `null`)
-- Produces: `GastoCondicion::guardarMetodo(PDO $db, int $gastoId, ?string $metodo): void` — UPDATE aparte; si la columna no existe, lo anota en `error_log` y sigue; cualquier otro error se relanza
+- Produces: `GastoCondicion::guardarMetodo(PDO $db, int $gastoId, ?string $metodo): void` — UPDATE aparte; si la columna no existe, lo anota en `error_log` y sigue; cualquier otro error se relanza (quien lo llama después de guardar la compra lo anota y no la devuelve como error)
 
 - [ ] **Step 1: Pruebas que fallan** (parte de la condición en `tools/test_cuentas.php`; las aserciones que comparan el arreglo de `leer` completo ganan la clave nueva)
 
@@ -60,10 +62,10 @@ $leer(['tipo_pago' => 1])[1]['metodo_pago'] === null
 $leer(['tipo_pago' => 1, 'metodo_pago' => 'retencion']) === ['error', CuentaReglas::MSG_METODO, 422]
 $leer(['tipo_pago' => 2, 'metodo_pago' => 'cheque'])[1]['metodo_pago'] === null
 ```
-Más: `cambiar` contado→contado guarda `cheque`; contado→crédito deja `metodo_pago` en NULL; con `ALTER TABLE gastos DROP COLUMN metodo_pago`, `guardarMetodo` y `cambiar` no lanzan y la condición queda guardada; en la fuente de `persistGasto`, `guardarMetodo(` aparece después del `INSERT INTO gastos`.
+Más: `cambiar` contado→contado guarda `cheque`; contado→crédito deja `metodo_pago` en NULL; con `ALTER TABLE gastos DROP COLUMN metodo_pago`, `guardarMetodo` y `cambiar` no lanzan y la condición queda guardada; en la fuente de `persistGasto`, `guardarMetodo(` aparece después del `commit()`.
 
 - [ ] **Step 2:** Run: `php -d extension=php_pdo_sqlite.dll tools/test_cuentas.php` → las nuevas en `[FALLA]`.
-- [ ] **Step 3: Implementar.** `createGasto` pone `metodo_pago` de la condición en `$g`; `persistGasto` llama a `guardarMetodo` tras el INSERT (así una E41/E47 ya emitida nunca se pierde por una base sin migrar); `cambiar` lo llama con el método nuevo, o `null` a crédito.
+- [ ] **Step 3: Implementar.** `createGasto` pone `metodo_pago` de la condición en `$g`; `persistGasto` llama a `guardarMetodo` después del `commit()`, en su propio `try/catch` que solo anota (una compra ya guardada, o una E41/E47 ya emitida, nunca se devuelve como error por la forma de pago); `cambiar` lo llama con el método nuevo, o `null` a crédito.
 - [ ] **Step 4:** Run: la misma suite → `N de N pruebas OK` (hoy 194).
 - [ ] **Step 5:** `git add` de los seis archivos; `git commit -m "feat(compras): forma de pago de las compras de contado (047)"`
 
@@ -77,12 +79,12 @@ Más: `cambiar` contado→contado guarda `cheque`; contado→crédito deja `meto
 - Consumes: `gastos.metodo_pago` (Task 1), `CuentaReglas::claveCompra`, `cuentaModel::sincronizar()`
 - Produces: `GET /api/cuentas-pagar/pagos?proveedor_rnc=&proveedor=&documento=&desde=&hasta=&page=&pageSize=` (en `cuentas-cobrar` la ruta no existe)
 - Produces: `CuentaReglas::validarFiltrosPagos(array $q): array` (`desde` > `hasta` → 422 «La fecha «Desde» no puede ser posterior a «Hasta».»)
-- Produces: `cuentaModel::pagos(array $filtros): array` → `['success', ['filas' => [...], 'totales' => ['pagado' => '0.00', 'no_monetario' => '0.00'], 'pagination' => [...]]]`; el controller agrega `arranque` y `aviso`
+- Produces: `cuentaModel::pagos(array $filtros): array` → `['success', ['filas' => [...], 'totales' => ['pagado' => '0.00', 'no_monetario' => '0.00'], 'proveedores' => [['nombre' => string, 'rnc' => ?string]], 'pagination' => [...]]]`; el controller agrega `arranque` y `aviso`. `proveedores`: los distintos de todas las filas, sin aplicar filtros, por nombre
 - Fila: `{tipo: 'abono'|'contado', id, cuenta_id: ?int, gasto_id: ?int, fecha, proveedor: {nombre, rnc: ?string}, documento, metodo: ?string, monto, anulado: bool, anulado_motivo: ?string, observaciones: ?string}` (`id` es el del abono o el de la compra; una fila de cuenta anulada llega con `anulado: true` y motivo «Cuenta anulada»)
 
-**Reglas** (spec): abonos con `automatico = 0` de cuentas `pagar`; compras de `facturas_proveedores` E31/E33/E41/E47 del ambiente activo, desde el arranque, no archivadas, con total > 0, agrupadas por `claveCompra` (como el sincronizador): el grupo sale como contado solo si ninguna es a crédito y no hay cuenta viva por `gasto_id` ni por `clave_compra`. Sin columna `metodo_pago`, `metodo` es `null`. Se junta, filtra, ordena (fecha y luego id, de mayor a menor) y pagina en PHP; los totales son del filtro completo.
+**Reglas** (spec): abonos con `automatico = 0` de cuentas `pagar`; compras de `facturas_proveedores` E31/E33/E41/E47 del ambiente activo, desde el arranque, no archivadas, con total > 0, agrupadas por `claveCompra` (como el sincronizador): el grupo sale como contado solo si ninguna es a crédito y no hay cuenta viva por `gasto_id` ni por `clave_compra`. Sin columna `metodo_pago`, `metodo` es `null`. Una compra E41/E47 en `RECHAZADO` o `NO_ENCONTRADO` llega con `anulado: true` y motivo «La DGII no la aceptó». Se junta, filtra, ordena (fecha y luego id, de mayor a menor) y pagina en PHP; los totales son del filtro completo.
 
-- [ ] **Step 1: Pruebas que fallan.** Siembra con arranque `2026-12-01`: contado E31 de 1,180 con `transferencia`; crédito de 1,000 con abono de 500, uno de 100 de retención y uno anulado de 50; contado con e-CF recibido `TipoPago=2` del mismo RNC (con guiones) y NCF; contado anterior al arranque; E34; gasto menor; nota de crédito automática; abono en cuenta anulada. Aserciones: salen exactamente los dos abonos vigentes, el anulado, el de la cuenta anulada y la contado de 1,180; `pagado === '1680.00'`, `no_monetario === '100.00'`; filtrar por `proveedor_rnc` con guiones da lo mismo que sin ellos; `documento` en minúsculas encuentra; `desde` y `hasta` incluyen sus días; `pageSize=1&page=2` trae la segunda fila con los mismos totales; `desde` > `hasta` → 422; `CuentaReglas::ruta('GET', '/api/cuentas-cobrar/pagos', 'cuentas-cobrar')['accion'] === 'desconocida'`.
+- [ ] **Step 1: Pruebas que fallan.** Siembra con arranque `2026-12-01`: contado E31 de 1,180 con `transferencia`; crédito de 1,000 con abono de 500, uno de 100 de retención y uno anulado de 50; contado con e-CF recibido `TipoPago=2` del mismo RNC (con guiones) y NCF; contado anterior al arranque; E34; gasto menor; nota de crédito automática; abono en cuenta anulada; una E41 de contado de 200 rechazada y la misma compra registrada otra vez; una cuenta de un e-CF recibido cuyo proveedor no está en el catálogo, con un abono anulado. Aserciones: salen los dos abonos vigentes, los dos anulados, el de la cuenta anulada, las contado de 1,180 y de 200, y la rechazada tachada con su motivo; `pagado === '1880.00'`, `no_monetario === '100.00'`; `proveedores` trae cada uno una vez, también el que no está en el catálogo, aunque el filtro deje uno; filtrar por `proveedor_rnc` con guiones da lo mismo que sin ellos; `documento` en minúsculas encuentra; `desde` y `hasta` incluyen sus días; `pageSize=1&page=2` trae la segunda fila con los mismos totales; `desde` > `hasta` → 422; `CuentaReglas::ruta('GET', '/api/cuentas-cobrar/pagos', 'cuentas-cobrar')['accion'] === 'desconocida'`.
 - [ ] **Step 2:** Run: la suite → las nuevas en `[FALLA]`.
 - [ ] **Step 3: Implementar** reglas, modelo y caso `pagos` del controller (sincroniza antes de listar, como `lista`). Documentar la ruta y las reglas en `docs/modules/cuentas.md`.
 - [ ] **Step 4:** Run: la suite → todas OK.
@@ -109,17 +111,17 @@ Más: `cambiar` contado→contado guarda `cheque`; contado→crédito deja `meto
 
 **Files:**
 - Create: `src/features/cuentas/PagosView.tsx`
-- Modify: `src/api/rutas-cuentas.ts`, `src/api/schemas/cuentas.ts`, `src/api/cuentas.ts`, `src/features/cuentas/{hooks.ts,claves.ts}`, `src/features/suppliers/ProveedorCombobox.tsx`, `src/config/navigation.ts`, `src/App.tsx`
+- Modify: `src/api/rutas-cuentas.ts`, `src/api/schemas/cuentas.ts`, `src/api/cuentas.ts`, `src/features/cuentas/{hooks.ts,claves.ts}`, `src/config/navigation.ts`, `src/App.tsx`
 - Test: `scripts/test-cuentas.ts`, fixture `scripts/fixtures/cuentas/pagos.json` (se regenera con `--fixtures`)
 
 **Interfaces:**
 - Consumes: la ruta y la fila de Task 2
-- Produces: `listaPagosSchema`, `apiCuentas('pagar').listarPagos(params)`, `useListaPagos(params, habilitada)` bajo la clave `todo` de `cuentas-pagar` (abonar y anular la refrescan), `ProveedorCombobox` con `permitirCrear?: boolean` (por defecto `true`)
-- Menú: `{ id: 'pagos', label: 'Pagos', icon: 'receipt', module: 'cuentas-pagar' }` después de «Por pagar»; título «Pagos a proveedores»
+- Produces: `listaPagosSchema`, `apiCuentas('pagar').listarPagos(params)`, `useListaPagos(params, habilitada)` bajo la clave `todo` de `cuentas-pagar` (abonar y anular la refrescan)
+- Menú: `{ id: 'pagos', label: 'Pagos', icon: 'credit-card', module: 'cuentas-pagar' }` después de «Por pagar»; título «Pagos a proveedores»
 
 - [ ] **Step 1: Pruebas que fallan:** `pagos.json` pasa por `listaPagosSchema`; la ruta se arma con los cinco filtros y omite los vacíos; `navModuleFor('pagos') === 'cuentas-pagar'` y sin el permiso no se ve.
 - [ ] **Step 2:** Run: `node scripts/test-cuentas.ts` → FALLA.
-- [ ] **Step 3: Implementar** la pantalla con los patrones de `CuentasView`: filtros (proveedor sin «crear», factura con la misma espera de búsqueda, desde, hasta), tabla Fecha · Proveedor · Factura · Cómo · Monto, «Anular» en los abonos vigentes (`MotivoModal` y `useAnularAbono`), tachado lo anulado, línea de totales, paginación y `ArranqueAviso` sin fecha de arranque.
+- [ ] **Step 3: Implementar** la pantalla con los patrones de `CuentasView`: filtros (proveedor: `select` con «Todos» y los `proveedores` de la respuesta; factura con la misma espera de búsqueda; desde; hasta), tabla Fecha · Proveedor · Factura · Cómo · Monto (en «Cómo», una compra de contado sin forma dice «Contado»), «Anular» en los abonos vigentes (`MotivoModal` y `useAnularAbono`), tachado lo anulado, línea de totales, paginación y `ArranqueAviso` sin fecha de arranque.
 - [ ] **Step 4:** Run: `node scripts/test-cuentas.ts`, `npm run typecheck`, `npm run lint` → sin fallos.
 - [ ] **Step 5:** `git commit -m "feat(pagos): pantalla de pagos a proveedores"`
 
@@ -131,12 +133,12 @@ Más: `cambiar` contado→contado guarda `cheque`; contado→crédito deja `meto
 - Test: `scripts/test-cuentas.ts`
 
 **Interfaces:**
-- Consumes: `useEstadoCuenta('pagar', tercero)`, `AbonoModal`, `admiteAbono`
+- Consumes: `useListaCuentas('pagar', { estado: 'abiertas', query, page: 1, pageSize: 100 }, true)`, `AbonoModal`, `admiteAbono`
 - Produces: `cuentasPagables(filas: Cuenta[]): Cuenta[]` — las que admiten abono, por vencimiento
 
 - [ ] **Step 1: Prueba que falla:** de cuatro cuentas (saldada, anulada, pendiente que vence después, parcial que vence antes) `cuentasPagables` devuelve la parcial y la pendiente, en ese orden.
 - [ ] **Step 2:** Run: `node scripts/test-cuentas.ts` → FALLA.
-- [ ] **Step 3: Implementar:** proveedor → sus facturas pendientes (documento, vence, saldo) → elegir una abre `AbonoModal`; sin pendientes: «Este proveedor no tiene facturas pendientes.».
+- [ ] **Step 3: Implementar:** un campo «Proveedor o número de factura» sobre las facturas pendientes (proveedor, documento, vence, saldo); elegir una abre `AbonoModal`; si ninguna coincide: «Ninguna factura pendiente coincide.», y sin ninguna: «No tienes facturas pendientes de pago.».
 - [ ] **Step 4:** Run: `node scripts/test-cuentas.ts`, `npm run typecheck`, `npm run lint`, `npm run build` → sin fallos.
 - [ ] **Step 5:** `git commit -m "feat(pagos): registrar un pago desde la pantalla"`
 
