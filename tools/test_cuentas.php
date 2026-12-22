@@ -471,4 +471,106 @@ $v = cuentas_filas($db, 'cuentas', "id = {$vieja}")[0];
 $n = cuentas_filas($db, 'cuentas', "id = {$nueva}")[0];
 wa_chk('dos cuentas de una compra: la que manda toma la compra y la anulada la suelta', (int) $n['gasto_id'] === $g && $n['anulada_at'] === null && $v['gasto_id'] === null && $v['anulada_at'] !== null, [$v, $n]);
 
+// ===========================================================================
+// Parte 4 — Notas de credito
+// ===========================================================================
+echo "\n== Parte 4: notas de crédito ==\n";
+
+/** Una E34 de venta que corrige $ncf. */
+function cc_nota(PDO $db, string $ncf, float $monto, array $cambios = []): int
+{
+    static $n = 0;
+    $n++;
+    return cuentas_factura($db, array_merge(['tipo_ecf' => '34', 'e_ncf' => sprintf('E34%010d', $n), 'ncf_modificado' => $ncf, 'tipo_pago' => 1,
+        'total' => number_format($monto, 2, '.', ''), 'xml_firmado' => cuentas_xml($monto), 'date' => '2026-12-08 09:00:00'], $cambios));
+}
+
+/** Los abonos automaticos vigentes de una cuenta. */
+function cc_automaticos(PDO $db, int $cuentaId): array
+{
+    return cuentas_filas($db, 'cuenta_abonos', "cuenta_id = {$cuentaId} AND automatico = 1 AND anulado_at IS NULL");
+}
+
+/** Una E31 de 10,000.00 a credito con su cuenta: [factura, cuenta]. */
+function cc_e31_10000(PDO $db, string $ncf = 'E310000000050'): array
+{
+    $f = cuentas_factura($db, ['e_ncf' => $ncf, 'total' => '10000.00', 'xml_firmado' => cuentas_xml(10000, ['tipo_pago' => 2])]);
+    cc_sincro($db)->sincronizar();
+    return [$f, (int) cc_cuenta($db, 'factura_id', $f)['id']];
+}
+
+$db = cc_base();
+[$f, $c] = cc_e31_10000($db);
+$nota = cc_nota($db, 'E310000000050', 3000);
+cc_sincro($db)->sincronizar();
+$a = cc_automaticos($db, $c);
+wa_chk('E34 aceptada: abono automático «nota de crédito» por su monto', count($a) === 1 && CobroReglas::centavosDb($a[0]['monto']) === 300000 && $a[0]['metodo'] === 'nota_credito'
+    && $a[0]['nota_ref'] === "factura:{$nota}" && str_starts_with($a[0]['nota_ncf'], 'E34') && $a[0]['fecha'] === '2026-12-08' && cc_c(cc_cuenta($db, 'factura_id', $f), 'abonado') === 300000, $a);
+$foto = cuentas_filas($db, 'cuenta_abonos');
+cc_sincro($db)->sincronizar();
+wa_chk('repetir no duplica ni reescribe', cuentas_filas($db, 'cuenta_abonos') === $foto);
+$db->exec("UPDATE facturas SET estado_dgii = 'RECHAZADO' WHERE id = {$nota}");
+cc_sincro($db)->sincronizar();
+$todos = cuentas_filas($db, 'cuenta_abonos', "cuenta_id = {$c}");
+wa_chk('la E34 deja de valer: el abono se anula, nota_ref NULL y abonado 0', count($todos) === 1 && $todos[0]['anulado_at'] !== null && $todos[0]['nota_ref'] === null
+    && cc_c(cc_cuenta($db, 'factura_id', $f), 'abonado') === 0, $todos);
+
+$db = cc_base();
+[$f, $c] = cc_e31_10000($db);
+cc_nota($db, 'E310000000050', 12000);
+cc_sincro($db)->sincronizar();
+$n = cc_sincro($db)->notasDeCuenta($c);
+wa_chk('nota mayor que la factura: aplica 10,000.00 y el excedente se muestra', count($n) === 1 && $n[0]['monto_c'] === 1200000 && $n[0]['aplicado_c'] === 1000000 && $n[0]['excedente_c'] === 200000
+    && CobroReglas::centavosDb(cc_automaticos($db, $c)[0]['monto']) === 1000000, $n);
+
+$db = cc_base();
+[$f, $c] = cc_e31_10000($db);
+$manual = cc_abono($db, $c, '8000.00');
+cc_nota($db, 'E310000000050', 3000);
+cc_sincro($db)->sincronizar();
+wa_chk('con 8,000 abonados a mano, la nota aplica solo 2,000.00 (Review Focus 4)', CobroReglas::centavosDb(cc_automaticos($db, $c)[0]['monto']) === 200000
+    && cc_c(cc_cuenta($db, 'factura_id', $f), 'abonado') === 1000000);
+$db->exec("UPDATE cuenta_abonos SET anulado_at = '" . CC_AHORA . "' WHERE id = {$manual}");
+cc_sincro($db)->revisarCuenta($c);
+$a = cc_automaticos($db, $c);
+wa_chk('anulado el manual, revisarCuenta la vuelve a aplicar entera', count($a) === 1 && CobroReglas::centavosDb($a[0]['monto']) === 300000
+    && cc_c(cc_cuenta($db, 'factura_id', $f), 'abonado') === 300000, $a);
+wa_chk('el abono viejo queda anulado, no editado', count(cuentas_filas($db, 'cuenta_abonos', "cuenta_id = {$c} AND automatico = 1 AND anulado_at IS NOT NULL")) === 1);
+
+$db = cc_base();
+$g = cc_compra($db);
+cuentas_recibido($db, ['tipo_ecf' => '34', 'e_ncf' => 'E340000000100', 'rnc_emisor' => '101023456', 'fecha_emision' => '2026-12-09',
+    'xml_firmado' => cuentas_xml(500, ['ncf_modificado' => 'E310000000009'])]);
+cuentas_recibido($db, ['tipo_ecf' => '34', 'e_ncf' => 'E340000000101', 'rnc_emisor' => '999999999', 'fecha_emision' => '2026-12-09',
+    'xml_firmado' => cuentas_xml(900, ['ncf_modificado' => 'E310000000009'])]);
+cc_sincro($db)->sincronizar();
+$p = cc_por_pagar($db);
+$a = cc_automaticos($db, (int) $p[0]['id']);
+wa_chk('nota recibida: se aplica la del mismo RNC y NCF, no la de otro proveedor', count($p) === 1 && count($a) === 1 && CobroReglas::centavosDb($a[0]['monto']) === 50000
+    && str_starts_with($a[0]['nota_ref'], 'recibido:'), [$p, $a]);
+
+$db = cc_base();
+[$f, $c] = cc_e31_10000($db);
+cc_nota($db, 'E310000000050', 3000);
+cc_sincro($db)->sincronizar();
+cc_abono($db, $c, '100.00');
+$db->exec("UPDATE facturas SET estado_dgii = 'RECHAZADO' WHERE id = {$f}");
+cc_sincro($db)->sincronizar();
+cc_sincro($db)->sincronizar();
+wa_chk('cuenta anulada: no recibe notas y su automático queda anulado', cc_automaticos($db, $c) === [] && cc_sincro($db)->notasDeCuenta($c) === []
+    && cc_c(cc_cuenta($db, 'factura_id', $f), 'abonado') === 10000);
+
+$db = cc_base();
+$s = cc_simple($db, ['NCF' => 'B0100000123', 'total' => '10000.00']);
+cc_nota($db, 'B0100000123', 1500);
+cc_sincro($db)->sincronizar();
+wa_chk('una E34 sobre el NCF de una factura simple se aplica', CobroReglas::centavosDb(cc_automaticos($db, (int) cc_cuenta($db, 'factura_id', $s)['id'])[0]['monto']) === 150000);
+
+$db = cc_base();
+$saldo = cuentas_insertar($db, 'cuentas', ['tipo' => 'cobrar', 'origen' => 'saldo', 'tercero_nombre' => 'X', 'documento' => 'E310000000070', 'tipo_documento' => 'Saldo',
+    'fecha' => '2026-12-10', 'fecha_vencimiento' => '2026-12-31', 'monto' => '100.00', 'created_at' => CC_AHORA, 'updated_at' => CC_AHORA]);
+cc_nota($db, 'E310000000070', 50);
+cc_sincro($db)->sincronizar();
+wa_chk('un saldo inicial no recibe notas automáticas', cc_automaticos($db, $saldo) === []);
+
 wa_fin();

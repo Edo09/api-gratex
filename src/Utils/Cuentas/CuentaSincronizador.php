@@ -41,6 +41,7 @@ final class CuentaSincronizador
         }
         $this->cobrar($arranque);
         $this->pagar($arranque);
+        $this->aplicarNotas();
     }
 
     /** Vuelve a derivar una cuenta desde su documento (antes de abonarle). Un saldo inicial no tiene documento. */
@@ -59,6 +60,32 @@ final class CuentaSincronizador
         } elseif ($cuenta['origen'] !== 'saldo') {
             $this->pagar($arranque, $cuenta);
         }
+        $this->aplicarNotas($cuentaId);
+    }
+
+    /**
+     * Las notas de credito de una cuenta, con lo que se aplico y lo que sobra (no se maneja saldo a favor).
+     *
+     * @return list<array{ncf:string,fecha:string,monto_c:int,aplicado_c:int,excedente_c:int}>
+     */
+    public function notasDeCuenta(int $cuentaId): array
+    {
+        $cuenta = $this->filas('SELECT * FROM cuentas WHERE id = :id', [':id' => $cuentaId])[0] ?? null;
+        $clave = $cuenta === null || $cuenta['anulada_at'] !== null ? null : self::claveNota($cuenta);
+        if ($clave === null) {
+            return [];
+        }
+        $aplicado = [];
+        foreach ($this->automaticos($cuentaId) as $a) {
+            $aplicado[$a['nota_ref']] = CobroReglas::centavosDb($a['monto']);
+        }
+        $notas = [];
+        foreach ($this->notas()[$clave] ?? [] as $n) {
+            $monto = $this->montoNota($n);
+            $ap = $aplicado[$n['ref']] ?? 0;
+            $notas[] = ['ncf' => $n['ncf'], 'fecha' => $n['fecha'], 'monto_c' => $monto, 'aplicado_c' => $ap, 'excedente_c' => $monto - $ap];
+        }
+        return $notas;
     }
 
     // ------------------------------------------------------------------------
@@ -430,6 +457,142 @@ final class CuentaSincronizador
     {
         return CobroReglas::centavosDb($this->filas('SELECT COALESCE(SUM(monto), 0) AS total FROM cuenta_abonos
             WHERE cuenta_id = :c AND automatico = 0 AND anulado_at IS NULL', [':c' => $cuentaId])[0]['total']);
+    }
+
+    // ------------------------------------------------------------------------
+    // Notas de credito
+    // ------------------------------------------------------------------------
+
+    /** Aplica las notas de credito a las cuentas abiertas de documentos (o a $soloCuenta). */
+    private function aplicarNotas(?int $soloCuenta = null): void
+    {
+        $notas = $this->notas();
+        $conAutomaticos = array_flip(array_map('intval', array_column(
+            $this->filas('SELECT DISTINCT cuenta_id FROM cuenta_abonos WHERE automatico = 1 AND anulado_at IS NULL'), 'cuenta_id')));
+        $usadas = [];
+        foreach ($this->filas("SELECT * FROM cuentas WHERE origen <> 'saldo' AND anulada_at IS NULL ORDER BY id") as $c) {
+            // Cada nota va a una sola cuenta: la mas vieja de ese documento.
+            $clave = self::claveNota($c);
+            $suyas = [];
+            if ($clave !== null && !isset($usadas[$clave])) {
+                $suyas = $notas[$clave] ?? [];
+                $usadas[$clave] = true;
+            }
+            $id = (int) $c['id'];
+            if (($suyas !== [] || isset($conAutomaticos[$id])) && ($soloCuenta === null || $soloCuenta === $id)) {
+                $this->aplicarNotasA($id, $suyas);
+            }
+        }
+    }
+
+    /**
+     * Reparte las notas, por fecha, en lo que los abonos puestos a mano dejan libre. Un abono nunca se edita: si el
+     * monto cambia o la nota deja de valer, se anula (soltando nota_ref) y se crea otro si toca.
+     */
+    private function aplicarNotasA(int $cuentaId, array $notas): void
+    {
+        $this->enTransaccion(function () use ($cuentaId, $notas): void {
+            $cuenta = $this->filas('SELECT * FROM cuentas WHERE id = :id' . $this->paraActualizar(), [':id' => $cuentaId])[0] ?? null;
+            if ($cuenta === null || $cuenta['anulada_at'] !== null) {
+                return;
+            }
+            $libre = CobroReglas::centavosDb($cuenta['monto']) - $this->abonosManuales($cuentaId);
+            $deseados = [];
+            foreach ($notas as $n) {
+                $aplica = min($this->montoNota($n), $libre);
+                if ($aplica > 0) {
+                    $deseados[$n['ref']] = ['monto_c' => $aplica, 'fecha' => $n['fecha'], 'ncf' => $n['ncf']];
+                    $libre -= $aplica;
+                }
+            }
+            $validas = array_column($notas, 'ref');
+            $cambio = false;
+            foreach ($this->automaticos($cuentaId) as $a) {
+                $d = $deseados[$a['nota_ref']] ?? null;
+                if ($d !== null && CobroReglas::centavosDb($a['monto']) === $d['monto_c']) {
+                    unset($deseados[$a['nota_ref']]);
+                    continue;
+                }
+                $motivo = !in_array($a['nota_ref'], $validas, true) ? 'La nota de crédito dejó de valer.'
+                    : 'La nota de crédito se volvió a repartir: cambió lo que queda por pagar.';
+                $this->db->prepare('UPDATE cuenta_abonos SET anulado_at = :a, motivo_anulacion = :m, nota_ref = NULL WHERE id = :id')
+                    ->execute([':a' => ($this->reloj)(), ':m' => $motivo, ':id' => $a['id']]);
+                $cambio = true;
+            }
+            foreach ($deseados as $ref => $d) {
+                try {
+                    $this->db->prepare("INSERT INTO cuenta_abonos (cuenta_id, monto, fecha, metodo, automatico, nota_ref, nota_ncf, created_at)
+                                         VALUES (:c, :m, :f, 'nota_credito', 1, :r, :n, :t)")
+                        ->execute([':c' => $cuentaId, ':m' => CobroReglas::aDecimal($d['monto_c']), ':f' => $d['fecha'], ':r' => $ref,
+                            ':n' => mb_substr($d['ncf'], 0, 19), ':t' => ($this->reloj)()]);
+                    $cambio = true;
+                } catch (PDOException $e) {
+                    // La nota esta aplicada en otra cuenta que todavia no la solto: se aplica en la proxima vuelta.
+                    if (!self::esDuplicado($e)) {
+                        throw $e;
+                    }
+                }
+            }
+            if ($cambio) {
+                $this->recalcularAbonado($cuentaId);
+            }
+        });
+    }
+
+    /** @return array<string,list<array>> las notas de credito que valen, por la clave de la cuenta que corrigen */
+    private function notas(): array
+    {
+        $por = [];
+        foreach ($this->filas("SELECT id, date, e_ncf, ncf_modificado, total, estado_dgii, pos_idempotency_key FROM facturas
+                                WHERE tipo_ecf = '34' AND ambiente_dgii = :amb AND ncf_modificado IS NOT NULL ORDER BY date, id",
+                             [':amb' => $this->ambiente]) as $f) {
+            if (CuentaReglas::ventaValida((string) $f['estado_dgii'], $f['pos_idempotency_key'] !== null)) {
+                $por['c|' . strtoupper(trim($f['ncf_modificado']))][] = ['ref' => "factura:{$f['id']}", 'ncf' => (string) $f['e_ncf'],
+                    'fecha' => substr((string) $f['date'], 0, 10), 'factura_id' => (int) $f['id'], 'total' => $f['total']];
+            }
+        }
+        foreach ($this->filas("SELECT id, e_ncf, rnc_emisor, ncf_modificado, fecha_emision, monto_neto, estado, aprobacion_comercial
+                                 FROM ecf_recibidos WHERE tipo_ecf = '34' AND ambiente = :amb AND ncf_modificado IS NOT NULL
+                                ORDER BY fecha_emision, id", [':amb' => $this->ambiente]) as $r) {
+            if (CuentaReglas::estadoRecibido((string) $r['estado'], $r['aprobacion_comercial']) === 'vale') {
+                $por['p|' . self::digitos($r['rnc_emisor']) . '|' . strtoupper(trim($r['ncf_modificado']))][] = ['ref' => "recibido:{$r['id']}",
+                    'ncf' => (string) $r['e_ncf'], 'fecha' => substr((string) $r['fecha_emision'], 0, 10), 'monto' => $r['monto_neto']];
+            }
+        }
+        return $por;
+    }
+
+    /** Lo que descuenta una nota: la de venta, el neto de su XML (o su total); la recibida, lo leido de su XML. */
+    private function montoNota(array $n): int
+    {
+        if (isset($n['factura_id'])) {
+            $x = CuentaReglas::leerXmlEcf($this->xmlDe('facturas', $n['factura_id']));
+            return $x['neto_c'] ?? CobroReglas::centavosDb($n['total']);
+        }
+        return $n['monto'] === null ? 0 : CobroReglas::centavosDb($n['monto']);
+    }
+
+    /** Con que clave busca sus notas una cuenta: el e-NCF de la venta, o RNC y NCF del proveedor. Los saldos, ninguna. */
+    private static function claveNota(array $cuenta): ?string
+    {
+        if ($cuenta['origen'] === 'saldo') {
+            return null;
+        }
+        $documento = strtoupper(trim((string) $cuenta['documento']));
+        if ($cuenta['tipo'] === 'cobrar') {
+            return "c|{$documento}";
+        }
+        return $cuenta['tercero_rnc'] === null ? null : "p|{$cuenta['tercero_rnc']}|{$documento}";
+    }
+
+    private function automaticos(int $cuentaId): array
+    {
+        return $this->filas('SELECT * FROM cuenta_abonos WHERE cuenta_id = :c AND automatico = 1 AND anulado_at IS NULL ORDER BY id', [':c' => $cuentaId]);
+    }
+
+    private function paraActualizar(): string
+    {
+        return $this->db->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql' ? ' FOR UPDATE' : '';
     }
 
     // ------------------------------------------------------------------------
