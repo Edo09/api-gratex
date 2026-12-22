@@ -37,6 +37,9 @@ $USER_MODULES = [
     // Cobros (docs/modules/cobros.md): cuentas por cobrar por cliente, pagos y
     // recordatorios. Operativo, como facturas: lo usa quien registra los pagos.
     'cobros',
+    // Cuentas por cobrar (facturas a credito) y por pagar (compras y e-CF recibidos), docs/modules/cuentas.md.
+    'cuentas-cobrar',
+    'cuentas-pagar',
     'products',
     'proveedores',
     'cotizaciones',
@@ -78,6 +81,9 @@ return [
         // Modulo propio: sin esta entrada la ruta quedaria sin RBAC y el gate no
         // resolveria el tenant antes del controller.
         'cobros'                   => 'cobros',
+        // Cuentas por cobrar y por pagar: un modulo cada una (docs/modules/cuentas.md).
+        'cuentas-cobrar'           => 'cuentas-cobrar',
+        'cuentas-pagar'            => 'cuentas-pagar',
         // Cobros de la plataforma a sus tenants (base master): token de un usuario-app y nada mas aqui;
         // cobroController exige ademas master.users.acceso_global = 1 (soporte), siempre, aunque el gate
         // este en modo sombra. No es un modulo del catalogo: no se asigna a ningun rol.

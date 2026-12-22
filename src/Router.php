@@ -151,6 +151,13 @@ switch ($route) {
         require_once 'src/Controllers/cobroController.php';
         break;
 
+    case 'cuentas-cobrar':
+    case 'cuentas-pagar':
+        // Cuentas por cobrar y por pagar (docs/modules/cuentas.md): token y el modulo del mismo nombre.
+        define('CUENTAS_SEGMENTO', $route);
+        require_once 'src/Controllers/cuentasController.php';
+        break;
+
     case 'aviso-pago':
         // El banner de la mensualidad de la empresa de quien abre la app (solo GET, token de un usuario, sin montos).
         // Ver docs/modules/cobros.md, "Aviso de vencimiento".

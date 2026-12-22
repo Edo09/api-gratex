@@ -692,7 +692,8 @@ $ab = $m->registrarAbono('cobrar', $sc['id'], cc_datos(100), 1);
 wa_chk('anular un saldo con abonos: 409 TIENE_ABONOS', $m->anularSaldo('cobrar', $sc['id'], null, 1)[3] === 'TIENE_ABONOS');
 $m->anularAbono('cobrar', $ab[1]['abono']['id'], null, 1);
 $r = $m->anularSaldo('cobrar', $sc['id'], 'Se cargó mal', 1);
-wa_chk('sin abonos vigentes se anula', $r[0] === 'success' && $r[1]['cuenta']['estado'] === 'Anulada' && $m->anularSaldo('cobrar', $sc['id'], null, 1)[0] === 'success', $r);
+wa_chk('sin abonos vigentes se anula; anular otra vez es repetido', $r[0] === 'success' && $r[1]['cuenta']['estado'] === 'Anulada' && $r[1]['repetido'] === false
+    && $m->anularSaldo('cobrar', $sc['id'], null, 1)[1]['repetido'] === true, $r);
 $f = cuentas_factura($db);
 $m->sincronizar();
 wa_chk('una cuenta de documento no se anula a mano', $m->anularSaldo('cobrar', (int) cc_cuenta($db, 'factura_id', $f)['id'], null, 1)[3] === 'CUENTA_DE_DOCUMENTO');
@@ -761,5 +762,46 @@ cuentas_factura($db);
 $m = cc_modelo($db);
 $db->exec('DROP TABLE cuenta_abonos');
 wa_chk('si la sincronización falla hay aviso y no una excepción', $m->sincronizar() === cuentaModel::AVISO_SIN_SINCRONIZAR);
+
+// ===========================================================================
+// Parte 6 — Rutas, permisos y controlador
+// ===========================================================================
+echo "\n== Parte 6: rutas y permisos ==\n";
+
+$rutas = [
+    ['GET', '', 'lista', null], ['GET', '/resumen', 'resumen', null], ['GET', '/estado-cuenta', 'estado_cuenta', null],
+    ['GET', '/7', 'detalle', 7], ['POST', '/7/abonos', 'abonar', 7], ['POST', '/abonos/9/anular', 'anular_abono', 9],
+    ['POST', '/saldos', 'crear_saldo', null], ['POST', '/7/anular', 'anular_saldo', 7],
+    ['GET', '/arranque', 'arranque', null], ['PUT', '/arranque', 'guardar_arranque', null],
+    ['GET', '/otra', 'desconocida', null], ['GET', '/7/otra', 'desconocida', null], ['GET', '/0', 'desconocida', null],
+    ['DELETE', '/7', 'metodo', null], ['POST', '', 'metodo', null], ['GET', '/saldos', 'metodo', null],
+];
+$malas = [];
+foreach (['cuentas-cobrar', 'cuentas-pagar'] as $segmento) {
+    foreach ($rutas as [$metodo, $path, $accion, $id]) {
+        $r = CuentaReglas::ruta($metodo, "/gratex/api/{$segmento}{$path}", $segmento);
+        if ($r['accion'] !== $accion || ($id !== null && $r['id'] !== $id)) {
+            $malas[] = [$metodo, $segmento . $path, $r];
+        }
+    }
+}
+wa_chk('ruta(): cada fila de la tabla, en los dos segmentos (404 y 405 incluidos)', $malas === [], $malas);
+wa_chk('ruta(): otro primer segmento no es de cuentas', CuentaReglas::ruta('GET', '/api/cobros', 'cuentas-cobrar')['accion'] === 'desconocida');
+
+$permisos = require __DIR__ . '/../config/permissions.php';
+foreach (['cuentas-cobrar', 'cuentas-pagar'] as $segmento) {
+    wa_chk("permisos: {$segmento} está en el catálogo, en el rol user y en el mapa de rutas",
+        in_array($segmento, $permisos['catalog'], true) && in_array($segmento, $permisos['defaults']['user'], true)
+        && ($permisos['routes'][$segmento] ?? null) === $segmento);
+}
+$router = (string) file_get_contents(__DIR__ . '/../src/Router.php');
+wa_chk('Router: los dos case llevan al controlador de cuentas', preg_match("/case 'cuentas-cobrar':\s*\n\s*case 'cuentas-pagar':[\s\S]{0,200}cuentasController\.php/", $router) === 1);
+$controlador = (string) @file_get_contents(__DIR__ . '/../src/Controllers/cuentasController.php');
+$posModulo = strpos($controlador, 'PermissionGate::permMatches');
+$posModelo = strpos($controlador, 'new cuentaModel(');
+wa_chk('controlador: exige el módulo antes de abrir la base', $posModulo !== false && $posModelo !== false && $posModulo < $posModelo);
+$posSync = strpos($controlador, '->sincronizar()');
+$posLista = strpos($controlador, '->listar(');
+wa_chk('controlador: sincroniza antes de listar', $posSync !== false && $posLista !== false && $posSync < $posLista);
 
 wa_fin();

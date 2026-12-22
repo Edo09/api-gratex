@@ -44,6 +44,9 @@ final class CuentaReglas
     public const MSG_ARRANQUE = 'Elige desde qué fecha quieres llevar las cuentas.';
     public const MSG_ARRANQUE_FUTURO = 'La fecha de arranque no puede ser posterior a hoy.';
     public const MSG_ESTADO = 'El estado no es válido. Usa Pendiente, Parcial, Vencida, Saldada o Anulada.';
+    public const MSG_RUTA = 'Esta dirección de cuentas no existe.';
+    public const MSG_METODO_HTTP = 'Esta acción de cuentas no admite ese método.';
+    public const MSG_SIN_PERMISO = 'No tienes permiso para hacer esto. Pídeselo a un administrador.';
 
     // ------------------------------------------------------------------------
     // Documentos
@@ -330,5 +333,52 @@ final class CuentaReglas
             return ['error', self::MSG_FECHA, 422];
         }
         return $v > $hoy ? ['error', self::MSG_FECHA_FUTURA, 422] : ['success', $v];
+    }
+
+    /**
+     * Que accion pide una peticion a /api/cuentas-cobrar o /api/cuentas-pagar. Lee la ruta a partir del PRIMER '/api/'
+     * (como el Router) y solo mira los segmentos de despues de $segmento.
+     *
+     * Acciones: lista, resumen, estado_cuenta, detalle, abonar, anular_abono, crear_saldo, anular_saldo, arranque y
+     * guardar_arranque. 'metodo' = la ruta existe pero no con ese metodo (405); 'desconocida' = no existe (404). El id
+     * es el de la cuenta (el del abono en anular_abono).
+     *
+     * @return array{accion:string, id:?int}
+     */
+    public static function ruta(string $metodo, string $path, string $segmento): array
+    {
+        $r = ['accion' => 'desconocida', 'id' => null];
+        $pos = strpos($path, '/api/');
+        $resto = $pos !== false ? substr($path, $pos + 5) : ltrim($path, '/');
+        $seg = array_values(array_filter(explode('/', $resto), static fn(string $s): bool => $s !== ''));
+        if (($seg[0] ?? '') !== $segmento) {
+            return $r;
+        }
+        array_shift($seg);
+        $n = count($seg);
+        $permitidos = null;
+        if ($n === 0) {
+            $permitidos = ['GET' => 'lista'];
+        } elseif ($n === 1 && in_array($seg[0], ['resumen', 'estado-cuenta', 'saldos', 'arranque'], true)) {
+            $permitidos = match ($seg[0]) {
+                'resumen' => ['GET' => 'resumen'],
+                'estado-cuenta' => ['GET' => 'estado_cuenta'],
+                'saldos' => ['POST' => 'crear_saldo'],
+                'arranque' => ['GET' => 'arranque', 'PUT' => 'guardar_arranque'],
+            };
+        } elseif ($n === 1 && CobroReglas::idDe($seg[0]) !== null) {
+            $r['id'] = CobroReglas::idDe($seg[0]);
+            $permitidos = ['GET' => 'detalle'];
+        } elseif ($n === 2 && CobroReglas::idDe($seg[0]) !== null && in_array($seg[1], ['abonos', 'anular'], true)) {
+            $r['id'] = CobroReglas::idDe($seg[0]);
+            $permitidos = ['POST' => $seg[1] === 'abonos' ? 'abonar' : 'anular_saldo'];
+        } elseif ($n === 3 && $seg[0] === 'abonos' && CobroReglas::idDe($seg[1]) !== null && $seg[2] === 'anular') {
+            $r['id'] = CobroReglas::idDe($seg[1]);
+            $permitidos = ['POST' => 'anular_abono'];
+        }
+        if ($permitidos !== null) {
+            $r['accion'] = $permitidos[strtoupper($metodo)] ?? 'metodo';
+        }
+        return $r;
     }
 }

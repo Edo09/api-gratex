@@ -344,7 +344,8 @@ class cuentaModel
             if ($c['origen'] !== 'saldo') {
                 return self::err(self::MSG_DE_DOCUMENTO, 409, 'CUENTA_DE_DOCUMENTO');
             }
-            if ($c['anulada_at'] === null) {
+            $repetido = $c['anulada_at'] !== null;
+            if (!$repetido) {
                 if ((int) $c['manuales'] > 0) {
                     return self::err(self::MSG_TIENE_ABONOS, 409, 'TIENE_ABONOS');
                 }
@@ -352,7 +353,7 @@ class cuentaModel
                 $this->db->prepare('UPDATE cuentas SET anulada_at = :a, anulada_motivo = :m, updated_at = :t WHERE id = :id')
                     ->execute([':a' => $ahora, ':m' => $motivo ?? 'Anulado por el usuario.', ':t' => $ahora, ':id' => $cuentaId]);
             }
-            return ['success', ['cuenta' => $this->cuentaJson($this->fila($tipo, $cuentaId) ?? [])]];
+            return ['success', ['cuenta' => $this->cuentaJson($this->fila($tipo, $cuentaId) ?? []), 'repetido' => $repetido]];
         });
     }
 
