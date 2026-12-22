@@ -655,8 +655,8 @@ CREATE TABLE IF NOT EXISTS gastos (
     COMMENT 'Codigo DGII 01..11 (campo 3 del 606). NULL = historico previo al campo',
   ncf VARCHAR(19) NULL
     COMMENT 'Auto-emision: secuencia interna generada. Recibido: NCF del proveedor',
-  rnc_proveedor VARCHAR(11) NOT NULL
-    COMMENT 'RNC/Cedula del proveedor (informal en compras 11/41)',
+  rnc_proveedor VARCHAR(11) NULL
+    COMMENT 'RNC/Cedula del proveedor (informal en compras 11/41); NULL en un gasto menor sin proveedor',
   nombre_proveedor VARCHAR(150) NOT NULL,
   fecha DATE NOT NULL,
   subtotal DECIMAL(18,2) NOT NULL DEFAULT 0.00,

@@ -1044,6 +1044,11 @@ $db = $conItems();
 $db->exec("CREATE TRIGGER forma_rota BEFORE UPDATE OF metodo_pago ON gastos BEGIN SELECT RAISE(ABORT, 'forma rota'); END");
 $r = $guardar($db, $contado);
 wa_chk('si la forma de pago falla, la compra ya guardada no se vuelve un error', $r[0] === 'success' && count(cuentas_filas($db, 'gastos')) === 1, $r);
+// Como lo arma gastoModel cuando no hay proveedor: la columna tiene que admitirlo (047).
+$db = $conItems();
+$r = $guardar($db, ['categoria' => 'gastos_menores', 'tipo_gasto' => 'E43', 'ncf' => 'E430000000001', 'rnc_proveedor' => null,
+    'nombre_proveedor' => 'Gasto menor', 'es_auto_emision' => 1, 'tipo_pago' => 1, 'metodo_pago' => 'efectivo']);
+wa_chk('un gasto menor sin proveedor se guarda', $r[0] === 'success' && $r[1]['rnc_proveedor'] === null, $r);
 
 $db = cc_base();
 $gc = new GastoCondicion($db);

@@ -187,9 +187,11 @@ que ningún otro plan los tome:
   API. Las tablas exigen InnoDB en `facturas`, `gastos`, `ecf_recibidos` y `clients`; sus columnas se agregan igual.
   Va en la base de CADA empresa y tiene fila en `tools/verificar_migraciones_tenant.sql`.
 - **Tenant 047**: `db/migrations/047_gastos_metodo_pago.sql` (2026-12-22). Agrega `gastos.metodo_pago` (cómo se pagó una
-  compra de contado o un gasto menor; pantalla Pagos, `docs/specs/pagos-a-proveedores.md`). Se corre antes de subir la API,
-  pero una base sin ella registra igual: la forma se guarda en un UPDATE aparte. Va en la base de CADA empresa y tiene fila
-  en `tools/verificar_migraciones_tenant.sql`.
+  compra de contado o un gasto menor; pantalla Pagos, `docs/specs/pagos-a-proveedores.md`) y deja `gastos.rnc_proveedor`
+  opcional: la API guarda `NULL` en un gasto menor sin proveedor y la columna era `NOT NULL` en todas las bases menos la de
+  Gratex, así que ese gasto no se podía guardar. Se corre antes de subir la API. Una base sin ella registra igual, sin la
+  forma de pago (se guarda en un UPDATE aparte). Va en la base de CADA empresa y tiene fila en
+  `tools/verificar_migraciones_tenant.sql`.
 - Los encabezados que dicen "hasta la 047" (este README y `db/tenant_schema.sql`) cuentan la
   038, la 039, la 040, la 041, la 042, la 043, la 044, la 045, la 046 y la 047, que sí tienen archivo; `tools/verificar_migraciones_tenant.sql`
   llega hasta la 047 (la 041 no tiene fila).

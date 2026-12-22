@@ -23,8 +23,8 @@
 -- Ferreteria (Ventura) guardar una factura con cargos o abonos falla. Corrala ahi ANTES de subir el API; en las demas va por paridad.
 -- La 046 (cuentas por cobrar y por pagar) SI es puerta de despliegue: registrar una compra nombra gastos.tipo_pago. Corrala en
 -- TODAS las bases de empresa ANTES de subir el API.
--- La 047 (como se pago un gasto, para la pantalla Pagos) va tambien ANTES de subir el API. Si falta, los gastos y las compras
--- se registran igual, solo sin la forma de pago.
+-- La 047 (como se pago un gasto, para la pantalla Pagos, y rnc_proveedor opcional) va tambien ANTES de subir el API. Si falta,
+-- los gastos y las compras se registran igual sin la forma de pago, y un gasto menor sin proveedor no se puede guardar.
 --
 -- Las de db/migrations/deprecated/ no hacen falta: son anteriores al snapshot.
 -- Solo mira information_schema: funciona aunque falte una tabla entera.
@@ -260,9 +260,9 @@ FROM (
               OR (TABLE_NAME = 'ecf_recibidos' AND COLUMN_NAME IN ('tipo_pago', 'fecha_limite_pago', 'ncf_modificado', 'monto_neto')))) = 6
   UNION ALL
   SELECT '047', '047_gastos_metodo_pago.sql',
-         'gastos.metodo_pago: como se pago una compra de contado o un gasto (antes de subir el API)',
+         'gastos.metodo_pago y rnc_proveedor opcional (un gasto menor sin proveedor); antes de subir el API',
          (SELECT COUNT(*) FROM information_schema.COLUMNS
           WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'gastos'
-            AND COLUMN_NAME = 'metodo_pago') = 1
+            AND (COLUMN_NAME = 'metodo_pago' OR (COLUMN_NAME = 'rnc_proveedor' AND IS_NULLABLE = 'YES'))) = 2
 ) m
 ORDER BY m.migracion;

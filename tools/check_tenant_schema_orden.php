@@ -1229,17 +1229,22 @@ $chk('047: el unico SELECT de nivel superior es el ultimo y devuelve base, colum
     && str_contains($ultima047, '@db AS base') && str_contains($ultima047, 'AS columnas') && str_contains($ultima047, 'AS todo_ok'));
 $chk('047: ninguna sentencia de nivel superior cambia datos ni esquema (lo que cambia va en SQL armado)',
     $hay047 && array_filter($sent047, static fn(string $s): bool => preg_match('/^(UPDATE|DELETE|ALTER|DROP|TRUNCATE|INSERT)\b/i', ltrim($s)) === 1) === []);
-$dinamicos047 = armarDinamicos($mig047, ['@db' => 'tenant', '@falta_gasto_metodo' => '1']);
-$deSnap047 = definicion($porNombre['gastos'] ?? [], 'metodo_pago');
-$deSnap047 = $deSnap047 === null ? null : strtoupper((string) preg_replace("/ COMMENT '.*$/i", '', $deSnap047));
-$enMig047 = count($dinamicos047) === 1 && preg_match('/^ALTER TABLE `tenant`\.gastos ADD COLUMN metodo_pago (.+)$/', trim($dinamicos047[0]['sql']), $m047) === 1
-    ? strtoupper((string) preg_replace("/ COMMENT '.*$/i", '', trim($m047[1]))) : null;
-$chk('047: agrega solo gastos.metodo_pago, igual que en el snapshot (y solo si falta)', $deSnap047 !== null && $enMig047 === $deSnap047
+$dinamicos047 = armarDinamicos($mig047, ['@db' => 'tenant', '@falta_gasto_metodo' => '1', '@rnc_obligatorio' => '1',
+    '@rnc_tipo' => 'varchar(11)', '@rnc_cotejo' => ' CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci']);
+$sinComentario047 = static fn(?string $def): ?string => $def === null ? null : strtoupper((string) preg_replace("/ COMMENT '.*$/i", '', trim($def)));
+$enMig047 = preg_match('/^ALTER TABLE `tenant`\.gastos ADD COLUMN metodo_pago (.+)$/', trim($dinamicos047[0]['sql'] ?? ''), $m047) === 1 ? $sinComentario047($m047[1]) : null;
+$deSnap047 = $sinComentario047(definicion($porNombre['gastos'] ?? [], 'metodo_pago'));
+$chk('047: agrega gastos.metodo_pago, igual que en el snapshot (y solo si falta)', count($dinamicos047) === 2 && $deSnap047 !== null && $enMig047 === $deSnap047
     && ($dinamicos047[0]['guarda'] ?? '') === '@falta_gasto_metodo');
-$chk('verificador: la fila 047 pide gastos.metodo_pago',
+// El codigo guarda NULL en un gasto menor sin proveedor. La columna nacio NOT NULL (007): solo en Gratex estaba cambiada.
+$chk('047: deja gastos.rnc_proveedor opcional con su mismo tipo y cotejo (solo si era obligatorio), como el snapshot',
+    preg_match('/^ALTER TABLE `tenant`\.gastos MODIFY rnc_proveedor varchar\(11\) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci NULL COMMENT \'/', trim($dinamicos047[1]['sql'] ?? '')) === 1
+    && ($dinamicos047[1]['guarda'] ?? '') === '@rnc_obligatorio' && balanceado($dinamicos047[1]['sql'] ?? '')
+    && $sinComentario047(definicion($porNombre['gastos'] ?? [], 'rnc_proveedor')) === 'VARCHAR(11) NULL');
+$chk('verificador: la fila 047 pide gastos.metodo_pago y rnc_proveedor opcional',
     preg_match("/SELECT '047', '047_gastos_metodo_pago\.sql',\s*'[^']*',\s*"
         . "\(SELECT COUNT\(\*\) FROM information_schema\.COLUMNS\s+WHERE TABLE_SCHEMA = DATABASE\(\) AND TABLE_NAME = 'gastos'\s+"
-        . "AND COLUMN_NAME = 'metodo_pago'\) = 1/", $verificador) === 1);
+        . "AND \(COLUMN_NAME = 'metodo_pago' OR \(COLUMN_NAME = 'rnc_proveedor' AND IS_NULLABLE = 'YES'\)\)\) = 2/", $verificador) === 1);
 
 echo "\n== Master 029 (permisos de cuentas) ==\n";
 $rutaM029 = $raiz . '/db/master_migrations/029_cuentas_permisos.sql';
