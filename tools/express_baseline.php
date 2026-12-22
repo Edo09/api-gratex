@@ -87,6 +87,7 @@ const BASELINE_SUITES = [
     ['archivo' => 'test_ia_proveedor_compatible.php', 'pinned' => false],
     ['archivo' => 'test_ia_proveedor_gemini.php', 'pinned' => false],
     ['archivo' => 'test_lectura_gasto.php', 'pinned' => false],
+    ['archivo' => 'test_cuentas.php', 'pinned' => false],
 ];
 
 /**
