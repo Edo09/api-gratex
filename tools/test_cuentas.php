@@ -804,4 +804,106 @@ $posSync = strpos($controlador, '->sincronizar()');
 $posLista = strpos($controlador, '->listar(');
 wa_chk('controlador: sincroniza antes de listar', $posSync !== false && $posLista !== false && $posSync < $posLista);
 
+// ===========================================================================
+// Parte 7 — Guardas de facturas simples
+// ===========================================================================
+echo "\n== Parte 7: guardas de facturas simples ==\n";
+require_once __DIR__ . '/../src/Utils/Cuentas/CuentaGuardas.php';
+require_once __DIR__ . '/../src/Models/facturaModel.php';
+
+/** facturaModel sobre la base de la prueba, sin Database. */
+function cc_facturas(PDO $db): facturaModel
+{
+    $ref = new ReflectionClass('facturaModel');
+    $m = $ref->newInstanceWithoutConstructor();
+    $ref->getProperty('conexion')->setValue($m, $db);
+    return $m;
+}
+
+/** Base con arranque y las lineas de factura (sin FK: factura_items apunta a products, que aqui no hace falta). */
+function cc_base_items(): PDO
+{
+    $db = cc_base();
+    $db->exec('PRAGMA foreign_keys = OFF');
+    foreach (cuentas_ddl(__DIR__ . '/../db/tenant_schema.sql', ['factura_items']) as $ddl) {
+        $db->exec($ddl);
+    }
+    return $db;
+}
+
+$db = cc_base_items();
+$s = cc_simple($db);
+$m = cc_modelo($db);
+$m->sincronizar();
+$id = (int) cc_cuenta($db, 'factura_id', $s)['id'];
+$abono = $m->registrarAbono('cobrar', $id, cc_datos(100000), 1);
+$antes = ['tipo_pago' => 2, 'monto_c' => 500000, 'retencion_c' => 0, 'abono_doc_c' => 0];
+$a = static fn(array $cambios) => static fn(): array => [$antes, $cambios + $antes];
+$msg = CuentaGuardas::antesDeBorrar($db, 'factura_id', $s);
+wa_chk('borrar con un abono vigente: se rechaza y la cuenta queda igual', is_string($msg) && str_contains($msg, 'abonos') && cc_cuenta($db, 'factura_id', $s)['anulada_at'] === null, $msg);
+wa_chk('a contado con abono: se rechaza', str_contains((string) CuentaGuardas::antesDeCambiar($db, 'factura_id', $s, $a(['tipo_pago' => 1])), 'contado'));
+wa_chk('bajar de lo abonado: se rechaza; subir, se puede', str_contains((string) CuentaGuardas::antesDeCambiar($db, 'factura_id', $s, $a(['monto_c' => 99999])), 'abonado')
+    && CuentaGuardas::antesDeCambiar($db, 'factura_id', $s, $a(['monto_c' => 600000])) === null);
+$m->anularAbono('cobrar', $abono[1]['abono']['id'], null, 1);
+wa_chk('con el abono anulado se puede cambiar y lo demás no se lee', CuentaGuardas::antesDeCambiar($db, 'factura_id', $s,
+    static fn(): array => throw new LogicException('no debía compararse')) === null);
+$r = CuentaGuardas::antesDeBorrar($db, 'factura_id', $s);
+wa_chk('borrar con solo abonos anulados: la cuenta queda Anulada', $r === null && cc_cuenta($db, 'factura_id', $s)['anulada_at'] !== null, $r);
+
+$db = cc_base_items();
+$sin = cc_simple($db);
+$conNota = cc_simple($db);
+$m = cc_modelo($db);
+$m->sincronizar();
+$idNota = (int) cc_cuenta($db, 'factura_id', $conNota)['id'];
+cc_abono($db, $idNota, '10.00', ['metodo' => 'nota_credito', 'automatico' => 1, 'nota_ref' => 'factura:999']);
+wa_chk('borrar sin abonos o solo con automáticos: la cuenta se va con la factura', CuentaGuardas::antesDeBorrar($db, 'factura_id', $sin) === null
+    && CuentaGuardas::antesDeBorrar($db, 'factura_id', $conNota) === null && cuentas_filas($db) === [] && cuentas_filas($db, 'cuenta_abonos') === []);
+
+$vacia = new PDO('sqlite::memory:');
+$vacia->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+wa_chk('una base sin las tablas de cuentas: las guardas dejan pasar', CuentaGuardas::antesDeCambiar($vacia, 'factura_id', 1, $a(['tipo_pago' => 1])) === null
+    && CuentaGuardas::antesDeBorrar($vacia, 'factura_id', 1) === null);
+
+// De punta a punta, con el modelo de facturas real.
+$db = cc_base_items();
+$s = cc_simple($db);
+$m = cc_modelo($db);
+$m->sincronizar();
+$id = (int) cc_cuenta($db, 'factura_id', $s)['id'];
+$abono = $m->registrarAbono('cobrar', $id, cc_datos(100000), 1);
+$fm = cc_facturas($db);
+$fila = static fn(): array => cuentas_filas($db, 'facturas', "id = {$s}")[0] ?? [];
+$r = $fm->updateFacturaSimple($s, ['tipo_pago' => 1]);
+wa_chk('facturaModel: a contado con abono se rechaza (cuenta_con_abonos) y no cambia nada', $r[0] === 'error' && ($r[2] ?? '') === facturaModel::ERROR_CUENTA_CON_ABONOS
+    && (int) $fila()['tipo_pago'] === 2 && !$db->inTransaction(), $r);
+$r = $fm->updateFacturaSimple($s, ['total' => 500]);
+wa_chk('facturaModel: un total menor que lo abonado se rechaza', ($r[2] ?? '') === facturaModel::ERROR_CUENTA_CON_ABONOS && (float) $fila()['total'] === 5000.0, $r);
+$r = $fm->deleteFacturaSimple($s);
+wa_chk('facturaModel: borrar con abono se rechaza y la factura sigue', ($r[2] ?? '') === facturaModel::ERROR_CUENTA_CON_ABONOS && $fila() !== [] && !$db->inTransaction(), $r);
+$r = $fm->updateFacturaSimple($s, ['total' => 6000]);
+wa_chk('facturaModel: subir el total se guarda', $r[0] === 'success' && (float) $fila()['total'] === 6000.0, $r);
+cuentas_insertar($db, 'factura_items', ['factura_id' => $s, 'description' => 'Servicio', 'amount' => '6000.00', 'subtotal' => '6000.00']);
+$r = $fm->updateFacturaSimple($s, ['ajustes' => ['abono' => '500']]);
+wa_chk('facturaModel: agregar un abono del documento con abonos se rechaza', ($r[2] ?? '') === facturaModel::ERROR_CUENTA_CON_ABONOS && cuentas_filas($db, 'factura_ajustes') === [], $r);
+$m->anularAbono('cobrar', $abono[1]['abono']['id'], null, 1);
+$r = $fm->deleteFacturaSimple($s);
+wa_chk('facturaModel: con el abono anulado se borra y la cuenta queda Anulada', $r[0] === 'success' && $fila() === [] && cc_cuenta($db, 'factura_id', $s)['anulada_at'] !== null, $r);
+
+$modelo = (string) file_get_contents(__DIR__ . '/../src/Models/facturaModel.php');
+$tramo = static function (string $desde, string $hasta) use ($modelo): string {
+    $i = (int) strpos($modelo, $desde);
+    return substr($modelo, $i, (int) strpos($modelo, $hasta, $i) - $i);
+};
+$enOrden = static function (string $texto, array $claves): bool {
+    $pos = array_map(static fn(string $c) => strpos($texto, $c), $claves);
+    $ordenadas = $pos;
+    sort($ordenadas);
+    return !in_array(false, $pos, true) && $pos === $ordenadas;
+};
+wa_chk('cableado: la guarda va dentro de la transacción y antes de escribir',
+    $enOrden($tramo('function updateFacturaSimple(', 'function deleteFacturaSimple('), ['beginTransaction', 'CuentaGuardas::antesDeCambiar', 'UPDATE facturas'])
+    && $enOrden($tramo('function deleteFacturaSimple(', 'function getFacturasPaginated('), ['beginTransaction', 'CuentaGuardas::antesDeBorrar', 'DELETE FROM factura_items']));
+wa_chk('el controlador de simples responde 409', preg_match('/ERROR_CUENTA_CON_ABONOS\s*=>\s*409/', (string) file_get_contents(__DIR__ . '/../src/Controllers/facturaSimpleController.php')) === 1);
+
 wa_fin();

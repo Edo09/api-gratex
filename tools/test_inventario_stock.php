@@ -1375,6 +1375,12 @@ final class IeFacConexion extends PDO
         return $s;
     }
 
+    // La guarda de las cuentas (CuentaGuardas) pregunta el motor para bloquear la fila.
+    public function getAttribute(int $attribute): mixed
+    {
+        return $attribute === PDO::ATTR_DRIVER_NAME ? 'mysql' : null;
+    }
+
     public function prepare(string $query, array $options = []): PDOStatement|false
     {
         return $this->sentencia($query);

@@ -1688,6 +1688,12 @@ final class WaS17Sentencia extends PDOStatement
     {
         return $this->fila ?? false;
     }
+
+    // La guarda de las cuentas pide todas las filas: aqui ningun documento tiene cuenta.
+    public function fetchAll(int $mode = PDO::FETCH_DEFAULT, mixed ...$args): array
+    {
+        return [];
+    }
 }
 
 final class WaS17Conexion extends PDO
@@ -1703,6 +1709,12 @@ final class WaS17Conexion extends PDO
     {
         $this->sentencias[] = preg_replace('/\s+/', ' ', $query);
         return new WaS17Sentencia($this->fila);
+    }
+
+    // La guarda de las cuentas (CuentaGuardas) pregunta el motor para bloquear la fila.
+    public function getAttribute(int $attribute): mixed
+    {
+        return $attribute === PDO::ATTR_DRIVER_NAME ? 'mysql' : null;
     }
 
     public function beginTransaction(): bool

@@ -268,6 +268,8 @@ function fsCodigoError(array $result): int
         facturaModel::ERROR_NO_ENCONTRADA => 404,
         // Una venta del POS no se edita ni se elimina desde aqui: el estado de la fila no lo permite.
         facturaModel::ERROR_VENTA_POS => 409,
+        // Con abonos en Por cobrar no se borra ni cambia lo que se cobra (CuentaGuardas).
+        facturaModel::ERROR_CUENTA_CON_ABONOS => 409,
         default => 400,
     };
 }

@@ -7,6 +7,7 @@ require_once(__DIR__ . '/../Utils/FacturacionElectronica/EstadosEcf.php');
 require_once(__DIR__ . '/../Utils/FacturacionElectronica/EcfNumeroOcupadoException.php');
 require_once(__DIR__ . '/../Utils/FacturacionElectronica/EcfVentaRepetidaException.php');
 require_once(__DIR__ . '/../Utils/FacturaSimpleAjustes.php');
+require_once(__DIR__ . '/../Utils/Cuentas/CuentaGuardas.php');
 
 class facturaModel
 {
@@ -27,6 +28,9 @@ class facturaModel
      * venta del POS (pos_idempotency_key no nulo): facturaSimpleController responde 409.
      */
     public const ERROR_VENTA_POS = 'venta_pos';
+
+    /** La factura simple tiene abonos en Por cobrar: el cambio o el borrado no se hace (CuentaGuardas). */
+    public const ERROR_CUENTA_CON_ABONOS = 'cuenta_con_abonos';
 
     /**
      * Una factura simple con la clave de idempotencia del POS es la venta de respaldo
@@ -1140,6 +1144,21 @@ class facturaModel
             }
 
             $this->conexion->beginTransaction();
+            // Por cobrar: con abonos no pasa a contado, no baja de lo abonado ni cambia su retencion o abono.
+            $choque = CuentaGuardas::antesDeCambiar($this->conexion, 'factura_id', $id,
+                function () use ($id, $row, $total, $tipoPago, $reescribir, $totalesAjustes): array {
+                    $antes = $this->getAjustesSimple($id);
+                    $despues = !$reescribir ? $antes
+                        : ($totalesAjustes !== null ? FacturaSimpleAjustes::filasAGuardar($totalesAjustes) : []);
+                    return [
+                        self::cuentaDeSimple((float) $row['total'], (int) $row['tipo_pago'], $antes),
+                        self::cuentaDeSimple($total, $tipoPago, $despues),
+                    ];
+                });
+            if ($choque !== null) {
+                $this->conexion->rollBack();
+                return ['error', $choque, self::ERROR_CUENTA_CON_ABONOS];
+            }
             $upd = $this->conexion->prepare(
                 'UPDATE facturas SET no_factura = :no_factura, date = :date,
                         client_id = :client_id, client_name = :client_name,
@@ -1191,9 +1210,21 @@ class facturaModel
         }
     }
 
+    /** Lo que CuentaReglas::problemaCambio compara de una factura simple, en centavos. */
+    private static function cuentaDeSimple(float $total, int $tipoPago, array $ajustes): array
+    {
+        return [
+            'tipo_pago' => $tipoPago,
+            'monto_c' => CuentaReglas::montoSimple(CobroReglas::centavosDb($total), $ajustes),
+            'retencion_c' => CobroReglas::centavosDb($ajustes['retencion_isr'] ?? 0),
+            'abono_doc_c' => CobroReglas::centavosDb($ajustes['abono'] ?? 0),
+        ];
+    }
+
     /**
      * Elimina una factura no electronica y sus lineas. Rechaza e-CF emitidos y las ventas del POS.
-     * @return array ['success', mensaje] | ['error', mensaje] | ['error', mensaje, self::ERROR_NO_ENCONTRADA | self::ERROR_VENTA_POS]
+     * @return array ['success', mensaje] | ['error', mensaje] | ['error', mensaje, self::ERROR_NO_ENCONTRADA | self::ERROR_VENTA_POS
+     *               | self::ERROR_CUENTA_CON_ABONOS]
      */
     public function deleteFacturaSimple(int $id): array
     {
@@ -1212,6 +1243,12 @@ class facturaModel
             }
 
             $this->conexion->beginTransaction();
+            // Con abonos en Por cobrar no se borra; sin ellos, su cuenta se va con ella.
+            $choque = CuentaGuardas::antesDeBorrar($this->conexion, 'factura_id', $id);
+            if ($choque !== null) {
+                $this->conexion->rollBack();
+                return ['error', $choque, self::ERROR_CUENTA_CON_ABONOS];
+            }
             $this->conexion->prepare('DELETE FROM factura_items WHERE factura_id = :id')->execute([':id' => $id]);
             $this->conexion->prepare('DELETE FROM facturas WHERE id = :id AND tipo_ecf IS NULL')->execute([':id' => $id]);
             $this->conexion->commit();

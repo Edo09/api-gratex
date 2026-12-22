@@ -88,6 +88,15 @@ final class CuentaSincronizador
         return $notas;
     }
 
+    /** El documento de la cuenta se borra: con abonos puestos a mano (aunque anulados) se anula; si no, se borra. */
+    public function retirar(int $cuentaId, string $motivo): void
+    {
+        $c = $this->filas('SELECT * FROM cuentas WHERE id = :id', [':id' => $cuentaId])[0] ?? null;
+        if ($c !== null) {
+            $this->aplicar($c, self::FUERA, $motivo, null, []);
+        }
+    }
+
     /**
      * Como se llega al monto de una cuenta: el total del documento y lo que se le resta. Centavos. Compra, saldo
      * inicial o documento que ya no se puede leer: el monto de la cuenta, sin restas.
@@ -797,7 +806,7 @@ final class CuentaSincronizador
         return (int) ($e->errorInfo[1] ?? 0) === 1062 || str_contains($e->getMessage(), 'UNIQUE constraint failed');
     }
 
-    private static function faltaTabla(PDOException $e): bool
+    public static function faltaTabla(PDOException $e): bool
     {
         return (int) ($e->errorInfo[1] ?? 0) === 1146 || str_contains($e->getMessage(), 'SQLSTATE[42S02]') || str_contains($e->getMessage(), 'no such table');
     }

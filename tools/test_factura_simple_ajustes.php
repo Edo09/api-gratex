@@ -228,6 +228,12 @@ final class FsConexionFalsa
     public array $errores = [];
     private bool $abierta = false;
 
+    /** La guarda de las cuentas (CuentaGuardas) pregunta el motor para bloquear la fila. */
+    public function getAttribute(int $atributo): mixed
+    {
+        return $atributo === PDO::ATTR_DRIVER_NAME ? 'mysql' : null;
+    }
+
     public function prepare(string $sql): FsSentenciaFalsa
     {
         $sql = trim((string) preg_replace('/\s+/', ' ', $sql));
