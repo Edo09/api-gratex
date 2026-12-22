@@ -1021,4 +1021,70 @@ wa_chk('el controlador atiende /{id}/condicion antes del alta y lo audita como U
     ['$isCondicionRequest', "gastoRespond(false, 'Elige si es un gasto menor"])
     && preg_match("/'module' => 'gastos', 'action' => 'UPDATE', 'entity_type' => 'gasto'/", $ctlG) === 1);
 
+// ===========================================================================
+// Parte 9 — Respuestas de ejemplo para la web (--fixtures=<carpeta>)
+// ===========================================================================
+// Cada respuesta sale del modelo, con el mismo sobre que le pone cuentasController, asi que la web prueba sus esquemas
+// contra lo que la API manda de verdad.
+echo "\n== Parte 9: respuestas de ejemplo ==\n";
+$db = cc_base();
+$cliente = cc_cliente($db);
+$m = cc_modelo($db);
+// Parcial: E31 con retencion de ITBIS, una nota de credito aplicada sola, un abono anulado y uno vigente.
+$parcial = cuentas_factura($db, ['e_ncf' => 'E310000000101', 'total' => '50000.00', 'client_id' => $cliente, 'client_name' => 'ACME Dominicana SRL',
+    'date' => '2026-12-16 09:00:00', 'xml_firmado' => cuentas_xml(50000, ['tipo_pago' => 2, 'fecha_limite' => '15-01-2027', 'itbis_retenido' => 1350])]);
+cc_nota($db, 'E310000000101', 2000, ['e_ncf' => 'E340000000101', 'date' => '2026-12-18 09:00:00']);
+// Pendiente, Saldada y Anulada (con abonos, asi que lleva aviso): facturas simples.
+cc_simple($db, ['NCF' => 'B0100000102', 'total' => '8200.00', 'date' => '2026-12-12 09:00:00']);
+$saldada = cc_simple($db, ['NCF' => 'B0100000103', 'total' => '3000.00', 'date' => '2026-12-03 09:00:00', 'client_name' => 'Comercial Ruiz']);
+$anulada = cc_simple($db, ['NCF' => 'B0100000104', 'total' => '6000.00', 'date' => '2026-12-04 09:00:00', 'client_name' => 'Ferretería Díaz']);
+$m->sincronizar();
+$idDe = static fn(int $factura): int => (int) cc_cuenta($db, 'factura_id', $factura)['id'];
+$otra = $m->registrarAbono('cobrar', $idDe($parcial), cc_datos(500000, ['observaciones' => 'Cheque equivocado', 'metodo' => 'cheque']), 1);
+$m->anularAbono('cobrar', $otra[1]['abono']['id'], 'Se registró en la cuenta equivocada', 1);
+$abono = $m->registrarAbono('cobrar', $idDe($parcial), cc_datos(1800000, ['observaciones' => 'Transferencia BHD']), 1);
+$m->registrarAbono('cobrar', $idDe($saldada), cc_datos(15000, ['metodo' => 'retencion', 'fecha' => '2026-12-18']), 1);
+$m->registrarAbono('cobrar', $idDe($saldada), cc_datos(285000, ['metodo' => 'efectivo']), 1);
+$m->registrarAbono('cobrar', $idDe($anulada), cc_datos(100000), 1);
+$db->exec("UPDATE facturas SET tipo_pago = 'cash' WHERE id = {$anulada}");
+// Vencida: un saldo inicial.
+$saldo = $m->crearSaldo('cobrar', cc_saldo($cliente, ['fecha' => '2026-11-01', 'fecha_vencimiento' => '2026-11-05', 'monto_c' => 820000]), 1);
+
+$aviso = $m->sincronizar();
+$lista = $m->listar('cobrar', cc_filtros(['estado' => 'todas']))[1];
+$porEstado = array_column($lista['filas'], null, 'estado');
+ksort($porEstado);
+wa_chk('la lista de ejemplo trae los cinco estados', array_keys($porEstado) === ['Anulada', 'Parcial', 'Pendiente', 'Saldada', 'Vencida'], array_column($lista['filas'], 'estado', 'documento'));
+wa_chk('...y la anulada con abonos lleva su aviso', ($porEstado['Anulada']['aviso'] ?? null) === cuentaModel::AVISO_ANULADA_CON_ABONOS, $porEstado['Anulada'] ?? null);
+$detalle = $m->detalle('cobrar', $idDe($parcial))[1];
+wa_chk('el detalle de ejemplo trae el abono automático, el anulado, la nota y la retención',
+    count(array_filter($detalle['abonos'], static fn(array $a): bool => $a['automatico'])) === 1
+    && count(array_filter($detalle['abonos'], static fn(array $a): bool => $a['anulado'])) === 1
+    && ($detalle['notas'][0]['ncf'] ?? null) === 'E340000000101' && $detalle['desglose']['retencion_itbis'] === 1350.0
+    && $detalle['cuenta']['estado'] === 'Parcial', $detalle);
+
+$extra = ['arranque' => $m->arranque(), 'aviso' => $aviso];
+$fx = [
+    'lista' => $lista + $extra,
+    'resumen' => $m->resumen('cobrar')[1] + $extra,
+    'estado-cuenta' => $m->estadoCuenta('cobrar', ['client_id' => $cliente])[1] + $extra,
+    'detalle' => $detalle,
+    'arranque' => ['fecha_arranque' => $m->arranque(), 'editable' => $m->arranqueEditable(true)],
+    'abono' => $abono[1],
+    'saldo' => $saldo[1],
+];
+wa_chk('las respuestas de ejemplo salen sin errores', !in_array(null, $fx, true) && $abono[0] === 'success' && $saldo[0] === 'success' && $aviso === null
+    && $fx['estado-cuenta']['tercero']['nombre'] === 'ACME Dominicana SRL', [$abono, $saldo, $aviso]);
+$carpetaFixtures = wa_arg('fixtures');
+if ($carpetaFixtures !== null && $carpetaFixtures !== '') {
+    if (!is_dir($carpetaFixtures)) {
+        mkdir($carpetaFixtures, 0777, true);
+    }
+    foreach ($fx as $nombre => $datos) {
+        file_put_contents($carpetaFixtures . '/' . $nombre . '.json',
+            json_encode(['status' => true, 'data' => $datos], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRESERVE_ZERO_FRACTION) . "\n");
+    }
+    echo "  (respuestas de ejemplo escritas en {$carpetaFixtures}: " . implode(', ', array_keys($fx)) . ")\n";
+}
+
 wa_fin();
