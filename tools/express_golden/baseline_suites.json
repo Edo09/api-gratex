@@ -1,8 +1,8 @@
 {
     "version": 1,
-    "git_sha": "96bf058932f18d509fd51d188deda9b3bc23b2a1",
+    "git_sha": "817c2a49b0889b7a3fc8597c3bb89afc09ee6b95",
     "php": "8.5",
-    "capturado": "2026-12-22T13:33:14-04:00",
+    "capturado": "2026-12-22T16:47:22-04:00",
     "suites": {
         "test_write_ahead_puro.php": {
             "total": 463,
@@ -292,7 +292,7 @@
             "estado": "OK"
         },
         "test_cuentas.php": {
-            "total": 194,
+            "total": 226,
             "fallos": 0,
             "saltadas": 0,
             "pinned": false,
