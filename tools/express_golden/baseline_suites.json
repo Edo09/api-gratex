@@ -1,8 +1,8 @@
 {
     "version": 1,
-    "git_sha": "790fc1fc9fdcc645108ddd5292d5ae51f3095381",
+    "git_sha": "db82971acc8e2cf05401cc6700b2f1119da908eb",
     "php": "8.5",
-    "capturado": "2026-12-18T13:53:22-04:00",
+    "capturado": "2026-12-22T12:33:24-04:00",
     "suites": {
         "test_write_ahead_puro.php": {
             "total": 463,
@@ -187,7 +187,7 @@
             "estado": "OK"
         },
         "test_gastos_envio_diferido.php": {
-            "total": 77,
+            "total": 80,
             "fallos": 0,
             "saltadas": 0,
             "pinned": false,
@@ -286,6 +286,13 @@
         },
         "test_lectura_gasto.php": {
             "total": 113,
+            "fallos": 0,
+            "saltadas": 0,
+            "pinned": false,
+            "estado": "OK"
+        },
+        "test_cuentas.php": {
+            "total": 191,
             "fallos": 0,
             "saltadas": 0,
             "pinned": false,
