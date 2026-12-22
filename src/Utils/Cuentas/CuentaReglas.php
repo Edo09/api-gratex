@@ -25,6 +25,8 @@ final class CuentaReglas
 
     /** El ENUM de cuenta_abonos.metodo. La retencion salda sin que entre dinero. */
     public const METODOS = ['efectivo', 'transferencia', 'cheque', 'tarjeta', 'retencion', 'nota_credito'];
+    /** Los que no son dinero: en la lista de pagos se suman aparte. */
+    public const SIN_DINERO = ['retencion', 'nota_credito'];
 
     /** Estados de un e-CF recibido que no generan deuda (ecf_recibidos.estado). */
     public const RECIBIDO_INVALIDO = ['RECHAZADO', 'ERROR_FIRMA', 'ERROR_XSD'];
@@ -47,6 +49,7 @@ final class CuentaReglas
     public const MSG_RUTA = 'Esta dirección de cuentas no existe.';
     public const MSG_METODO_HTTP = 'Esta acción de cuentas no admite ese método.';
     public const MSG_SIN_PERMISO = 'No tienes permiso para hacer esto. Pídeselo a un administrador.';
+    public const MSG_DESDE_HASTA = 'La fecha «Desde» no puede ser posterior a «Hasta».';
 
     // ------------------------------------------------------------------------
     // Documentos
@@ -147,6 +150,13 @@ final class CuentaReglas
             return 'rechazado_por_la_empresa';
         }
         return in_array(strtoupper(trim($estado)), self::RECIBIDO_INVALIDO, true) ? 'invalido' : 'vale';
+    }
+
+    /** Un comprobante que emitio la empresa (compra E41/E47 o gasto menor E43) y la DGII no acepto. */
+    public static function noAceptada(string $tipoGasto, ?string $estadoDgii): bool
+    {
+        return in_array(strtoupper($tipoGasto), ['E41', 'E43', 'E47'], true)
+            && in_array(strtoupper(trim((string) $estadoDgii)), ['RECHAZADO', 'NO_ENCONTRADO'], true);
     }
 
     /** 'RNC|NCF' (solo los digitos del RNC, el NCF en mayusculas); null si falta alguno. */
@@ -287,6 +297,34 @@ final class CuentaReglas
     }
 
     /**
+     * Filtros de la lista de pagos a proveedores: ?proveedor_rnc (con o sin guiones) o ?proveedor (nombre), ?documento
+     * (numero de factura), ?desde y ?hasta (inclusive), ?page y ?pageSize.
+     */
+    public static function validarFiltrosPagos(array $q): array
+    {
+        $texto = static fn(string $clave): ?string => isset($q[$clave]) && is_string($q[$clave]) && trim($q[$clave]) !== ''
+            ? mb_substr(trim($q[$clave]), 0, 100) : null;
+        $desde = $texto('desde');
+        $hasta = $texto('hasta');
+        foreach ([$desde, $hasta] as $f) {
+            if ($f !== null && !CobroReglas::fechaValida($f)) {
+                return ['error', self::MSG_FECHA, 422];
+            }
+        }
+        if ($desde !== null && $hasta !== null && $desde > $hasta) {
+            return ['error', self::MSG_DESDE_HASTA, 422];
+        }
+        $rnc = $texto('proveedor_rnc');
+        return ['success', [
+            'proveedor_rnc' => $rnc === null ? null : (string) preg_replace('/\D/', '', $rnc),
+            'proveedor' => $texto('proveedor'),
+            'documento' => $texto('documento'),
+            'desde' => $desde,
+            'hasta' => $hasta,
+        ] + CobroReglas::paginacion($q)];
+    }
+
+    /**
      * ¿Se puede cambiar un documento que tiene abonos (manuales) por $abonadoC? null = si. $antes y $despues:
      * tipo_pago, monto_c (lo que se debe), retencion_c y abono_doc_c (los del documento). $despues['fecha'], si el documento
      * puede cambiarla, no queda antes de $arranque: la cuenta dejaria de seguirse.
@@ -344,9 +382,9 @@ final class CuentaReglas
      * Que accion pide una peticion a /api/cuentas-cobrar o /api/cuentas-pagar. Lee la ruta a partir del PRIMER '/api/'
      * (como el Router) y solo mira los segmentos de despues de $segmento.
      *
-     * Acciones: lista, resumen, estado_cuenta, detalle, abonar, anular_abono, crear_saldo, anular_saldo, arranque y
-     * guardar_arranque. 'metodo' = la ruta existe pero no con ese metodo (405); 'desconocida' = no existe (404). El id
-     * es el de la cuenta (el del abono en anular_abono).
+     * Acciones: lista, resumen, estado_cuenta, detalle, abonar, anular_abono, crear_saldo, anular_saldo, arranque,
+     * guardar_arranque y pagos (solo por pagar). 'metodo' = la ruta existe pero no con ese metodo (405);
+     * 'desconocida' = no existe (404). El id es el de la cuenta (el del abono en anular_abono).
      *
      * @return array{accion:string, id:?int}
      */
@@ -371,6 +409,8 @@ final class CuentaReglas
                 'saldos' => ['POST' => 'crear_saldo'],
                 'arranque' => ['GET' => 'arranque', 'PUT' => 'guardar_arranque'],
             };
+        } elseif ($n === 1 && $seg[0] === 'pagos' && $segmento === 'cuentas-pagar') {
+            $permitidos = ['GET' => 'pagos'];
         } elseif ($n === 1 && CobroReglas::idDe($seg[0]) !== null) {
             $r['id'] = CobroReglas::idDe($seg[0]);
             $permitidos = ['GET' => 'detalle'];

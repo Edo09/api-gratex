@@ -28,6 +28,8 @@ class cuentaModel
     public const MSG_SIN_ARRANQUE = 'Primero elige desde qué fecha llevas tus cuentas.';
     public const MSG_SOLO_ADMIN = 'Solo un administrador puede cambiar la fecha de arranque.';
     public const MSG_ARRANQUE_FIJO = 'Ya hay abonos o saldos iniciales: la fecha de arranque no se puede cambiar.';
+    public const MOTIVO_PAGO_CUENTA_ANULADA = 'Cuenta anulada';
+    public const MOTIVO_PAGO_NO_ACEPTADA = 'La DGII no la aceptó';
 
     private const MSG_GUARDAR = 'No se pudo guardar. Intenta de nuevo.';
 
@@ -37,6 +39,7 @@ class cuentaModel
 
     private PDO $db;
     private bool $mysql;
+    private string $ambiente;
     /** @var callable(): string */
     private $reloj;
     private CuentaSincronizador $sincronizador;
@@ -52,7 +55,8 @@ class cuentaModel
         $this->db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
         $this->mysql = $this->db->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql';
         $this->reloj = $reloj ?? static fn(): string => date('Y-m-d H:i:s');
-        $this->sincronizador = new CuentaSincronizador($this->db, $ambiente ?? AmbienteResolver::active() ?? 'ecf', $this->reloj);
+        $this->ambiente = $ambiente ?? AmbienteResolver::active() ?? 'ecf';
+        $this->sincronizador = new CuentaSincronizador($this->db, $this->ambiente, $this->reloj);
     }
 
     public function hoy(): string
@@ -207,6 +211,162 @@ class cuentaModel
             'notas' => array_map(static fn(array $n): array => ['ncf' => $n['ncf'], 'fecha' => $n['fecha'], 'monto' => $numero($n['monto_c']),
                 'aplicado' => $numero($n['aplicado_c']), 'excedente' => $numero($n['excedente_c'])], $this->sincronizador->notasDeCuenta($id)),
         ]];
+    }
+
+    /**
+     * Lista de pagos a proveedores (docs/specs/pagos-a-proveedores.md): los abonos puestos a mano en las cuentas por
+     * pagar y lo que se pago al registrarlo (compras de contado y gastos menores, desde el arranque). Las dos fuentes se
+     * juntan, filtran, ordenan y paginan en PHP (sin UNION). Los totales son del filtro completo y la lista de
+     * proveedores, de todo.
+     *
+     * @param array $filtros la salida de CuentaReglas::validarFiltrosPagos
+     */
+    public function pagos(array $filtros): array
+    {
+        $arranque = $this->arranque();
+        $filas = $arranque === null ? [] : array_merge($this->abonosPagados(), $this->pagadosAlRegistrar($arranque));
+        // La mas nueva primero; a igual fecha, el id mayor (abonos y compras no comparten ids: el tipo desempata).
+        usort($filas, static fn(array $a, array $b): int => [$b['fecha'], $b['id'], $b['tipo']] <=> [$a['fecha'], $a['id'], $a['tipo']]);
+        $proveedores = self::proveedoresDe($filas);
+        $filas = array_values(array_filter($filas, static fn(array $f): bool => self::pagoPasa($f, $filtros)));
+
+        $pagado = $sinDinero = 0;
+        foreach ($filas as $f) {
+            if ($f['anulado']) {
+                continue;
+            }
+            if (in_array($f['metodo'], CuentaReglas::SIN_DINERO, true)) {
+                $sinDinero += CobroReglas::centavosDb($f['monto']);
+            } else {
+                $pagado += CobroReglas::centavosDb($f['monto']);
+            }
+        }
+        return ['success', [
+            'filas' => array_slice($filas, $filtros['offset'], $filtros['pageSize']),
+            'totales' => ['pagado' => CobroReglas::aDecimal($pagado), 'no_monetario' => CobroReglas::aDecimal($sinDinero)],
+            'proveedores' => $proveedores,
+            'pagination' => ['page' => $filtros['page'], 'pageSize' => $filtros['pageSize'], 'total' => count($filas),
+                'totalPages' => (int) ceil(count($filas) / $filtros['pageSize'])],
+        ]];
+    }
+
+    /** @return list<array> los abonos puestos a mano; uno anulado, o en una cuenta anulada, sale como anulado */
+    private function abonosPagados(): array
+    {
+        $filas = [];
+        foreach ($this->consulta("SELECT a.id, a.cuenta_id, a.monto, a.fecha, a.metodo, a.observaciones, a.anulado_at, a.motivo_anulacion,
+                                         c.gasto_id, c.tercero_nombre, c.tercero_rnc, c.documento, c.anulada_at
+                                    FROM cuenta_abonos a JOIN cuentas c ON c.id = a.cuenta_id
+                                   WHERE c.tipo = 'pagar' AND a.automatico = 0") as $a) {
+            $abonoAnulado = $a['anulado_at'] !== null;
+            $cuentaAnulada = $a['anulada_at'] !== null;
+            $filas[] = self::filaPago('abono', $a, [
+                'cuenta_id' => (int) $a['cuenta_id'], 'gasto_id' => $a['gasto_id'] === null ? null : (int) $a['gasto_id'],
+                'proveedor' => ['nombre' => (string) $a['tercero_nombre'], 'rnc' => $a['tercero_rnc']], 'documento' => (string) $a['documento'],
+                'metodo' => $a['metodo'], 'monto' => $a['monto'], 'observaciones' => $a['observaciones'],
+                'anulado' => $abonoAnulado || $cuentaAnulada,
+                'anulado_motivo' => ($abonoAnulado ? $a['motivo_anulacion'] : null) ?? ($cuentaAnulada ? self::MOTIVO_PAGO_CUENTA_ANULADA : null),
+            ]);
+        }
+        return $filas;
+    }
+
+    /**
+     * Lo que se paga al registrarlo: compras de contado y gastos menores (todo menos E34). La misma compra escrita dos
+     * veces cuenta una; si alguna es a credito o tiene cuenta viva, se debe y no es un pago.
+     *
+     * @return list<array>
+     */
+    private function pagadosAlRegistrar(string $arranque): array
+    {
+        $cuentas = $this->consulta("SELECT gasto_id, clave_compra FROM cuentas WHERE tipo = 'pagar' AND anulada_at IS NULL");
+        $conCuenta = array_flip(array_filter(array_column($cuentas, 'gasto_id')));
+        $claves = array_flip(array_filter(array_column($cuentas, 'clave_compra')));
+
+        $grupos = [];
+        foreach ($this->gastosDesde($arranque) as $g) {
+            if (!str_ends_with(strtoupper((string) $g['estado_dgii']), '_ARCHIVADO')) {
+                $grupos[CuentaReglas::claveCompra($g['rnc_proveedor'], $g['ncf']) ?? "g{$g['id']}"][] = $g;
+            }
+        }
+        $filas = [];
+        foreach ($grupos as $clave => $grupo) {
+            $seDebe = isset($claves[$clave]);
+            foreach ($grupo as $g) {
+                $seDebe = $seDebe || (int) $g['tipo_pago'] === 2 || isset($conCuenta[$g['id']]);
+            }
+            if ($seDebe) {
+                continue;
+            }
+            $validas = array_values(array_filter($grupo, static fn(array $g): bool => !CuentaReglas::noAceptada((string) $g['tipo_gasto'], $g['estado_dgii'])));
+            $g = $validas[0] ?? $grupo[0];
+            if (CobroReglas::centavosDb($g['total']) <= 0) {
+                continue;
+            }
+            $filas[] = self::filaPago('contado', $g, [
+                'cuenta_id' => null, 'gasto_id' => (int) $g['id'],
+                'proveedor' => ['nombre' => (string) $g['nombre_proveedor'], 'rnc' => preg_replace('/\D/', '', (string) $g['rnc_proveedor']) ?: null],
+                'documento' => trim((string) $g['ncf']) !== '' ? (string) $g['ncf'] : 'Por emitir',
+                'metodo' => $g['metodo_pago'] ?? null, 'monto' => $g['total'], 'observaciones' => null,
+                'anulado' => $validas === [], 'anulado_motivo' => $validas === [] ? self::MOTIVO_PAGO_NO_ACEPTADA : null,
+            ]);
+        }
+        return $filas;
+    }
+
+    /** Los gastos que pueden salir en Pagos. En una base sin la 047 salen sin forma de pago. */
+    private function gastosDesde(string $arranque): array
+    {
+        $sql = "SELECT id, tipo_gasto, ncf, rnc_proveedor, nombre_proveedor, fecha, total, estado_dgii, tipo_pago%s
+                  FROM gastos WHERE tipo_gasto <> 'E34' AND ambiente = :amb AND fecha >= :arranque ORDER BY id";
+        $params = [':amb' => $this->ambiente, ':arranque' => $arranque];
+        try {
+            return $this->consulta(sprintf($sql, ', metodo_pago'), $params);
+        } catch (PDOException $e) {
+            if (!str_contains($e->getMessage(), 'metodo_pago')) {
+                throw $e;
+            }
+            return $this->consulta(sprintf($sql, ''), $params);
+        }
+    }
+
+    /** Una fila de la lista de pagos. $de trae id y fecha; $resto, lo demas (monto como sale de la base). */
+    private static function filaPago(string $tipo, array $de, array $resto): array
+    {
+        return ['tipo' => $tipo, 'id' => (int) $de['id'], 'cuenta_id' => $resto['cuenta_id'], 'gasto_id' => $resto['gasto_id'],
+            'fecha' => substr((string) $de['fecha'], 0, 10), 'proveedor' => $resto['proveedor'], 'documento' => $resto['documento'],
+            'metodo' => $resto['metodo'], 'monto' => CobroReglas::aNumero(CobroReglas::centavosDb($resto['monto'])),
+            'anulado' => $resto['anulado'], 'anulado_motivo' => $resto['anulado_motivo'], 'observaciones' => $resto['observaciones']];
+    }
+
+    /** Cada proveedor una vez (por RNC; sin RNC, por nombre), con el nombre de su fila mas nueva, en orden alfabetico. */
+    private static function proveedoresDe(array $filas): array
+    {
+        $por = [];
+        foreach ($filas as $f) {
+            $p = $f['proveedor'];
+            if ($p['nombre'] !== '') {
+                $por[$p['rnc'] ?? 'n:' . mb_strtolower($p['nombre'])] ??= $p;
+            }
+        }
+        $lista = array_values($por);
+        $orden = static fn(string $n): string => strtr(mb_strtolower($n), ['á' => 'a', 'é' => 'e', 'í' => 'i', 'ó' => 'o', 'ú' => 'u', 'ñ' => 'n~']);
+        usort($lista, static fn(array $a, array $b): int => strcmp($orden($a['nombre']), $orden($b['nombre'])));
+        return $lista;
+    }
+
+    private static function pagoPasa(array $f, array $q): bool
+    {
+        if ($q['proveedor_rnc'] !== null && $f['proveedor']['rnc'] !== $q['proveedor_rnc']) {
+            return false;
+        }
+        if ($q['proveedor'] !== null && mb_strtolower($f['proveedor']['nombre']) !== mb_strtolower($q['proveedor'])) {
+            return false;
+        }
+        if ($q['documento'] !== null && !str_contains(mb_strtolower($f['documento']), mb_strtolower($q['documento']))) {
+            return false;
+        }
+        return ($q['desde'] === null || $f['fecha'] >= $q['desde']) && ($q['hasta'] === null || $f['fecha'] <= $q['hasta']);
     }
 
     // ========================================================================
@@ -523,6 +683,13 @@ class cuentaModel
             'nota_ncf' => $a['nota_ncf'], 'anulado' => $a['anulado_at'] !== null, 'motivo_anulacion' => $a['motivo_anulacion'],
             'created_at' => $a['created_at'],
         ];
+    }
+
+    private function consulta(string $sql, array $params = []): array
+    {
+        $st = $this->db->prepare($sql);
+        $st->execute($params);
+        return $st->fetchAll(PDO::FETCH_ASSOC);
     }
 
     private function paraActualizar(): string

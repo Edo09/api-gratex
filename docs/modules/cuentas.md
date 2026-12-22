@@ -1,8 +1,9 @@
 # Módulo de Cuentas por cobrar y por pagar
 
 Cada factura y cada compra **a crédito** tiene su saldo, su vencimiento, sus abonos y su estado, con totales, antigüedad, estado
-de cuenta por cliente o proveedor y saldos iniciales. Todo en **RD$**. Diseño (y el porqué de cada regla):
-[specs/cuentas-por-cobrar-pagar.md](../specs/cuentas-por-cobrar-pagar.md). No confundir con [Cobros](cobros.md), que lleva un cobro
+de cuenta por cliente o proveedor y saldos iniciales, y la lista de [pagos a proveedores](#pagos-a-proveedores). Todo en
+**RD$**. Diseño (y el porqué de cada regla): [specs/cuentas-por-cobrar-pagar.md](../specs/cuentas-por-cobrar-pagar.md) y
+[specs/pagos-a-proveedores.md](../specs/pagos-a-proveedores.md). No confundir con [Cobros](cobros.md), que lleva un cobro
 mensual por cliente.
 
 - Rutas: `/api/cuentas-cobrar` y `/api/cuentas-pagar` · módulos RBAC con el mismo nombre (operativos; `admin` los tiene por `*`).
@@ -23,7 +24,8 @@ mensual por cliente.
 | `cuenta_abonos` | Abonos: `monto`, `fecha`, `metodo`, `observaciones`, `automatico` (nota de crédito aplicada sola), `nota_ncf`, clave de idempotencia y anulación |
 
 Además la 046 agrega `gastos.tipo_pago` y `gastos.fecha_limite_pago`, y en `ecf_recibidos` `tipo_pago`, `fecha_limite_pago`,
-`ncf_modificado` y `monto_neto` (lo que se lee del XML una sola vez).
+`ncf_modificado` y `monto_neto` (lo que se lee del XML una sola vez). La **047** agrega `gastos.metodo_pago` (cómo se pagó una
+compra de contado o un gasto) y deja `gastos.rnc_proveedor` opcional (un gasto menor sin proveedor).
 
 Los índices únicos (`factura_id`, `gasto_id`, `recibido_id`, `clave_compra`, `idempotency_key`) impiden dos cuentas para lo mismo.
 `cuentas.abonado` es una caché que se recalcula desde los abonos vigentes en cada cambio, con la fila bloqueada. El estado no se
@@ -117,6 +119,27 @@ a mano (también anulados) ni saldos iniciales; las cuentas se rehacen.
 | `FALTA_ARRANQUE` | 409 | cargar un saldo sin fecha de arranque |
 | `ARRANQUE_FIJO` | 409 | corregir la fecha cuando ya hay abonos o saldos |
 
+## Pagos a proveedores
+
+`GET /api/cuentas-pagar/pagos` (en `cuentas-cobrar` no existe; permiso `cuentas-pagar`). Consulta: `proveedor_rnc` (con o sin
+guiones) o `proveedor` (nombre, para los que no tienen RNC), `documento` (parte del número), `desde` y `hasta` (inclusive),
+`page`, `pageSize`. `desde` posterior a `hasta` → 422. `data`: `filas`, `totales` (`pagado` y `no_monetario`, en texto),
+`proveedores` (`nombre`, `rnc`: todos los que tienen alguna fila, sin aplicar filtros, por nombre), `pagination`, `arranque`,
+`aviso`. Sincroniza antes de leer. No hay tabla de pagos: la lista se arma al leer.
+
+Una fila: `tipo` (`abono` o `contado`), `id` (del abono o de la compra), `cuenta_id`, `gasto_id`, `fecha`, `proveedor`
+(`nombre`, `rnc`), `documento` (NCF o «Por emitir»), `metodo`, `monto`, `anulado`, `anulado_motivo`, `observaciones`. De la
+fecha más nueva a la más vieja.
+
+- **`abono`:** los abonos puestos a mano en las cuentas por pagar (no las notas de crédito aplicadas solas). Uno anulado, o de una
+  cuenta anulada (motivo «Cuenta anulada»), llega con `anulado: true`.
+- **`contado`:** lo que se pagó al registrarlo, desde la fecha de arranque y del ambiente activo: gastos menores y compras de
+  contado (todo menos E34). La misma compra escrita dos veces (RNC con y sin guiones) cuenta una. No sale si es a crédito o si
+  tiene una cuenta viva (su e-CF recibido dice crédito). Sin forma guardada, `metodo` es `null`. Una E41/E43/E47 que la DGII no
+  aceptó llega anulada («La DGII no la aceptó»).
+- **Totales:** de todo el filtro (no de la página), sin lo anulado. `no_monetario` son las retenciones y notas de crédito puestas
+  a mano; `pagado`, todo lo demás.
+
 ## Documentos con abonos
 
 Con abonos manuales vigentes (también en Por pagar):
@@ -128,8 +151,9 @@ Con abonos manuales vigentes (también en Por pagar):
 
 ## Condición de las compras
 
-Ver [Gastos](gastos.md). Al registrar una compra (`POST /api/gastos`) viajan `tipo_pago` (1 contado, 2 crédito) y
-`fecha_limite_pago`; `POST /api/gastos/{id}/condicion` los cambia. No aplica a la E34 ni a los gastos menores. A crédito sin fecha:
+Ver [Gastos](gastos.md). Al registrar una compra (`POST /api/gastos`) viajan `tipo_pago` (1 contado, 2 crédito),
+`fecha_limite_pago` y, a contado, `metodo_pago` (también en un gasto menor); `POST /api/gastos/{id}/condicion` los cambia. El
+crédito no aplica a la E34 ni a los gastos menores. A crédito sin fecha:
 fecha + 30. A crédito, la E41/E47 sale con `TipoPago = 2` y su `FechaLimitePago`; en el envío diferido el vencimiento no queda
 antes del día del envío. Una E41/E47 solo se cambia mientras la DGII no la haya aceptado (`PENDIENTE_EMISION`, `ERROR`,
 `RECHAZADO`, `NO_ENCONTRADO`) y no mientras se envía (409).
@@ -144,8 +168,9 @@ compra es `gastos` / `UPDATE`.
 
 Este orden no se cambia:
 
-1. **046** en la base de cada empresa (registrar una compra a crédito usa sus columnas). Comprobar con
-   `tools/verificar_migraciones_tenant.sql`: la 046 debe decir `APLICADA` en todas.
+1. **046** y **047** en la base de cada empresa (registrar una compra a crédito usa las columnas de la 046; la 047 deja
+   guardar un gasto menor sin proveedor). Comprobar con `tools/verificar_migraciones_tenant.sql`: las dos deben decir
+   `APLICADA` en todas.
 2. **029** en la master.
 3. Subir la API, **los archivos nuevos primero**: `src/Utils/Cuentas/`, `src/Utils/Gastos/GastoCondicion.php`,
    `src/Models/cuentaModel.php` y `src/Controllers/cuentasController.php`; después `facturaModel.php`, `gastoModel.php` y
@@ -156,8 +181,8 @@ Este orden no se cambia:
 
 ## Pruebas
 
-`php -d extension=pdo_sqlite tools/test_cuentas.php` (reglas, sincronización, notas, modelo, protecciones y condición de compra,
-sobre SQLite en memoria). Con `--fixtures=<carpeta>` escribe las respuestas reales del modelo que usa la web.
+`php -d extension=pdo_sqlite tools/test_cuentas.php` (reglas, sincronización, notas, modelo, protecciones, condición de compra
+y lista de pagos, sobre SQLite en memoria). Con `--fixtures=<carpeta>` escribe las respuestas reales del modelo que usa la web.
 
 ## Límites conocidos
 

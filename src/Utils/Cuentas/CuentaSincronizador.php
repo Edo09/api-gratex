@@ -450,8 +450,7 @@ final class CuentaSincronizador
         if ($monto <= 0) {
             return [self::FUERA, 'La compra ya no deja nada por pagar.', null];
         }
-        $noAceptada = in_array($g['tipo_gasto'], ['E41', 'E47'], true)
-            && in_array(strtoupper((string) $g['estado_dgii']), ['RECHAZADO', 'NO_ENCONTRADO'], true);
+        $noAceptada = CuentaReglas::noAceptada((string) $g['tipo_gasto'], $g['estado_dgii']);
         $fecha = substr((string) $g['fecha'], 0, 10);
         return [self::VIVE, '', [
             'origen' => 'gasto', 'gasto_id' => (int) $g['id'], 'recibido_id' => null, 'clave_compra' => $clave, 'client_id' => null,

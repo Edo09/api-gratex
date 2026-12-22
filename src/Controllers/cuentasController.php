@@ -19,6 +19,8 @@ require_once(__DIR__ . '/../PermissionGate.php');
  *   GET  /?page&pageSize&query&estado          la lista (abiertas, por defecto)
  *   GET  /resumen                              total, vencido y antiguedad
  *   GET  /estado-cuenta?client_id|rnc|nombre   las cuentas de un cliente o proveedor
+ *   GET  /pagos?proveedor_rnc|proveedor&documento&desde&hasta&page&pageSize
+ *                                              lo pagado a proveedores (solo /api/cuentas-pagar)
  *   GET  /{id}                                 una cuenta con sus abonos, desglose y notas
  *   POST /{id}/abonos                          registrar un abono
  *   POST /abonos/{id}/anular                   anular un abono (nunca se borra)
@@ -27,7 +29,7 @@ require_once(__DIR__ . '/../PermissionGate.php');
  *   GET  /arranque, PUT /arranque              desde que fecha se llevan las cuentas
  *
  * Las reglas viven en CuentaReglas, el SQL en cuentaModel y la sincronizacion con los documentos en
- * CuentaSincronizador. La lista, el resumen y el estado de cuenta sincronizan antes de leer. Orden de las revisiones,
+ * CuentaSincronizador. La lista, el resumen, el estado de cuenta y los pagos sincronizan antes de leer. Orden de las revisiones,
  * como cobroController: token (401), modulo (403), ruta (404 / 405) y recien entonces la base.
  */
 
@@ -110,9 +112,10 @@ try {
         case 'lista':
         case 'resumen':
         case 'estado_cuenta':
+        case 'pagos':
             $filtros = null;
-            if ($ruta['accion'] === 'lista') {
-                $filtros = CuentaReglas::validarFiltros($_GET);
+            if ($ruta['accion'] === 'lista' || $ruta['accion'] === 'pagos') {
+                $filtros = $ruta['accion'] === 'lista' ? CuentaReglas::validarFiltros($_GET) : CuentaReglas::validarFiltrosPagos($_GET);
                 if ($filtros[0] !== 'success') {
                     cuentasResponderError($filtros);
                     break;
@@ -123,6 +126,8 @@ try {
                 $r = $modelo->listar($tipo, $filtros[1]);
             } elseif ($ruta['accion'] === 'resumen') {
                 $r = $modelo->resumen($tipo);
+            } elseif ($ruta['accion'] === 'pagos') {
+                $r = $modelo->pagos($filtros[1]);
             } else {
                 $tercero = [];
                 foreach (['client_id', 'rnc', 'nombre'] as $clave) {

@@ -1096,11 +1096,126 @@ wa_chk('el controlador atiende /{id}/condicion antes del alta y lo audita como U
     && preg_match("/'module' => 'gastos', 'action' => 'UPDATE', 'entity_type' => 'gasto'/", $ctlG) === 1);
 
 // ===========================================================================
-// Parte 9 — Respuestas de ejemplo para la web (--fixtures=<carpeta>)
+// Parte 9 — Lista de pagos a proveedores (docs/specs/pagos-a-proveedores.md)
+// ===========================================================================
+echo "\n== Parte 9: pagos a proveedores ==\n";
+
+/** Lo que dice cada fila de la lista de pagos, en una línea. */
+function cc_lineas(array $filas): array
+{
+    $l = array_map(static fn(array $f): string => "{$f['tipo']} {$f['documento']} " . number_format($f['monto'], 2, '.', '')
+        . ($f['anulado'] ? " anulado ({$f['anulado_motivo']})" : ''), $filas);
+    sort($l);
+    return $l;
+}
+
+function cc_pagos(cuentaModel $m, array $q = []): array
+{
+    return $m->pagos(CuentaReglas::validarFiltrosPagos($q)[1])[1];
+}
+
+$dbPagos = cc_base();
+$mPagos = cc_modelo($dbPagos);
+// De contado con su forma de pago; la misma compra escrita otra vez, con el RNC sin guiones, cuenta una.
+cc_compra($dbPagos, ['ncf' => 'E310000000201', 'total' => '1180.00', 'tipo_pago' => 1, 'metodo_pago' => 'transferencia', 'fecha' => '2026-12-03']);
+cc_compra($dbPagos, ['ncf' => 'E310000000201', 'rnc_proveedor' => '101023456', 'total' => '1180.00', 'tipo_pago' => 1, 'fecha' => '2026-12-03']);
+// A crédito: se le pagará abajo, y una nota de crédito se le aplica sola.
+$gCredito = cc_compra($dbPagos, ['ncf' => 'E310000000202', 'total' => '1000.00', 'fecha' => '2026-12-04']);
+// Dice contado, pero su e-CF recibido dice crédito: se debe.
+cc_compra($dbPagos, ['ncf' => 'E310000000203', 'tipo_pago' => 1, 'fecha' => '2026-12-05']);
+cc_recibido_de_compra($dbPagos, ['e_ncf' => 'E310000000203']);
+// De contado pero anterior al arranque, y una E34: no son pagos.
+cc_compra($dbPagos, ['ncf' => 'E310000000204', 'tipo_pago' => 1, 'fecha' => '2026-11-28']);
+cc_compra($dbPagos, ['tipo_gasto' => 'E34', 'ncf' => 'E340000000205', 'tipo_pago' => 1]);
+// Un gasto menor sin proveedor.
+cuentas_gasto($dbPagos, ['categoria' => 'gastos_menores', 'tipo_gasto' => 'E43', 'ncf' => 'E430000000206', 'rnc_proveedor' => null,
+    'nombre_proveedor' => 'Gasto menor', 'total' => '150.00', 'tipo_pago' => 1, 'metodo_pago' => 'efectivo', 'fecha' => '2026-12-20',
+    'es_auto_emision' => 1, 'estado_dgii' => 'ACEPTADO']);
+// Una E41 de contado que la DGII rechazó y que se registró otra vez.
+$e41 = ['tipo_gasto' => 'E41', 'rnc_proveedor' => '00112345678', 'nombre_proveedor' => 'Informal Pedro', 'total' => '200.00', 'tipo_pago' => 1, 'es_auto_emision' => 1];
+cc_compra($dbPagos, $e41 + ['ncf' => 'E410000000207', 'estado_dgii' => 'RECHAZADO', 'fecha' => '2026-12-06']);
+cc_compra($dbPagos, $e41 + ['ncf' => 'E410000000208', 'estado_dgii' => 'ACEPTADO', 'fecha' => '2026-12-07']);
+// Una cuenta que quedará anulada con su pago, y un proveedor que solo llegó por e-CF (no está en el catálogo).
+$rAnulada = cc_recibido_de_compra($dbPagos, ['e_ncf' => 'E310000000209', 'fecha_emision' => '2026-12-08']);
+$rCaribe = cuentas_recibido($dbPagos, ['e_ncf' => 'E310000000210', 'rnc_emisor' => '132000001', 'razon_social_emisor' => 'Distribuidora Caribe']);
+$mPagos->sincronizar();
+$cuentaDe = static fn(string $columna, int $id): int => (int) cc_cuenta($dbPagos, $columna, $id)['id'];
+$idCredito = $cuentaDe('gasto_id', $gCredito);
+$mPagos->registrarAbono('pagar', $idCredito, cc_datos(50000, ['metodo' => 'efectivo', 'fecha' => '2026-12-10', 'observaciones' => 'Primer pago']), 1);
+$mPagos->registrarAbono('pagar', $idCredito, cc_datos(10000, ['metodo' => 'retencion', 'fecha' => '2026-12-11']), 1);
+$mal = $mPagos->registrarAbono('pagar', $idCredito, cc_datos(5000, ['fecha' => '2026-12-12']), 1);
+$mPagos->anularAbono('pagar', $mal[1]['abono']['id'], 'Era de otra compra', 1);
+$mPagos->registrarAbono('pagar', $cuentaDe('recibido_id', $rAnulada), cc_datos(7000, ['fecha' => '2026-12-13']), 1);
+$malCaribe = $mPagos->registrarAbono('pagar', $cuentaDe('recibido_id', $rCaribe), cc_datos(3000, ['fecha' => '2026-12-14']), 1);
+$mPagos->anularAbono('pagar', $malCaribe[1]['abono']['id'], null, 1);
+$dbPagos->exec("UPDATE ecf_recibidos SET aprobacion_comercial = 'RECHAZADO' WHERE id = {$rAnulada}");
+cuentas_recibido($dbPagos, ['tipo_ecf' => '34', 'e_ncf' => 'E340000000211', 'fecha_emision' => '2026-12-15',
+    'xml_firmado' => cuentas_xml(200, ['ncf_modificado' => 'E310000000202'])]);
+$mPagos->sincronizar();
+
+wa_chk('la nota de crédito se aplicó sola a la cuenta', count(cc_automaticos($dbPagos, $idCredito)) === 1);
+$lista = cc_pagos($mPagos);
+wa_chk('salen los pagos, lo de contado y el gasto menor, cada uno una vez; lo anulado, tachado', cc_lineas($lista['filas']) === [
+    'abono E310000000202 100.00',
+    'abono E310000000202 50.00 anulado (Era de otra compra)',
+    'abono E310000000202 500.00',
+    'abono E310000000209 70.00 anulado (Cuenta anulada)',
+    'abono E310000000210 30.00 anulado ()',
+    'contado E310000000201 1180.00',
+    'contado E410000000207 200.00 anulado (La DGII no la aceptó)',
+    'contado E410000000208 200.00',
+    'contado E430000000206 150.00',
+], cc_lineas($lista['filas']));
+wa_chk('de la más nueva a la más vieja', array_column($lista['filas'], 'fecha') === ['2026-12-20', '2026-12-14', '2026-12-13', '2026-12-12',
+    '2026-12-11', '2026-12-10', '2026-12-07', '2026-12-06', '2026-12-03'], array_column($lista['filas'], 'fecha'));
+$porLinea = static fn(string $tipo, string $documento, float $monto): ?array => array_values(array_filter($lista['filas'],
+    static fn(array $f): bool => $f['tipo'] === $tipo && $f['documento'] === $documento && $f['monto'] === $monto))[0] ?? null;
+$f = $porLinea('contado', 'E310000000201', 1180.0);
+wa_chk('una fila de contado lleva su compra, la forma y el proveedor', $f !== null && $f['cuenta_id'] === null && is_int($f['gasto_id'])
+    && $f['metodo'] === 'transferencia' && $f['proveedor'] === ['nombre' => 'Suplidora X', 'rnc' => '101023456'] && $f['observaciones'] === null, $f);
+$f = $porLinea('abono', 'E310000000202', 500.0);
+wa_chk('una fila de abono lleva su cuenta, la compra, la forma y la nota', $f !== null && $f['cuenta_id'] === $idCredito && $f['gasto_id'] === $gCredito
+    && $f['metodo'] === 'efectivo' && $f['observaciones'] === 'Primer pago' && !$f['anulado'] && $f['anulado_motivo'] === null, $f);
+wa_chk('de contado sin forma guardada: null', ($porLinea('contado', 'E410000000208', 200.0) ?? [])['metodo'] === null);
+wa_chk('totales: lo pagado y, aparte, lo que no es dinero', $lista['totales'] === ['pagado' => '2030.00', 'no_monetario' => '100.00'], $lista['totales']);
+wa_chk('proveedores: cada uno una vez, por nombre', $lista['proveedores'] === [['nombre' => 'Distribuidora Caribe', 'rnc' => '132000001'],
+    ['nombre' => 'Gasto menor', 'rnc' => null], ['nombre' => 'Informal Pedro', 'rnc' => '00112345678'], ['nombre' => 'Suplidora X', 'rnc' => '101023456']],
+    $lista['proveedores']);
+$x = cc_pagos($mPagos, ['proveedor_rnc' => '1-01-02345-6']);
+wa_chk('filtrar por RNC con guiones da lo mismo que sin ellos, y la lista de proveedores sigue completa', $x === cc_pagos($mPagos, ['proveedor_rnc' => '101023456'])
+    && count($x['filas']) === 5 && count($x['proveedores']) === 4 && $x['totales'] === ['pagado' => '1680.00', 'no_monetario' => '100.00'], $x);
+wa_chk('filtrar por proveedor sin RNC y por número de factura (en minúsculas)',
+    cc_lineas(cc_pagos($mPagos, ['proveedor' => 'gasto menor'])['filas']) === ['contado E430000000206 150.00']
+    && cc_lineas(cc_pagos($mPagos, ['documento' => 'e310000000201'])['filas']) === ['contado E310000000201 1180.00']);
+$x = cc_pagos($mPagos, ['desde' => '2026-12-10', 'hasta' => '2026-12-12']);
+wa_chk('«Desde» y «Hasta» incluyen sus días', array_column($x['filas'], 'fecha') === ['2026-12-12', '2026-12-11', '2026-12-10'], array_column($x['filas'], 'fecha'));
+$x = cc_pagos($mPagos, ['pageSize' => '1', 'page' => '2']);
+wa_chk('paginado: la segunda fila y los totales de todo el filtro', count($x['filas']) === 1 && $x['filas'][0]['documento'] === 'E310000000210'
+    && $x['totales'] === ['pagado' => '2030.00', 'no_monetario' => '100.00']
+    && $x['pagination'] === ['page' => 2, 'pageSize' => 1, 'total' => 9, 'totalPages' => 9], $x);
+wa_chk('«Desde» después de «Hasta» o una fecha rara: 422',
+    CuentaReglas::validarFiltrosPagos(['desde' => '2026-12-12', 'hasta' => '2026-12-10']) === ['error', CuentaReglas::MSG_DESDE_HASTA, 422]
+    && CuentaReglas::validarFiltrosPagos(['hasta' => '12/12/2026']) === ['error', CuentaReglas::MSG_FECHA, 422]);
+wa_chk('la ruta pagos existe solo en cuentas-pagar', CuentaReglas::ruta('GET', '/api/cuentas-pagar/pagos', 'cuentas-pagar')['accion'] === 'pagos'
+    && CuentaReglas::ruta('POST', '/api/cuentas-pagar/pagos', 'cuentas-pagar')['accion'] === 'metodo'
+    && CuentaReglas::ruta('GET', '/api/cuentas-cobrar/pagos', 'cuentas-cobrar')['accion'] === 'desconocida');
+$posPagos = strpos($controlador, '->pagos(');
+wa_chk('controlador: sincroniza antes de listar los pagos', $posPagos !== false && $posSync < $posPagos);
+$r = cc_modelo(cuentas_base())->pagos(CuentaReglas::validarFiltrosPagos([])[1]);
+wa_chk('sin fecha de arranque: lista vacía', $r[0] === 'success' && $r[1]['filas'] === [] && $r[1]['proveedores'] === []
+    && $r[1]['totales'] === ['pagado' => '0.00', 'no_monetario' => '0.00'], $r);
+$sin047 = cc_base();
+cc_compra($sin047, ['tipo_pago' => 1]);
+$sin047->exec('ALTER TABLE gastos DROP COLUMN metodo_pago');
+$x = cc_pagos(cc_modelo($sin047));
+wa_chk('en una base sin la 047 la compra sale igual, sin forma', count($x['filas']) === 1 && $x['filas'][0]['metodo'] === null, $x);
+
+// ===========================================================================
+// Parte 10 — Respuestas de ejemplo para la web (--fixtures=<carpeta>)
 // ===========================================================================
 // Cada respuesta sale del modelo, con el mismo sobre que le pone cuentasController, asi que la web prueba sus esquemas
 // contra lo que la API manda de verdad.
-echo "\n== Parte 9: respuestas de ejemplo ==\n";
+echo "\n== Parte 10: respuestas de ejemplo ==\n";
 $db = cc_base();
 $cliente = cc_cliente($db);
 $m = cc_modelo($db);
@@ -1146,6 +1261,7 @@ $fx = [
     'arranque' => ['fecha_arranque' => $m->arranque(), 'editable' => $m->arranqueEditable(true)],
     'abono' => $abono[1],
     'saldo' => $saldo[1],
+    'pagos' => cc_pagos($mPagos) + ['arranque' => $mPagos->arranque(), 'aviso' => null],
 ];
 wa_chk('las respuestas de ejemplo salen sin errores', !in_array(null, $fx, true) && $abono[0] === 'success' && $saldo[0] === 'success' && $aviso === null
     && $fx['estado-cuenta']['tercero']['nombre'] === 'ACME Dominicana SRL', [$abono, $saldo, $aviso]);
