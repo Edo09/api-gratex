@@ -573,4 +573,193 @@ cc_nota($db, 'E310000000070', 50);
 cc_sincro($db)->sincronizar();
 wa_chk('un saldo inicial no recibe notas automáticas', cc_automaticos($db, $saldo) === []);
 
+// ===========================================================================
+// Parte 5 — Modelo: arranque, listas, abonos y saldos iniciales
+// ===========================================================================
+echo "\n== Parte 5: modelo ==\n";
+require_once __DIR__ . '/../src/Models/cuentaModel.php';
+
+function cc_modelo(PDO $db): cuentaModel
+{
+    return new cuentaModel($db, static fn(): string => CC_AHORA, 'ecf');
+}
+
+/** Un abono ya validado, como lo entrega CuentaReglas::validarAbono. */
+function cc_datos(int $montoC, array $cambios = []): array
+{
+    return array_merge(['monto_c' => $montoC, 'fecha' => '2026-12-20', 'metodo' => 'transferencia', 'observaciones' => null, 'clave' => null], $cambios);
+}
+
+/** Un saldo inicial ya validado. */
+function cc_saldo(int $tercero, array $cambios = []): array
+{
+    return array_merge(['tercero_id' => $tercero, 'monto_c' => 820000, 'fecha' => '2026-12-22', 'fecha_vencimiento' => '2026-12-05',
+        'documento' => 'Saldo inicial', 'clave' => null], $cambios);
+}
+
+function cc_filtros(array $q = []): array
+{
+    return CuentaReglas::validarFiltros($q)[1];
+}
+
+$db = cuentas_base();
+$m = cc_modelo($db);
+wa_chk('sin fecha de arranque: null y cualquiera puede ponerla', $m->arranque() === null && $m->arranqueEditable(false) && $m->sincronizar() === null);
+$r = $m->crearSaldo('cobrar', cc_saldo(cc_cliente($db)), 1);
+wa_chk('saldo inicial sin fecha de arranque: 409 FALTA_ARRANQUE', $r[0] === 'error' && $r[2] === 409 && $r[3] === 'FALTA_ARRANQUE', $r);
+$r = $m->guardarArranque('2026-12-01', false, 7);
+wa_chk('la primera vez la pone cualquiera', $r[0] === 'success' && $r[1]['fecha_arranque'] === '2026-12-01' && $m->arranque() === '2026-12-01', $r);
+$r = $m->guardarArranque('2026-11-01', false, 7);
+wa_chk('corregirla sin ser admin: 403', $r[0] === 'error' && $r[2] === 403 && $m->arranque() === '2026-12-01', $r);
+
+$db = cc_base();
+$f = cuentas_factura($db, ['e_ncf' => 'E310000000080']);
+cc_nota($db, 'E310000000080', 100);
+$m = cc_modelo($db);
+$m->sincronizar();
+$r = $m->guardarArranque('2026-12-10', true, 1);
+wa_chk('con solo automáticos se corrige: las cuentas se rehacen', $r[0] === 'success' && cuentas_filas($db) === [] && cuentas_filas($db, 'cuenta_abonos') === [], [$r, cuentas_filas($db)]);
+$m->guardarArranque('2026-12-01', true, 1);
+wa_chk('y al volver aparecen otra vez con su nota', cc_c(cc_cuenta($db, 'factura_id', $f), 'abonado') === 10000);
+$id = (int) cc_cuenta($db, 'factura_id', $f)['id'];
+$abono = $m->registrarAbono('cobrar', $id, cc_datos(100), 1);
+$r = $m->guardarArranque('2026-11-01', true, 1);
+wa_chk('con un abono a mano: ARRANQUE_FIJO', $r[0] === 'error' && $r[2] === 409 && $r[3] === 'ARRANQUE_FIJO' && !$m->arranqueEditable(true), $r);
+$m->anularAbono('cobrar', $abono[1]['abono']['id'], null, 1);
+wa_chk('aunque el abono esté anulado', $m->guardarArranque('2026-11-01', true, 1)[3] === 'ARRANQUE_FIJO');
+
+$db = cc_base();
+$m = cc_modelo($db);
+$m->crearSaldo('cobrar', cc_saldo(cc_cliente($db)), 1);
+wa_chk('con un saldo inicial: ARRANQUE_FIJO', $m->guardarArranque('2026-11-01', true, 1)[3] === 'ARRANQUE_FIJO');
+
+$db = cc_base();
+$f = cuentas_factura($db);
+$m = cc_modelo($db);
+$m->sincronizar();
+$id = (int) cc_cuenta($db, 'factura_id', $f)['id'];
+$clave = '22222222-2222-4222-8222-222222222222';
+$r = $m->registrarAbono('cobrar', $id, cc_datos(500000, ['clave' => $clave]), 9);
+wa_chk('abono parcial: Parcial con su saldo', $r[0] === 'success' && $r[1]['cuenta']['estado'] === 'Parcial' && $r[1]['cuenta']['abonado'] === 5000.0 && $r[1]['cuenta']['saldo'] === 6800.0
+    && $r[1]['cuenta']['con_abonos'] === true && $r[1]['repetido'] === false && $r[1]['abono']['metodo'] === 'transferencia' && $r[1]['abono']['automatico'] === false, $r);
+$r2 = $m->registrarAbono('cobrar', $id, cc_datos(500000, ['clave' => $clave]), 9);
+wa_chk('repetir la clave: repetido y sin contar dos veces', $r2[0] === 'success' && $r2[1]['repetido'] === true && $r2[1]['cuenta']['abonado'] === 5000.0 && count(cuentas_filas($db, 'cuenta_abonos')) === 1, $r2);
+$r3 = $m->registrarAbono('cobrar', $id, cc_datos(400000, ['clave' => $clave]), 9);
+wa_chk('misma clave con otro monto: 409', $r3[0] === 'error' && $r3[2] === 409 && $r3[3] === 'CLAVE_CON_OTROS_DATOS', $r3);
+$r4 = $m->registrarAbono('cobrar', $id, cc_datos(700000), 9);
+wa_chk('mayor que el saldo: 422 EXCEDE_SALDO con el saldo', $r4[0] === 'error' && $r4[2] === 422 && $r4[3] === 'EXCEDE_SALDO' && $r4[4]['saldo'] === 6800.0, $r4);
+$r5 = $m->registrarAbono('cobrar', $id, cc_datos(680000, ['metodo' => 'retencion']), 9);
+wa_chk('la retención por el resto la salda', $r5[0] === 'success' && $r5[1]['cuenta']['estado'] === 'Saldada' && $r5[1]['cuenta']['saldo'] === 0.0, $r5);
+$an = $m->anularAbono('cobrar', $r5[1]['abono']['id'], 'Era de otra factura', 2);
+wa_chk('anular: vuelve a Parcial y queda tachado', $an[0] === 'success' && $an[1]['cuenta']['estado'] === 'Parcial' && $an[1]['abono']['anulado'] === true
+    && $an[1]['abono']['motivo_anulacion'] === 'Era de otra factura' && $an[1]['repetido'] === false, $an);
+wa_chk('anular otra vez: repetido', $m->anularAbono('cobrar', $r5[1]['abono']['id'], null, 2)[1]['repetido'] === true);
+$an = $m->anularAbono('cobrar', $r[1]['abono']['id'], null, 2);
+wa_chk('sin abonos vuelve a Pendiente', $an[1]['cuenta']['estado'] === 'Pendiente' && $an[1]['cuenta']['abonado'] === 0.0);
+$r6 = $m->registrarAbono('cobrar', $id, cc_datos(500000, ['clave' => $clave]), 9);
+wa_chk('la clave de un abono anulado: 409 ABONO_ANULADO', $r6[0] === 'error' && $r6[3] === 'ABONO_ANULADO', $r6);
+wa_chk('abonar o anular lo del otro tipo: 404', $m->registrarAbono('pagar', $id, cc_datos(100), 1)[2] === 404 && $m->anularAbono('pagar', $r[1]['abono']['id'], null, 1)[2] === 404
+    && $m->detalle('pagar', $id)[2] === 404);
+$auto = cc_abono($db, $id, '1.00', ['metodo' => 'nota_credito', 'automatico' => 1, 'nota_ref' => 'factura:777']);
+wa_chk('un abono automático no se anula a mano', $m->anularAbono('cobrar', $auto, null, 1)[3] === 'ABONO_AUTOMATICO');
+$db->exec("UPDATE facturas SET estado_dgii = 'RECHAZADO' WHERE id = {$f}");
+$r7 = $m->registrarAbono('cobrar', $id, cc_datos(100), 1);
+wa_chk('a una cuenta anulada no se abona: 409 CUENTA_ANULADA', $r7[0] === 'error' && $r7[3] === 'CUENTA_ANULADA', $r7);
+
+$db = cc_base();
+$s = cc_simple($db, ['total' => '5000.00']);
+$m = cc_modelo($db);
+$m->sincronizar();
+$id = (int) cc_cuenta($db, 'factura_id', $s)['id'];
+$db->exec("UPDATE facturas SET total = '3000.00' WHERE id = {$s}");
+$r = $m->registrarAbono('cobrar', $id, cc_datos(500000), 1);
+wa_chk('la factura bajó: la cuenta se revisa antes de abonar', $r[0] === 'error' && $r[3] === 'EXCEDE_SALDO' && $r[4]['saldo'] === 3000.0, $r);
+
+$db = cc_base();
+$m = cc_modelo($db);
+$r = $m->crearSaldo('cobrar', cc_saldo(99), 1);
+wa_chk('saldo inicial con un cliente que no existe: 422', $r[0] === 'error' && $r[2] === 422 && $r[1] === CuentaReglas::MSG_CLIENTE_NO_EXISTE, $r);
+$cli = cc_cliente($db);
+$k = '33333333-3333-4333-8333-333333333333';
+$r1 = $m->crearSaldo('cobrar', cc_saldo($cli, ['clave' => $k]), 1);
+$r2 = $m->crearSaldo('cobrar', cc_saldo($cli, ['clave' => $k]), 1);
+wa_chk('saldo inicial; repetir la clave devuelve la misma cuenta', $r1[0] === 'success' && $r2[1]['repetido'] === true && $r1[1]['cuenta']['id'] === $r2[1]['cuenta']['id']
+    && count(cuentas_filas($db)) === 1, [$r1, $r2]);
+$sc = $r1[1]['cuenta'];
+wa_chk('el saldo inicial: cliente, documento, vencida y sin abonos', $sc['origen'] === 'saldo' && $sc['documento'] === 'Saldo inicial' && $sc['tipo_documento'] === 'Saldo'
+    && $sc['estado'] === 'Vencida' && $sc['tercero'] === ['client_id' => $cli, 'nombre' => 'ACME Dominicana SRL', 'rnc' => '101010101'] && $sc['con_abonos'] === false, $sc);
+$ab = $m->registrarAbono('cobrar', $sc['id'], cc_datos(100), 1);
+wa_chk('anular un saldo con abonos: 409 TIENE_ABONOS', $m->anularSaldo('cobrar', $sc['id'], null, 1)[3] === 'TIENE_ABONOS');
+$m->anularAbono('cobrar', $ab[1]['abono']['id'], null, 1);
+$r = $m->anularSaldo('cobrar', $sc['id'], 'Se cargó mal', 1);
+wa_chk('sin abonos vigentes se anula', $r[0] === 'success' && $r[1]['cuenta']['estado'] === 'Anulada' && $m->anularSaldo('cobrar', $sc['id'], null, 1)[0] === 'success', $r);
+$f = cuentas_factura($db);
+$m->sincronizar();
+wa_chk('una cuenta de documento no se anula a mano', $m->anularSaldo('cobrar', (int) cc_cuenta($db, 'factura_id', $f)['id'], null, 1)[3] === 'CUENTA_DE_DOCUMENTO');
+$prov = cuentas_insertar($db, 'proveedores', ['rnc' => '1-30-99999-1', 'nombre' => 'Suplidora Norte']);
+$r = $m->crearSaldo('pagar', cc_saldo($prov, ['documento' => 'B0100000005']), 1);
+wa_chk('saldo por pagar: proveedor y RNC en dígitos', $r[0] === 'success' && $r[1]['cuenta']['tercero'] === ['client_id' => null, 'nombre' => 'Suplidora Norte', 'rnc' => '130999991']
+    && $r[1]['cuenta']['tipo'] === 'pagar', $r);
+wa_chk('proveedor que no existe: 422', $m->crearSaldo('pagar', cc_saldo(999), 1)[1] === CuentaReglas::MSG_PROVEEDOR_NO_EXISTE);
+
+$db = cc_base();
+$vencida = cuentas_factura($db, ['date' => '2026-12-01 09:00:00', 'xml_firmado' => cuentas_xml(11800, ['tipo_pago' => 2, 'fecha_limite' => '15-12-2026'])]);
+$pendiente = cuentas_factura($db);
+$saldada = cuentas_factura($db);
+$anulada = cuentas_factura($db);
+$conAbonos = cuentas_factura($db);
+$m = cc_modelo($db);
+$m->sincronizar();
+$de = static fn(int $f): int => (int) cc_cuenta($db, 'factura_id', $f)['id'];
+$m->registrarAbono('cobrar', $de($saldada), cc_datos(1180000), 1);
+$m->registrarAbono('cobrar', $de($conAbonos), cc_datos(10000), 1);
+$db->exec("UPDATE facturas SET estado_dgii = 'RECHAZADO' WHERE id IN ({$anulada}, {$conAbonos})");
+$m->sincronizar();
+$ids = static fn(array $r): array => array_column($r[1]['filas'], 'id');
+$l = $m->listar('cobrar', cc_filtros());
+wa_chk('lista por defecto: sin saldadas ni anuladas sin abonos, por vencimiento', $l[0] === 'success' && $ids($l) === [$de($vencida), $de($pendiente), $de($conAbonos)]
+    && $l[1]['pagination'] === ['page' => 1, 'pageSize' => 10, 'total' => 3, 'totalPages' => 1], $l);
+$tercera = $l[1]['filas'][2];
+wa_chk('la anulada con abonos va marcada', $tercera['estado'] === 'Anulada' && $tercera['aviso'] === cuentaModel::AVISO_ANULADA_CON_ABONOS && $tercera['con_abonos'] === true, $tercera);
+wa_chk('filtros por estado', $ids($m->listar('cobrar', cc_filtros(['estado' => 'Vencida']))) === [$de($vencida)]
+    && $ids($m->listar('cobrar', cc_filtros(['estado' => 'Saldada']))) === [$de($saldada)]
+    && $ids($m->listar('cobrar', cc_filtros(['estado' => 'Anulada']))) === [$de($anulada), $de($conAbonos)]
+    && $ids($m->listar('cobrar', cc_filtros(['estado' => 'Pendiente']))) === [$de($pendiente)]
+    && count($m->listar('cobrar', cc_filtros(['estado' => 'todas']))[1]['filas']) === 5);
+$e31 = cc_cuenta($db, 'factura_id', $pendiente)['documento'];
+wa_chk('búsqueda por documento, nombre y RNC, y por páginas', $ids($m->listar('cobrar', cc_filtros(['query' => $e31]))) === [$de($pendiente)]
+    && count($m->listar('cobrar', cc_filtros(['query' => 'acme']))[1]['filas']) === 3
+    && $ids($m->listar('cobrar', cc_filtros(['pageSize' => 2, 'page' => 2]))) === [$de($conAbonos)]
+    && $m->listar('pagar', cc_filtros())[1]['filas'] === []);
+$res = $m->resumen('cobrar');
+wa_chk('resumen: total, vencido y tramos, sin anuladas ni saldadas', $res[1] === ['total' => 23600.0, 'vencido' => 11800.0,
+    'tramos' => ['vigente' => 11800.0, 'd1_30' => 11800.0, 'd31_60' => 0.0, 'd61_90' => 0.0, 'd90_mas' => 0.0]], $res);
+$ec = $m->estadoCuenta('cobrar', ['nombre' => 'ACME SRL']);
+wa_chk('estado de cuenta: todas sus cuentas y sus totales', $ec[0] === 'success' && count($ec[1]['filas']) === 5 && $ec[1]['resumen']['total'] === 23600.0
+    && $ec[1]['tercero'] === ['client_id' => null, 'nombre' => 'ACME SRL', 'rnc' => null], $ec);
+
+$db = cc_base();
+$cli = cc_cliente($db);
+$f = cuentas_factura($db, ['client_id' => $cli, 'e_ncf' => 'E310000000090', 'xml_firmado' => cuentas_xml(11800, ['itbis_retenido' => 300, 'isr_retenido' => 500, 'tipo_pago' => 2])]);
+$simple = cc_simple($db);
+cuentas_insertar($db, 'factura_ajustes', ['factura_id' => $simple, 'concepto' => 'retencion_isr', 'monto' => '250.00']);
+cuentas_insertar($db, 'factura_ajustes', ['factura_id' => $simple, 'concepto' => 'abono', 'monto' => '1000.00']);
+cc_nota($db, 'E310000000090', 1000);
+$m = cc_modelo($db);
+$m->sincronizar();
+$d = $m->detalle('cobrar', (int) cc_cuenta($db, 'factura_id', $f)['id']);
+wa_chk('detalle de un e-CF: desglose, nota y su abono automático', $d[0] === 'success' && $d[1]['desglose'] === ['total' => 11800.0, 'retencion_itbis' => 300.0, 'retencion_isr' => 500.0, 'abono_documento' => 0.0]
+    && $d[1]['cuenta']['monto'] === 11000.0 && count($d[1]['notas']) === 1 && $d[1]['notas'][0]['aplicado'] === 1000.0 && $d[1]['notas'][0]['excedente'] === 0.0
+    && count($d[1]['abonos']) === 1 && $d[1]['abonos'][0]['automatico'] === true && str_starts_with($d[1]['abonos'][0]['nota_ncf'], 'E34'), $d);
+$d = $m->detalle('cobrar', (int) cc_cuenta($db, 'factura_id', $simple)['id']);
+wa_chk('detalle de una simple: total, retención y abono del documento', $d[1]['desglose'] === ['total' => 5000.0, 'retencion_itbis' => 0.0, 'retencion_isr' => 250.0, 'abono_documento' => 1000.0], $d);
+wa_chk('estado de cuenta por cliente y por RNC', count($m->estadoCuenta('cobrar', ['client_id' => $cli])[1]['filas']) === 1
+    && $m->estadoCuenta('cobrar', ['rnc' => '1-01-01010-1'])[1]['tercero']['nombre'] === 'ACME Dominicana SRL');
+
+$db = cc_base();
+cuentas_factura($db);
+$m = cc_modelo($db);
+$db->exec('DROP TABLE cuenta_abonos');
+wa_chk('si la sincronización falla hay aviso y no una excepción', $m->sincronizar() === cuentaModel::AVISO_SIN_SINCRONIZAR);
+
 wa_fin();

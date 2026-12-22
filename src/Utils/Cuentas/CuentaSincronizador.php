@@ -88,6 +88,36 @@ final class CuentaSincronizador
         return $notas;
     }
 
+    /**
+     * Como se llega al monto de una cuenta: el total del documento y lo que se le resta. Centavos. Compra, saldo
+     * inicial o documento que ya no se puede leer: el monto de la cuenta, sin restas.
+     *
+     * @return array{total_c:int,retencion_itbis_c:int,retencion_isr_c:int,abono_documento_c:int}
+     */
+    public function desglose(array $cuenta): array
+    {
+        $d = ['total_c' => CobroReglas::centavosDb($cuenta['monto']), 'retencion_itbis_c' => 0, 'retencion_isr_c' => 0, 'abono_documento_c' => 0];
+        $xml = null;
+        if ($cuenta['origen'] === 'recibido' && $cuenta['recibido_id'] !== null) {
+            $xml = $this->xmlDe('ecf_recibidos', (int) $cuenta['recibido_id']);
+        } elseif ($cuenta['origen'] === 'factura' && $cuenta['factura_id'] !== null) {
+            $id = (int) $cuenta['factura_id'];
+            $f = $this->filas('SELECT tipo_ecf, total, xml_firmado FROM facturas WHERE id = :id', [':id' => $id])[0] ?? null;
+            if ($f !== null && $f['tipo_ecf'] === null) {
+                $ajustes = $this->ajustes('f.id = :id', [':id' => $id])[$id] ?? [];
+                $d['total_c'] = CobroReglas::centavosDb($f['total']);
+                $d['retencion_isr_c'] = CobroReglas::centavosDb($ajustes['retencion_isr'] ?? 0);
+                $d['abono_documento_c'] = CobroReglas::centavosDb($ajustes['abono'] ?? 0);
+            }
+            $xml = $f === null || $f['tipo_ecf'] === null ? null : (string) $f['xml_firmado'];
+        }
+        $x = $xml === null ? null : CuentaReglas::leerXmlEcf($xml);
+        if ($x !== null) {
+            $d = ['total_c' => $x['total_c'], 'retencion_itbis_c' => $x['itbis_retenido_c'], 'retencion_isr_c' => $x['isr_retenido_c'], 'abono_documento_c' => 0];
+        }
+        return $d;
+    }
+
     // ------------------------------------------------------------------------
     // Por cobrar
     // ------------------------------------------------------------------------
