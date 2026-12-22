@@ -12,6 +12,9 @@ require_once __DIR__ . '/GastoEnvioReglas.php';
  * Aplica a las compras (E31, E33, E41, E47), no a las notas de credito ni a los gastos menores. En una E41/E47 la
  * condicion viaja en el e-CF, asi que solo se cambia mientras la DGII no la haya aceptado. No hay mas edicion de
  * compras que esta.
+ *
+ * Lo que se paga al registrarlo (una compra de contado o un gasto menor) dice ademas como se pago
+ * (gastos.metodo_pago, 047; pantalla Pagos). Esa forma no viaja en el e-CF.
  */
 final class GastoCondicion
 {
@@ -21,6 +24,8 @@ final class GastoCondicion
     private const PROPIAS = ['E41', 'E47'];
     /** Estados de una E41/E47 en que la DGII no la tiene aceptada: la condicion se puede cambiar. */
     private const SIN_ACEPTAR = [GastoEnvioReglas::PENDIENTE, 'ERROR', 'RECHAZADO', 'NO_ENCONTRADO'];
+    /** Como se paga lo que se paga al registrarlo. */
+    public const METODOS_CONTADO = ['efectivo', 'transferencia', 'cheque', 'tarjeta'];
 
     public const MSG_TIPO_PAGO = 'Elige si la compra es a contado o a crédito.';
     public const MSG_VENCE_ANTES = 'El vencimiento no puede ser anterior a la fecha de la compra.';
@@ -30,9 +35,10 @@ final class GastoCondicion
     public const MSG_NO_EXISTE = 'No encontramos ese comprobante.';
 
     /**
-     * tipo_pago y fecha_limite_pago del cuerpo. Sin tipo_pago: contado. A credito sin fecha: la del documento + 30.
+     * tipo_pago, fecha_limite_pago y metodo_pago del cuerpo. Sin tipo_pago: contado. A credito sin fecha: la del documento
+     * + 30. El metodo solo cuenta a contado (y no en una E34, que no es un pago).
      *
-     * @return array ['success', ['tipo_pago'=>1|2, 'fecha_limite_pago'=>?string]] | ['error', texto, 422]
+     * @return array ['success', ['tipo_pago'=>1|2, 'fecha_limite_pago'=>?string, 'metodo_pago'=>?string]] | ['error', texto, 422]
      */
     public static function leer(object $b, string $tipoGasto, string $fechaDoc): array
     {
@@ -47,7 +53,11 @@ final class GastoCondicion
             return ['error', self::MSG_TIPO_PAGO, 422];
         }
         if ($tipo === self::CONTADO) {
-            return ['success', ['tipo_pago' => self::CONTADO, 'fecha_limite_pago' => null]];
+            $metodo = strtoupper($tipoGasto) === 'E34' ? null : ($b->metodo_pago ?? null);
+            if ($metodo !== null && $metodo !== '' && !in_array($metodo, self::METODOS_CONTADO, true)) {
+                return ['error', CuentaReglas::MSG_METODO, 422];
+            }
+            return ['success', ['tipo_pago' => self::CONTADO, 'fecha_limite_pago' => null, 'metodo_pago' => $metodo === '' ? null : $metodo]];
         }
         if (!in_array(strtoupper($tipoGasto), self::TIPOS, true)) {
             return ['error', self::MSG_SOLO_COMPRAS, 422];
@@ -64,7 +74,25 @@ final class GastoCondicion
         } elseif ($limite < $fecha) {
             return ['error', self::MSG_VENCE_ANTES, 422];
         }
-        return ['success', ['tipo_pago' => self::CREDITO, 'fecha_limite_pago' => $limite]];
+        return ['success', ['tipo_pago' => self::CREDITO, 'fecha_limite_pago' => $limite, 'metodo_pago' => null]];
+    }
+
+    /**
+     * Guarda como se pago, en un UPDATE aparte: a una base sin la 047 le falta la columna y el gasto se registra igual.
+     * Cualquier otro fallo se relanza.
+     */
+    public static function guardarMetodo(PDO $db, int $gastoId, ?string $metodo): void
+    {
+        try {
+            $db->prepare('UPDATE gastos SET metodo_pago = :m WHERE id = :id')->execute([':m' => $metodo, ':id' => $gastoId]);
+        } catch (PDOException $e) {
+            $sinColumna = str_contains($e->getMessage(), 'metodo_pago')
+                && (str_contains($e->getMessage(), 'Unknown column') || str_contains($e->getMessage(), 'no such column'));
+            if (!$sinColumna) {
+                throw $e;
+            }
+            error_log('[gastos] metodo_pago: falta la migracion 047 (gasto ' . $gastoId . ')');
+        }
     }
 
     /**
@@ -153,6 +181,7 @@ final class GastoCondicion
         }
         $this->db->prepare('UPDATE gastos SET tipo_pago = :t, fecha_limite_pago = :f WHERE id = :id')
             ->execute([':t' => $nueva[1]['tipo_pago'], ':f' => $nueva[1]['fecha_limite_pago'], ':id' => $gastoId]);
+        self::guardarMetodo($this->db, $gastoId, $nueva[1]['metodo_pago']);
         return ['success', $this->fila($gastoId) ?? []];
     }
 

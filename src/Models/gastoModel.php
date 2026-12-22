@@ -500,6 +500,14 @@ class gastoModel
             $gastoId = (int) $this->conexion->lastInsertId();
             $this->insertItems($gastoId, $items);
             $this->conexion->commit();
+            // La compra ya esta guardada (y una E41/E47, quiza ya en la DGII): la forma de pago no puede volverla un error.
+            if (($g['metodo_pago'] ?? null) !== null) {
+                try {
+                    GastoCondicion::guardarMetodo($this->conexion, $gastoId, $g['metodo_pago']);
+                } catch (Throwable $e) {
+                    error_log('[gastos] forma de pago del gasto ' . $gastoId . ': ' . $e->getMessage());
+                }
+            }
             return ['success', $this->getGasto($gastoId)];
         } catch (PDOException $e) {
             if ($this->conexion->inTransaction()) {

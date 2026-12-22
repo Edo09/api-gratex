@@ -933,9 +933,17 @@ require_once __DIR__ . '/../src/Utils/Gastos/GastoCondicion.php';
 require_once __DIR__ . '/../src/Models/gastoModel.php';
 
 $leer = static fn(array $b, string $t = 'E31') => GastoCondicion::leer((object) $b, $t, '2026-12-01');
-wa_chk('sin condición: contado', $leer([]) === ['success', ['tipo_pago' => 1, 'fecha_limite_pago' => null]]);
+wa_chk('sin condición: contado', $leer([]) === ['success', ['tipo_pago' => 1, 'fecha_limite_pago' => null, 'metodo_pago' => null]]);
 wa_chk('crédito sin fecha: +30', $leer(['tipo_pago' => 2])[1]['fecha_limite_pago'] === '2026-12-31');
-wa_chk('crédito con fecha y tipo_pago como texto', $leer(['tipo_pago' => '2', 'fecha_limite_pago' => '2026-12-15']) === ['success', ['tipo_pago' => 2, 'fecha_limite_pago' => '2026-12-15']]);
+wa_chk('crédito con fecha y tipo_pago como texto', $leer(['tipo_pago' => '2', 'fecha_limite_pago' => '2026-12-15']) === ['success', ['tipo_pago' => 2, 'fecha_limite_pago' => '2026-12-15', 'metodo_pago' => null]]);
+wa_chk('a contado se dice cómo se pagó; vacío es sin método', $leer(['tipo_pago' => 1, 'metodo_pago' => 'transferencia'])[1]['metodo_pago'] === 'transferencia'
+    && $leer(['tipo_pago' => 1, 'metodo_pago' => ''])[1]['metodo_pago'] === null);
+wa_chk('retención o un método raro: 422', $leer(['tipo_pago' => 1, 'metodo_pago' => 'retencion']) === ['error', CuentaReglas::MSG_METODO, 422]
+    && $leer(['metodo_pago' => 7])[0] === 'error');
+wa_chk('a crédito y en una E34 no hay método', $leer(['tipo_pago' => 2, 'metodo_pago' => 'cheque'])[1]['metodo_pago'] === null
+    && $leer(['metodo_pago' => 'retencion'], 'E34')[1]['metodo_pago'] === null);
+wa_chk('un gasto menor también dice cómo se pagó', $leer(['metodo_pago' => 'efectivo'], 'E43')[1]['metodo_pago'] === 'efectivo'
+    && $leer(['metodo_pago' => 'retencion'], 'E43')[0] === 'error');
 wa_chk('a contado no hay vencimiento', $leer(['tipo_pago' => 1, 'fecha_limite_pago' => '2026-12-15'])[1]['fecha_limite_pago'] === null);
 wa_chk('E34 o gasto menor a crédito, vence antes de la compra, fecha rara y tipo_pago 7: error',
     $leer(['tipo_pago' => 2], 'E34')[0] === 'error' && $leer(['tipo_pago' => 2], 'E43')[0] === 'error'
@@ -1023,6 +1031,46 @@ $db->exec('ALTER TABLE gastos DROP COLUMN fecha_limite_pago');
 $r = $guardar($db, ['tipo_pago' => 1, 'fecha_limite_pago' => null]);
 wa_chk('sin las columnas de la 046, una compra a contado se guarda como antes', $r[0] === 'success' && count($r[1]['items']) === 1, $r);
 
+// 047 — cómo se pagó una compra de contado.
+$contado = ['tipo_pago' => 1, 'fecha_limite_pago' => null, 'metodo_pago' => 'transferencia'];
+$db = $conItems();
+$r = $guardar($db, $contado);
+wa_chk('persistGasto guarda cómo se pagó', $r[0] === 'success' && $r[1]['metodo_pago'] === 'transferencia', $r);
+$db = $conItems();
+$db->exec('ALTER TABLE gastos DROP COLUMN metodo_pago');
+$r = $guardar($db, $contado);
+wa_chk('sin la 047 la compra se registra igual (Review Focus 3)', $r[0] === 'success' && count($r[1]['items']) === 1, $r);
+$db = $conItems();
+$db->exec("CREATE TRIGGER forma_rota BEFORE UPDATE OF metodo_pago ON gastos BEGIN SELECT RAISE(ABORT, 'forma rota'); END");
+$r = $guardar($db, $contado);
+wa_chk('si la forma de pago falla, la compra ya guardada no se vuelve un error', $r[0] === 'success' && count(cuentas_filas($db, 'gastos')) === 1, $r);
+
+$db = cc_base();
+$gc = new GastoCondicion($db);
+$g = cc_compra($db, ['tipo_pago' => 1]);
+$r = $gc->cambiar($g, (object) ['tipo_pago' => 1, 'metodo_pago' => 'cheque']);
+wa_chk('cambiar la condición guarda cómo se pagó', $r[0] === 'success' && $r[1]['metodo_pago'] === 'cheque', $r);
+$r = $gc->cambiar($g, (object) ['tipo_pago' => 2]);
+wa_chk('al pasar a crédito la forma se borra', $r[0] === 'success' && $r[1]['metodo_pago'] === null, $r);
+$db->exec('ALTER TABLE gastos DROP COLUMN metodo_pago');
+$lanzo = null;
+try {
+    GastoCondicion::guardarMetodo($db, $g, 'cheque');
+} catch (Throwable $e) {
+    $lanzo = $e->getMessage();
+}
+$r = $gc->cambiar($g, (object) ['tipo_pago' => 1, 'metodo_pago' => 'cheque']);
+wa_chk('sin la 047, cambiar la condición funciona y guardar la forma no lanza', $lanzo === null && $r[0] === 'success' && (int) $r[1]['tipo_pago'] === 1, [$lanzo, $r]);
+$vacia = new PDO('sqlite::memory:');
+$vacia->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+$relanzo = false;
+try {
+    GastoCondicion::guardarMetodo($vacia, 1, 'cheque');
+} catch (PDOException) {
+    $relanzo = true;
+}
+wa_chk('otro fallo al guardar la forma sí se relanza', $relanzo);
+
 $fuente = (string) file_get_contents(__DIR__ . '/../src/Models/gastoModel.php');
 $tramoG = static function (string $desde, string $hasta) use ($fuente): string {
     $i = (int) strpos($fuente, $desde);
@@ -1035,6 +1083,8 @@ wa_chk('el e-CF solo lleva la condición cuando es a crédito', preg_match("/if 
     && substr_count($emite, "\$payload['tipo_pago']") === 1);
 wa_chk('el envío diferido manda la condición con el vencimiento del día del envío',
     str_contains($tramoG('public function emitirGastoGuardado(', 'private function mapItemsForEcf('), 'GastoCondicion::vencimientoDeEnvio('));
+wa_chk('persistGasto guarda la forma de pago después del commit', $enOrden($tramoG('private function persistGasto(', 'public function updateGasto('),
+    ['->commit()', 'GastoCondicion::guardarMetodo(']));
 $ctlG = (string) file_get_contents(__DIR__ . '/../src/Controllers/gastosController.php');
 wa_chk('el controlador atiende /{id}/condicion antes del alta y lo audita como UPDATE', $enOrden(substr($ctlG, (int) strpos($ctlG, "case 'POST':")),
     ['$isCondicionRequest', "gastoRespond(false, 'Elige si es un gasto menor"])

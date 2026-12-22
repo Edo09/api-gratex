@@ -5,7 +5,7 @@
 -- migraciones ya aplicadas:
 --   - 001..011  hoy en db/migrations/deprecated/ (solo historial de los DBs que
 --               se actualizaron incrementalmente, ej. Gratex).
---   - 012..046  en db/migrations/ (activas solo para DBs de tenant ya desplegados;
+--   - 012..047  en db/migrations/ (activas solo para DBs de tenant ya desplegados;
 --               la 036 y la 037 estan reservadas y no tienen archivo: ver el README).
 --
 -- Un tenant nuevo corre SOLO este archivo (tools/create_tenant.php lo aplica);
@@ -682,6 +682,8 @@ CREATE TABLE IF NOT EXISTS gastos (
   -- 046: condicion de la compra (Por pagar).
   tipo_pago TINYINT NOT NULL DEFAULT 1 COMMENT '1=Contado 2=Credito (condicion de la compra)',
   fecha_limite_pago DATE NULL COMMENT 'Vencimiento de una compra a credito',
+  -- 047: como se pago una compra de contado o un gasto (pantalla Pagos).
+  metodo_pago VARCHAR(20) NULL COMMENT 'efectivo | transferencia | cheque | tarjeta (compra de contado o gasto)',
   PRIMARY KEY (id),
   UNIQUE KEY uk_proveedor_ncf (rnc_proveedor, ncf),
   KEY idx_categoria (categoria),

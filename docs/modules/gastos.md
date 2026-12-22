@@ -55,7 +55,7 @@ Base: `/api/gastos`. Todas las rutas requieren token vía `AuthMiddleware`
 | `GET` | `/api/gastos/{id}/estado` | Consulta estado del e-CF en DGII (auto-emision) |
 | `GET` | `/api/gastos/{id}/xml` | XML firmado del e-CF emitido |
 | `POST` | `/api/gastos` | Crear un gasto (con `emitir: false` se guarda «Por emitir», sin enviarlo a la DGII) |
-| `POST` | `/api/gastos/{id}/condicion` | Cambia contado o crédito de una compra (`tipo_pago`, `fecha_limite_pago?`) — ver [Cuentas](cuentas.md#condición-de-las-compras) |
+| `POST` | `/api/gastos/{id}/condicion` | Cambia contado o crédito de una compra (`tipo_pago`, `fecha_limite_pago?`, `metodo_pago?`) — ver [Cuentas](cuentas.md#condición-de-las-compras) |
 | `POST` | `/api/gastos/{id}/emitir` | Envía a la DGII un gasto guardado «Por emitir» (sin cuerpo) — ver [Envío diferido](#envío-diferido-a-la-dgii) |
 | `POST` | `/api/gastos/leer-factura` | Lee una factura de una foto o PDF con IA y devuelve los datos para rellenar la compra o, con el campo `perfil` = `gasto`, un gasto menor (no guarda nada) — ver [Lectura de factura por foto](#lectura-de-factura-por-foto-ia) |
 
@@ -85,6 +85,7 @@ La lista también filtra por **ambiente activo** (`DGII_ECF_ENVIRONMENT`), igual
 | `fecha` | no | default: hoy (`Y-m-d`) |
 | `tipo_pago` | no | `1` contado (default) o `2` crédito; solo compras (no E34 ni gastos menores). A crédito, la E41/E47 sale con `TipoPago = 2` y la compra aparece en [Por pagar](cuentas.md) |
 | `fecha_limite_pago` | no | solo a crédito; default: `fecha` + 30, no puede ser anterior a `fecha` |
+| `metodo_pago` | no | cómo se pagó a contado: `efectivo` \| `transferencia` \| `cheque` \| `tarjeta` (otro → 422). Vale también en los gastos menores; a crédito y en una E34 se ignora. No viaja en el e-CF. Sale en [Pagos](cuentas.md) |
 | `subtotal` | no | default: suma de `subtotal` de los items |
 | `itbis` | no | default: suma de `itbis_amount` de los items |
 | `total` | no | default: `subtotal + itbis` |

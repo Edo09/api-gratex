@@ -1206,6 +1206,41 @@ $chk('verificador: la fila 046 pide las tres tablas y las seis columnas',
         . "AND \(\(TABLE_NAME = 'gastos' AND COLUMN_NAME IN \('tipo_pago', 'fecha_limite_pago'\)\)\s+"
         . "OR \(TABLE_NAME = 'ecf_recibidos' AND COLUMN_NAME IN \('tipo_pago', 'fecha_limite_pago', 'ncf_modificado', 'monto_neto'\)\)\)\) = 6/", $verificador) === 1);
 
+echo "\n== Migracion 047 (como se pago una compra de contado) ==\n";
+// Una columna en gastos. El codigo la tolera ausente (se guarda en un UPDATE aparte), pero va antes de subir la API.
+$ruta047 = $raiz . '/db/migrations/047_gastos_metodo_pago.sql';
+$hay047 = is_file($ruta047);
+$chk('existe db/migrations/047_gastos_metodo_pago.sql', $hay047);
+$mig047 = $hay047 ? sinComentarios((string) file_get_contents($ruta047)) : '';
+preg_match_all('/^\s*PREPARE\s+(\w+)\s+FROM\s+(@\w+)\s*;/mi', $mig047, $prep047);
+preg_match_all('/^\s*EXECUTE\s+(\w+)\s*;/mi', $mig047, $exec047);
+preg_match_all('/^\s*DEALLOCATE\s+PREPARE\s+(\w+)\s*;/mi', $mig047, $deal047);
+$chk('047: cada PREPARE tiene su EXECUTE y su DEALLOCATE', $prep047[1] !== [] && $prep047[1] === $exec047[1] && $prep047[1] === $deal047[1]);
+$sent047 = sentencias($mig047);
+$chk('047: la primera sentencia es SET @db := DATABASE() y la segunda la guardia (nombra gastos y ALTO_elige_la_base_de_la_empresa_en_el_panel)',
+    count($sent047) > 2
+    && $plano045($sent047[0]) === 'SET @db := DATABASE()'
+    && str_starts_with($plano045($sent047[1]), 'SET @guardia := IF(')
+    && str_contains($sent047[1], '.gastos LIMIT 1') && str_contains($sent047[1], 'ALTO_elige_la_base_de_la_empresa_en_el_panel'));
+$selects047 = array_keys(array_filter($sent047, static fn(string $s): bool => stripos(ltrim($s), 'SELECT') === 0));
+$ultima047 = $sent047 === [] ? '' : $sent047[count($sent047) - 1];
+$chk('047: el unico SELECT de nivel superior es el ultimo y devuelve base, columnas y todo_ok',
+    $sent047 !== [] && $selects047 === [count($sent047) - 1]
+    && str_contains($ultima047, '@db AS base') && str_contains($ultima047, 'AS columnas') && str_contains($ultima047, 'AS todo_ok'));
+$chk('047: ninguna sentencia de nivel superior cambia datos ni esquema (lo que cambia va en SQL armado)',
+    $hay047 && array_filter($sent047, static fn(string $s): bool => preg_match('/^(UPDATE|DELETE|ALTER|DROP|TRUNCATE|INSERT)\b/i', ltrim($s)) === 1) === []);
+$dinamicos047 = armarDinamicos($mig047, ['@db' => 'tenant', '@falta_gasto_metodo' => '1']);
+$deSnap047 = definicion($porNombre['gastos'] ?? [], 'metodo_pago');
+$deSnap047 = $deSnap047 === null ? null : strtoupper((string) preg_replace("/ COMMENT '.*$/i", '', $deSnap047));
+$enMig047 = count($dinamicos047) === 1 && preg_match('/^ALTER TABLE `tenant`\.gastos ADD COLUMN metodo_pago (.+)$/', trim($dinamicos047[0]['sql']), $m047) === 1
+    ? strtoupper((string) preg_replace("/ COMMENT '.*$/i", '', trim($m047[1]))) : null;
+$chk('047: agrega solo gastos.metodo_pago, igual que en el snapshot (y solo si falta)', $deSnap047 !== null && $enMig047 === $deSnap047
+    && ($dinamicos047[0]['guarda'] ?? '') === '@falta_gasto_metodo');
+$chk('verificador: la fila 047 pide gastos.metodo_pago',
+    preg_match("/SELECT '047', '047_gastos_metodo_pago\.sql',\s*'[^']*',\s*"
+        . "\(SELECT COUNT\(\*\) FROM information_schema\.COLUMNS\s+WHERE TABLE_SCHEMA = DATABASE\(\) AND TABLE_NAME = 'gastos'\s+"
+        . "AND COLUMN_NAME = 'metodo_pago'\) = 1/", $verificador) === 1);
+
 echo "\n== Master 029 (permisos de cuentas) ==\n";
 $rutaM029 = $raiz . '/db/master_migrations/029_cuentas_permisos.sql';
 $hayM029 = is_file($rutaM029);
