@@ -906,4 +906,119 @@ wa_chk('cableado: la guarda va dentro de la transacción y antes de escribir',
     && $enOrden($tramo('function deleteFacturaSimple(', 'function getFacturasPaginated('), ['beginTransaction', 'CuentaGuardas::antesDeBorrar', 'DELETE FROM factura_items']));
 wa_chk('el controlador de simples responde 409', preg_match('/ERROR_CUENTA_CON_ABONOS\s*=>\s*409/', (string) file_get_contents(__DIR__ . '/../src/Controllers/facturaSimpleController.php')) === 1);
 
+// ===========================================================================
+// Parte 8 — La condición de las compras (contado o crédito)
+// ===========================================================================
+echo "\n== Parte 8: condición de las compras ==\n";
+require_once __DIR__ . '/../src/Utils/Gastos/GastoCondicion.php';
+require_once __DIR__ . '/../src/Models/gastoModel.php';
+
+$leer = static fn(array $b, string $t = 'E31') => GastoCondicion::leer((object) $b, $t, '2026-12-01');
+wa_chk('sin condición: contado', $leer([]) === ['success', ['tipo_pago' => 1, 'fecha_limite_pago' => null]]);
+wa_chk('crédito sin fecha: +30', $leer(['tipo_pago' => 2])[1]['fecha_limite_pago'] === '2026-12-31');
+wa_chk('crédito con fecha y tipo_pago como texto', $leer(['tipo_pago' => '2', 'fecha_limite_pago' => '2026-12-15']) === ['success', ['tipo_pago' => 2, 'fecha_limite_pago' => '2026-12-15']]);
+wa_chk('a contado no hay vencimiento', $leer(['tipo_pago' => 1, 'fecha_limite_pago' => '2026-12-15'])[1]['fecha_limite_pago'] === null);
+wa_chk('E34 o gasto menor a crédito, vence antes de la compra, fecha rara y tipo_pago 7: error',
+    $leer(['tipo_pago' => 2], 'E34')[0] === 'error' && $leer(['tipo_pago' => 2], 'E43')[0] === 'error'
+    && $leer(['tipo_pago' => 2, 'fecha_limite_pago' => '2026-11-30'])[2] === 422 && $leer(['tipo_pago' => 2, 'fecha_limite_pago' => '31/12/2026'])[0] === 'error'
+    && $leer(['tipo_pago' => 7])[0] === 'error' && $leer([], 'E43')[0] === 'success');
+wa_chk('envío diferido: vencimiento pasado usa el día del envío; sin guardado, +30',
+    GastoCondicion::vencimientoDeEnvio('2026-12-05', '2026-12-20') === '2026-12-20' && GastoCondicion::vencimientoDeEnvio('2026-12-30', '2026-12-20') === '2026-12-30'
+    && GastoCondicion::vencimientoDeEnvio(null, '2026-12-20') === '2027-01-19');
+$fg = static fn(string $tipo, int $auto, string $estado, string $categoria = 'facturas_proveedores'): array =>
+    ['categoria' => $categoria, 'tipo_gasto' => $tipo, 'es_auto_emision' => $auto, 'estado_dgii' => $estado];
+wa_chk('editable: registrada a mano, o E41/E47 que la DGII no aceptó',
+    GastoCondicion::editable($fg('E31', 0, 'REGISTRADO')) && GastoCondicion::editable($fg('E41', 1, 'RECHAZADO')) && GastoCondicion::editable($fg('E47', 1, 'PENDIENTE_EMISION'))
+    && GastoCondicion::editable($fg('E41', 1, 'NO_ENCONTRADO')) && !GastoCondicion::editable($fg('E41', 1, 'ACEPTADO')) && !GastoCondicion::editable($fg('E41', 1, 'ENVIADO'))
+    && !GastoCondicion::editable($fg('E34', 0, 'REGISTRADO')) && !GastoCondicion::editable($fg('E43', 1, 'PENDIENTE_EMISION', 'gastos_menores')));
+
+$db = cc_base();
+$g = cc_compra($db);
+cc_sincro($db)->sincronizar();
+$gc = new GastoCondicion($db);
+$r = $gc->cambiar($g, (object) ['tipo_pago' => 1]);
+wa_chk('a contado: queda sin vencimiento y sale de Por pagar', $r[0] === 'success' && (int) $r[1]['tipo_pago'] === 1 && $r[1]['fecha_limite_pago'] === null, $r);
+cc_sincro($db)->sincronizar();
+wa_chk('...y la cuenta se va', cc_cuenta($db, 'gasto_id', $g) === null);
+$r = $gc->cambiar($g, (object) ['tipo_pago' => 2]);
+cc_sincro($db)->sincronizar();
+$c = cc_cuenta($db, 'gasto_id', $g);
+wa_chk('de vuelta a crédito sin fecha: +30 y aparece otra vez', $r[0] === 'success' && $r[1]['fecha_limite_pago'] === '2027-01-04' && $c !== null && $c['fecha_vencimiento'] === '2027-01-04', [$r, $c]);
+$abono = cc_modelo($db)->registrarAbono('pagar', (int) $c['id'], cc_datos(10000), 1);
+$r = $gc->cambiar($g, (object) ['tipo_pago' => 1]);
+wa_chk('con un abono: no pasa a contado (422) y no cambia', $r[0] === 'error' && $r[2] === 422 && str_contains($r[1], 'contado')
+    && (int) cuentas_filas($db, 'gastos', "id = {$g}")[0]['tipo_pago'] === 2 && !$db->inTransaction(), $r);
+$r = $gc->cambiar($g, (object) ['tipo_pago' => 2, 'fecha_limite_pago' => '2027-02-15']);
+cc_sincro($db)->sincronizar();
+wa_chk('con abonos sí se cambia el vencimiento', $r[0] === 'success' && cc_cuenta($db, 'gasto_id', $g)['fecha_vencimiento'] === '2027-02-15', $r);
+
+$aceptada = cc_compra($db, ['tipo_gasto' => 'E41', 'ncf' => 'E410000000001', 'es_auto_emision' => 1, 'estado_dgii' => 'ACEPTADO', 'tipo_pago' => 1]);
+$rechazada = cc_compra($db, ['tipo_gasto' => 'E41', 'ncf' => 'E410000000002', 'es_auto_emision' => 1, 'estado_dgii' => 'RECHAZADO', 'rnc_proveedor' => '131793916']);
+$enviando = cc_compra($db, ['tipo_gasto' => 'E41', 'ncf' => null, 'es_auto_emision' => 1, 'estado_dgii' => 'ERROR', 'respuesta_dgii' => GastoEnvioReglas::marcaEnvio(CC_AHORA)]);
+$menor = cc_compra($db, ['categoria' => 'gastos_menores', 'tipo_gasto' => 'E43', 'ncf' => null, 'es_auto_emision' => 1, 'estado_dgii' => 'PENDIENTE_EMISION', 'tipo_pago' => 1]);
+$r = $gc->cambiar($aceptada, (object) ['tipo_pago' => 2]);
+wa_chk('E41 aceptada: la condición ya viajó (422)', $r[0] === 'error' && $r[2] === 422 && $r[1] === GastoCondicion::MSG_YA_VIAJO, $r);
+cc_sincro($db)->sincronizar();
+$antesRech = cc_cuenta($db, 'gasto_id', $rechazada);
+$r = $gc->cambiar($rechazada, (object) ['tipo_pago' => 1]);
+cc_sincro($db)->sincronizar();
+wa_chk('E41 rechazada: aparece con aviso, se pasa a contado y sale de Por pagar (Review Focus 1)',
+    $antesRech !== null && $antesRech['aviso'] !== null && $r[0] === 'success' && cc_cuenta($db, 'gasto_id', $rechazada) === null, [$antesRech, $r]);
+$r = $gc->cambiar($enviando, (object) ['tipo_pago' => 2]);
+wa_chk('mientras se envía: 409', $r[0] === 'error' && $r[2] === 409, $r);
+$r = $gc->cambiar($menor, (object) ['tipo_pago' => 2]);
+wa_chk('un gasto menor: 422', $r[0] === 'error' && $r[2] === 422 && $r[1] === GastoCondicion::MSG_SOLO_COMPRAS, $r);
+wa_chk('no existe: 404; datos malos: 422', $gc->cambiar(999999, (object) ['tipo_pago' => 1])[2] === 404 && $gc->cambiar($g, (object) ['tipo_pago' => 9])[2] === 422);
+
+// El modelo de gastos guarda la condicion, y una base sin la 046 sigue registrando las compras a contado.
+function cc_gastos(PDO $db): gastoModel
+{
+    $ref = new ReflectionClass('gastoModel');
+    $m = $ref->newInstanceWithoutConstructor();
+    $ref->getProperty('conexion')->setValue($m, $db);
+    return $m;
+}
+$guardar = static function (PDO $db, array $cambios): array {
+    $fila = $cambios + ['categoria' => 'facturas_proveedores', 'tipo_gasto' => 'E31', 'tipo_bienes_servicios' => '02', 'ncf' => 'E310000000555',
+        'rnc_proveedor' => '101023456', 'nombre_proveedor' => 'Suplidora X', 'fecha' => '2026-12-05', 'subtotal' => 100, 'itbis' => 18, 'total' => 118,
+        'es_auto_emision' => 0, 'ambiente' => 'ecf', 'user_id' => 1, 'track_id' => null, 'estado_dgii' => 'REGISTRADO', 'codigo_seguridad' => null,
+        'fecha_emision_dgii' => null, 'xml_firmado' => null, 'respuesta_dgii' => null, 'secuencia_utilizada' => null];
+    $persistir = (new ReflectionClass('gastoModel'))->getMethod('persistGasto');
+    return $persistir->invoke(cc_gastos($db), $fila, [['description' => 'Papel', 'amount' => 100, 'quantity' => 1, 'subtotal' => 100,
+        'itbis_amount' => 18, 'indicador_facturacion' => 1, 'indicador_bien_servicio' => 1, 'unidad_medida' => '43']]);
+};
+$conItems = static function (): PDO {
+    $db = cc_base();
+    $db->exec('PRAGMA foreign_keys = OFF');
+    foreach (cuentas_ddl(__DIR__ . '/../db/tenant_schema.sql', ['gasto_items']) as $ddl) {
+        $db->exec($ddl);
+    }
+    return $db;
+};
+$db = $conItems();
+$r = $guardar($db, ['tipo_pago' => 2, 'fecha_limite_pago' => '2027-01-04']);
+wa_chk('persistGasto guarda la condición y el vencimiento', $r[0] === 'success' && (int) $r[1]['tipo_pago'] === 2 && $r[1]['fecha_limite_pago'] === '2027-01-04', $r);
+$db = $conItems();
+$db->exec('ALTER TABLE gastos DROP COLUMN tipo_pago');
+$db->exec('ALTER TABLE gastos DROP COLUMN fecha_limite_pago');
+$r = $guardar($db, ['tipo_pago' => 1, 'fecha_limite_pago' => null]);
+wa_chk('sin las columnas de la 046, una compra a contado se guarda como antes', $r[0] === 'success' && count($r[1]['items']) === 1, $r);
+
+$fuente = (string) file_get_contents(__DIR__ . '/../src/Models/gastoModel.php');
+$tramoG = static function (string $desde, string $hasta) use ($fuente): string {
+    $i = (int) strpos($fuente, $desde);
+    return substr($fuente, $i, (int) strpos($fuente, $hasta, $i) - $i);
+};
+wa_chk('createGasto valida la condición antes de guardar o emitir', $enOrden($tramoG('function createGasto(', 'private function avisoFalloEmision('),
+    ['GastoCondicion::leer', 'persistGasto(', 'emitirGastoDgii(']));
+$emite = $tramoG('private function emitirGastoDgii(', 'public function emitirGastoGuardado(');
+wa_chk('el e-CF solo lleva la condición cuando es a crédito', preg_match("/if \(\(int\) \(\\\$data\['tipo_pago'\] \?\? 1\) === 2\) \{[\s\S]{0,200}\\\$payload\['tipo_pago'\] = 2/", $emite) === 1
+    && substr_count($emite, "\$payload['tipo_pago']") === 1);
+wa_chk('el envío diferido manda la condición con el vencimiento del día del envío',
+    str_contains($tramoG('public function emitirGastoGuardado(', 'private function mapItemsForEcf('), 'GastoCondicion::vencimientoDeEnvio('));
+$ctlG = (string) file_get_contents(__DIR__ . '/../src/Controllers/gastosController.php');
+wa_chk('el controlador atiende /{id}/condicion antes del alta y lo audita como UPDATE', $enOrden(substr($ctlG, (int) strpos($ctlG, "case 'POST':")),
+    ['$isCondicionRequest', "gastoRespond(false, 'Elige si es un gasto menor"])
+    && preg_match("/'module' => 'gastos', 'action' => 'UPDATE', 'entity_type' => 'gasto'/", $ctlG) === 1);
+
 wa_fin();

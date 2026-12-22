@@ -7,6 +7,7 @@ require_once(__DIR__ . '/tipoBienesServiciosModel.php');
 require_once(__DIR__ . '/../Utils/FacturacionElectronica/EcfUsuarioException.php');
 // Las decisiones del envio diferido (interruptor «emitir»): createGasto y gastosController las comparten.
 require_once(__DIR__ . '/../Utils/Gastos/GastoEnvioReglas.php');
+require_once(__DIR__ . '/../Utils/Gastos/GastoCondicion.php');
 // El ambiente activo, el mismo que usa la emision, para preguntarle al candado de pago antes de emitir un gasto nuevo.
 require_once(__DIR__ . '/../AmbienteResolver.php');
 
@@ -266,6 +267,12 @@ class gastoModel
             return ['error', "El e-NCF {$ncf} no es válido: debe ser E31 seguido de 10 dígitos (ej. E310000000123)."];
         }
 
+        // Contado o credito (solo compras); a credito, con su vencimiento (Por pagar). Antes de guardar o emitir nada.
+        $condicion = GastoCondicion::leer((object) $data, $tipoGasto, (string) (($data['fecha'] ?? '') !== '' ? $data['fecha'] : date('Y-m-d')));
+        if ($condicion[0] !== 'success') {
+            return ['error', $condicion[1]];
+        }
+
         // Totales: se respetan los del body; si no vienen se calculan de las lineas.
         $subtotal = isset($data['subtotal']) && $data['subtotal'] !== ''
             ? (float) $data['subtotal']
@@ -302,7 +309,7 @@ class gastoModel
             'xml_firmado' => null,
             'respuesta_dgii' => null,
             'secuencia_utilizada' => null,
-        ];
+        ] + $condicion[1];
 
         // Recibido: solo registrar.
         if (!$esAutoEmision) {
@@ -360,7 +367,7 @@ class gastoModel
 
         // Emision real a DGII reusando el pipeline de facturas.
         try {
-            $ecf = $this->emitirGastoDgii($tipoGasto, $rncProveedor, $nombreProveedor, $items, $data);
+            $ecf = $this->emitirGastoDgii($tipoGasto, $rncProveedor, $nombreProveedor, $items, $condicion[1] + $data);
         } catch (Throwable $e) {
             // Se guarda igual con estado ERROR para trazabilidad (punto 3). El
             // texto tecnico queda en respuesta_dgii (y con el gasto, en la
@@ -454,18 +461,21 @@ class gastoModel
                 }
             }
 
+            // La condicion solo entra en el INSERT si es a credito (contado es el default de la columna): una base a la que
+            // falte la migracion 046 sigue registrando y emitiendo como antes en vez de fallar despues de emitir.
+            $credito = (int) ($g['tipo_pago'] ?? GastoCondicion::CONTADO) === GastoCondicion::CREDITO;
             $sql = 'INSERT INTO gastos
                     (categoria, tipo_gasto, tipo_bienes_servicios, ncf, rnc_proveedor, nombre_proveedor, fecha,
                      subtotal, itbis, total, es_auto_emision, ambiente, user_id,
                      track_id, estado_dgii, codigo_seguridad, fecha_emision_dgii,
-                     xml_firmado, respuesta_dgii, secuencia_utilizada)
+                     xml_firmado, respuesta_dgii, secuencia_utilizada' . ($credito ? ', tipo_pago, fecha_limite_pago' : '') . ')
                     VALUES
                     (:categoria, :tipo_gasto, :tipo_bienes_servicios, :ncf, :rnc_proveedor, :nombre_proveedor, :fecha,
                      :subtotal, :itbis, :total, :es_auto_emision, :ambiente, :user_id,
                      :track_id, :estado_dgii, :codigo_seguridad, :fecha_emision_dgii,
-                     :xml_firmado, :respuesta_dgii, :secuencia_utilizada)';
+                     :xml_firmado, :respuesta_dgii, :secuencia_utilizada' . ($credito ? ', :tipo_pago, :fecha_limite_pago' : '') . ')';
             $stmt = $this->conexion->prepare($sql);
-            $stmt->execute([
+            $stmt->execute(($credito ? [':tipo_pago' => GastoCondicion::CREDITO, ':fecha_limite_pago' => $g['fecha_limite_pago']] : []) + [
                 ':categoria' => $g['categoria'],
                 ':tipo_gasto' => $g['tipo_gasto'],
                 ':tipo_bienes_servicios' => $g['tipo_bienes_servicios'],
@@ -782,6 +792,11 @@ class gastoModel
             'items' => $this->mapItemsForEcf($items),
             'totales' => $this->computeTotalesEcf($items),
         ];
+        // A credito, la condicion viaja en el e-CF; a contado el payload queda como siempre (TipoPago 1 por defecto).
+        if ((int) ($data['tipo_pago'] ?? 1) === 2) {
+            $payload['tipo_pago'] = 2;
+            $payload['fecha_limite_pago'] = $data['fecha_limite_pago'] ?? null;
+        }
 
         $service = new ECFEmissionService();
         return $service->emitir($payload);
@@ -796,12 +811,16 @@ class gastoModel
      */
     public function emitirGastoGuardado(array $gasto, string $hoy): array
     {
+        $datos = ['fecha' => $hoy];
+        if ((int) ($gasto['tipo_pago'] ?? 1) === GastoCondicion::CREDITO) {
+            $datos += ['tipo_pago' => 2, 'fecha_limite_pago' => GastoCondicion::vencimientoDeEnvio($gasto['fecha_limite_pago'] ?? null, $hoy)];
+        }
         return $this->emitirGastoDgii(
             (string) ($gasto['tipo_gasto'] ?? ''),
             (string) ($gasto['rnc_proveedor'] ?? ''),
             (string) ($gasto['nombre_proveedor'] ?? ''),
             is_array($gasto['items'] ?? null) ? $gasto['items'] : [],
-            ['fecha' => $hoy]
+            $datos
         );
     }
 

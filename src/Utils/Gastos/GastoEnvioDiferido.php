@@ -1,6 +1,7 @@
 <?php
 
 require_once __DIR__ . '/GastoEnvioReglas.php';
+require_once __DIR__ . '/GastoCondicion.php';
 
 /**
  * GastoEnvioDiferido — envia a la DGII un gasto o compra que se guardo «Por emitir» (docs/specs/compras-gastos-pagina.md,
@@ -207,6 +208,11 @@ final class GastoEnvioDiferido
             'respuesta_dgii' => isset($ecf['dgii_response']) ? json_encode($ecf['dgii_response'], JSON_INVALID_UTF8_SUBSTITUTE) : null,
             'fecha' => $hoy,
         ];
+        // A credito, el vencimiento es el que viajo en el e-CF (no antes del dia del envio). Contado no escribe la columna.
+        $credito = (int) ($gasto['tipo_pago'] ?? GastoCondicion::CONTADO) === GastoCondicion::CREDITO;
+        if ($credito) {
+            $nuevos['fecha_limite_pago'] = GastoCondicion::vencimientoDeEnvio($gasto['fecha_limite_pago'] ?? null, $hoy);
+        }
 
         try {
             $this->db->beginTransaction();
@@ -219,10 +225,11 @@ final class GastoEnvioDiferido
 
             $st = $this->db->prepare(
                 'UPDATE gastos SET ncf = :ncf, track_id = :track_id, estado_dgii = :estado_dgii, codigo_seguridad = :codigo_seguridad,
-                        fecha_emision_dgii = :fecha_emision_dgii, xml_firmado = :xml_firmado, respuesta_dgii = :respuesta_dgii, fecha = :fecha
+                        fecha_emision_dgii = :fecha_emision_dgii, xml_firmado = :xml_firmado, respuesta_dgii = :respuesta_dgii, fecha = :fecha'
+                . ($credito ? ', fecha_limite_pago = :fecha_limite_pago' : '') . '
                  WHERE id = :id AND estado_dgii = :en_envio AND respuesta_dgii = :marca'
             );
-            $st->execute([
+            $st->execute(($credito ? [':fecha_limite_pago' => $nuevos['fecha_limite_pago']] : []) + [
                 ':ncf' => $nuevos['ncf'],
                 ':track_id' => $nuevos['track_id'],
                 ':estado_dgii' => $nuevos['estado_dgii'],

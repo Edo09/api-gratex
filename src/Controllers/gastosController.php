@@ -9,6 +9,8 @@
 //   GET  /api/gastos/{id}/xml      -> XML firmado (e-CF emitido)
 //   POST /api/gastos               -> crear (emitir:false lo guarda «Por emitir», sin enviarlo a la DGII)
 //   POST /api/gastos/{id}/emitir   -> envia a la DGII un gasto guardado «Por emitir» (sin cuerpo)
+//   POST /api/gastos/{id}/condicion -> cambia la condicion de una compra {tipo_pago 1|2, fecha_limite_pago?}
+//                                     (docs/modules/cuentas.md: las compras a credito aparecen en Por pagar)
 //   POST /api/gastos/leer-factura  -> lee una factura de una foto o PDF con IA (multipart, campo «archivo») y devuelve los
 //                                     datos para rellenar la compra; no guarda nada (docs/integrations/ia-proveedores.md)
 //                                     (campo opcional «perfil»: «compra», por defecto, o «gasto», el de «Registrar gasto»)
@@ -57,6 +59,7 @@ $isStatsRequest = (bool) preg_match('#/gastos/stats#', $path);
 $isEstadoRequest = preg_match('#/gastos/(\d+)/estado#', $path, $estadoM);
 $isXmlRequest = preg_match('#/gastos/(\d+)/xml#', $path, $xmlM);
 $isEmitirRequest = preg_match('#/gastos/(\d+)/emitir#', $path, $emitirM);
+$isCondicionRequest = preg_match('#/gastos/(\d+)/condicion#', $path, $condicionM);
 $isLeerFacturaRequest = (bool) preg_match('#/gastos/leer-factura#', $path);
 
 function gastoBody(): array
@@ -327,6 +330,30 @@ function handleGastoEmitir(int $gastoId, gastoModel $gastoModel, ?int $userId): 
 }
 
 /**
+ * POST /api/gastos/{id}/condicion {tipo_pago, fecha_limite_pago?}: cambia la condicion (contado o credito) de una compra ya
+ * registrada. Es lo unico que se edita de una compra: en una E41/E47 solo mientras la DGII no la haya aceptado, y con
+ * abonos en Por pagar no pasa a contado (GastoCondicion). Responde el gasto como quedo.
+ */
+function handleGastoCondicion(int $gastoId, gastoModel $gastoModel): void
+{
+    $antes = $gastoModel->getGasto($gastoId);
+    $r = (new GastoCondicion(Database::getInstance()->getConnection()))->cambiar($gastoId, (object) gastoBody());
+    if ($r[0] !== 'success') {
+        gastoRespond(false, $r[1], $r[2]);
+        return;
+    }
+    $gasto = $gastoModel->getGasto($gastoId) ?? $r[1];
+    AuditLogger::log([
+        'module' => 'gastos', 'action' => 'UPDATE', 'entity_type' => 'gasto', 'entity_id' => $gastoId,
+        'old_values' => ['tipo_pago' => $antes['tipo_pago'] ?? null, 'fecha_limite_pago' => $antes['fecha_limite_pago'] ?? null],
+        'new_values' => ['tipo_pago' => $gasto['tipo_pago'] ?? null, 'fecha_limite_pago' => $gasto['fecha_limite_pago'] ?? null],
+        'description' => 'Condición de pago de la compra cambiada a '
+            . ((int) ($gasto['tipo_pago'] ?? 1) === GastoCondicion::CREDITO ? 'crédito.' : 'contado.'),
+    ]);
+    gastoRespond(true, $gasto);
+}
+
+/**
  * POST /api/gastos/leer-factura (multipart, campo «archivo»): lee una factura de una foto o PDF con IA y devuelve los datos
  * para rellenar la compra. No guarda nada: la persona revisa y registra la compra como siempre. Todo el flujo (puertas,
  * archivo, tope mensual, lectura con los proveedores de IA, validacion) vive en LecturaFacturaServicio; aqui solo se arma con lo del entorno
@@ -469,6 +496,11 @@ switch ($_SERVER['REQUEST_METHOD']) {
         // por /gastos y no trae cuerpo, asi que caeria en las validaciones del alta y se rechazaria.
         if ($isEmitirRequest) {
             handleGastoEmitir((int) $emitirM[1], $gastoModel, $authUserId !== null ? (int) $authUserId : null);
+            break;
+        }
+        // POST /api/gastos/{id}/condicion: cambia contado/credito de una compra. Antes del alta, como /emitir.
+        if ($isCondicionRequest) {
+            handleGastoCondicion((int) $condicionM[1], $gastoModel);
             break;
         }
         // POST /api/gastos/leer-factura: lee una factura de una foto o PDF (multipart, campo «archivo») y devuelve los datos

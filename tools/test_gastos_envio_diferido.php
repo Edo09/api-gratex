@@ -212,7 +212,7 @@ function ag_armar(?Closure $hacer = null, array $gasto = [], string $ahora = '20
 echo "\nA) El esquema: cada columna que el servicio usa existe en db/tenant_schema.sql\n";
 $esquema = ag_esquema();
 $usadas = ['id', 'tipo_gasto', 'rnc_proveedor', 'ncf', 'ambiente', 'estado_dgii', 'track_id', 'codigo_seguridad',
-    'fecha_emision_dgii', 'xml_firmado', 'respuesta_dgii', 'fecha'];
+    'fecha_emision_dgii', 'xml_firmado', 'respuesta_dgii', 'fecha', 'tipo_pago', 'fecha_limite_pago'];
 $faltan = array_values(array_diff($usadas, $esquema['gastos']));
 wa_chk('se leyo el CREATE TABLE gastos del esquema (' . count($esquema['gastos']) . ' columnas)', count($esquema['gastos']) >= 20, $esquema['gastos']);
 wa_chk('gastos tiene cada columna que el servicio lee o escribe', $faltan === [], $faltan);
@@ -454,5 +454,19 @@ $emisorMudo = new AgEmisor();
 wa_chk('si la base falla antes de reclamar → 500 sin intento y sin lanzar', ($r['ok'] ?? null) === false && ($r['http'] ?? null) === 500 && ($r['intento'] ?? null) === false && $emisorMudo->llamadas === 0, $r);
 wa_chk('...el mensaje no filtra SQL y el detalle si lo trae', stripos((string) ($r['mensaje'] ?? ''), 'SQLSTATE') === false && stripos((string) ($r['mensaje'] ?? ''), 'soporte') !== false
     && stripos((string) ($r['detalle'] ?? ''), 'no such table') !== false, $r);
+
+// ---------------------------------------------------------------------------
+echo "\nCredito) Una compra a credito: el vencimiento no queda antes del dia en que se envia\n";
+[$pdo, $id, $emisor, $reloj, $servicio] = ag_armar(null, ['tipo_pago' => 2, 'fecha_limite_pago' => '2026-12-05'], '2026-12-20 10:00:00');
+[$r, ] = ag_enviar($servicio, $id);
+$fila = ag_fila($pdo, $id);
+wa_chk('vencia el 2026-12-05 y se envia el 2026-12-20: queda venciendo el dia del envio',
+    ($r['ok'] ?? null) === true && $fila['fecha_limite_pago'] === '2026-12-20' && ($r['gasto']['fecha_limite_pago'] ?? null) === '2026-12-20', [$r, $fila]);
+[$pdo, $id, $emisor, $reloj, $servicio] = ag_armar(null, ['tipo_pago' => 2, 'fecha_limite_pago' => '2026-12-30'], '2026-12-20 10:00:00');
+ag_enviar($servicio, $id);
+wa_chk('un vencimiento posterior al envio no cambia', ag_fila($pdo, $id)['fecha_limite_pago'] === '2026-12-30');
+[$pdo, $id, $emisor, $reloj, $servicio] = ag_armar(null, ['tipo_pago' => 1, 'fecha_limite_pago' => null], '2026-12-20 10:00:00');
+ag_enviar($servicio, $id);
+wa_chk('una compra a contado no gana vencimiento', ag_fila($pdo, $id)['fecha_limite_pago'] === null);
 
 wa_fin();
