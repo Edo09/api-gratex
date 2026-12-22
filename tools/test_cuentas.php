@@ -28,6 +28,8 @@ wa_chk('sin TipoPago es 0, sin FechaLimitePago null, y NCFModificado se lee', $y
     && $y['ncf_modificado'] === 'E310000000001' && $y['neto_c'] === 300000 && $y['itbis_retenido_c'] === 0, $y);
 wa_chk('XML ilegible: null', CuentaReglas::leerXmlEcf('<no') === null && CuentaReglas::leerXmlEcf('') === null);
 wa_chk('XML sin MontoTotal: null', CuentaReglas::leerXmlEcf('<ECF><Encabezado><Totales/></Encabezado></ECF>') === null);
+wa_chk('un monto fuera de rango hace el XML ilegible', CuentaReglas::leerXmlEcf(cuentas_xml(1.0e20)) === null);
+wa_chk('un TipoPago raro es 0 (la columna es TINYINT)', CuentaReglas::leerXmlEcf(cuentas_xml(100, ['tipo_pago' => 999]))['tipo_pago'] === 0);
 wa_chk('simple: total - retención - abono', CuentaReglas::montoSimple(1180000, ['retencion_isr' => '500.00', 'abono' => '1000.00']) === 1030000);
 wa_chk('simple: sin ajustes, el total; los cargos ya van en el total', CuentaReglas::montoSimple(1180000, []) === 1180000
     && CuentaReglas::montoSimple(1180000, ['cargos_bancarios' => '100.00']) === 1180000);
@@ -296,5 +298,177 @@ $db->antesDeEscribir = static function (PDO $db) use ($f): void {
 };
 cc_sincro($db)->sincronizar();
 wa_chk('dos sesiones a la vez: sin error y una sola cuenta', $db->antesDeEscribir === null && count(cuentas_filas($db)) === 1, cuentas_filas($db));
+
+// ===========================================================================
+// Parte 3 — Sincronizacion por pagar (compras y e-CF recibidos)
+// ===========================================================================
+echo "\n== Parte 3: sincronización por pagar ==\n";
+
+/** Una compra E31 a credito de Suplidora X por 2,360.00, con el RNC escrito con guiones. */
+function cc_compra(PDO $db, array $cambios = []): int
+{
+    return cuentas_gasto($db, array_merge(['ncf' => 'E310000000009', 'rnc_proveedor' => '1-01-02345-6'], $cambios));
+}
+
+/** El e-CF recibido de la compra de cc_compra: a credito, con 360 de ITBIS retenido y limite 10-01-2027. */
+function cc_recibido_de_compra(PDO $db, array $cambios = []): int
+{
+    return cuentas_recibido($db, array_merge(['e_ncf' => 'E310000000009', 'rnc_emisor' => '101023456',
+        'xml_firmado' => cuentas_xml(2360, ['itbis_retenido' => 360, 'tipo_pago' => 2, 'fecha_limite' => '10-01-2027'])], $cambios));
+}
+
+/** Las cuentas por pagar. */
+function cc_por_pagar(PDO $db): array
+{
+    return cuentas_filas($db, 'cuentas', "tipo = 'pagar'");
+}
+
+$db = cc_base();
+$g = cc_compra($db);
+cc_sincro($db)->sincronizar();
+$c = cc_cuenta($db, 'gasto_id', $g);
+wa_chk('compra a crédito: cuenta por pagar, vence a los 30 días y clave RNC|NCF', $c !== null && $c['tipo'] === 'pagar' && $c['origen'] === 'gasto'
+    && cc_c($c, 'monto') === 236000 && $c['fecha'] === '2026-12-05' && $c['fecha_vencimiento'] === '2027-01-04' && $c['clave_compra'] === '101023456|E310000000009'
+    && $c['tercero_rnc'] === '101023456' && $c['tercero_nombre'] === 'Suplidora X' && $c['documento'] === 'E310000000009' && $c['tipo_documento'] === 'E31', $c);
+$foto = cc_por_pagar($db);
+cc_sincro($db)->sincronizar();
+wa_chk('repetir no reescribe', cc_por_pagar($db) === $foto, cc_por_pagar($db));
+
+$db = cc_base();
+cc_compra($db, ['categoria' => 'gastos_menores', 'tipo_gasto' => 'E43', 'ncf' => 'E430000000001']);
+cc_compra($db, ['tipo_pago' => 1, 'ncf' => 'E310000000011']);
+cc_compra($db, ['tipo_gasto' => 'E34', 'ncf' => 'E340000000001']);
+cc_compra($db, ['estado_dgii' => 'RECHAZADO_ARCHIVADO', 'ncf' => 'E410000000001', 'tipo_gasto' => 'E41']);
+cc_compra($db, ['ambiente' => 'certecf', 'ncf' => 'E310000000012']);
+cc_compra($db, ['fecha' => '2026-11-30', 'ncf' => 'E310000000013']);
+cc_sincro($db)->sincronizar();
+wa_chk('gasto menor, contado, E34, archivada, certecf o anterior al arranque: ninguna', cc_por_pagar($db) === [], cc_por_pagar($db));
+
+$db = cc_base();
+$g1 = cc_compra($db);
+cc_compra($db, ['rnc_proveedor' => '101023456']);
+cc_sincro($db)->sincronizar();
+$c = cc_por_pagar($db);
+wa_chk('la misma compra escrita con y sin guiones sale una vez', count($c) === 1 && (int) $c[0]['gasto_id'] === $g1, $c);
+
+$db = cc_base();
+$g = cc_compra($db, ['tipo_gasto' => 'E41', 'ncf' => null, 'es_auto_emision' => 1, 'estado_dgii' => 'PENDIENTE_EMISION']);
+cc_sincro($db)->sincronizar();
+$c = cc_cuenta($db, 'gasto_id', $g);
+wa_chk('E41 «Por emitir» a crédito: cuenta sin clave', $c !== null && $c['documento'] === 'Por emitir' && $c['clave_compra'] === null, $c);
+
+$db = cc_base();
+$g = cc_compra($db);
+cc_sincro($db)->sincronizar();
+$antes = cc_cuenta($db, 'gasto_id', $g);
+cc_abono($db, (int) $antes['id'], '500.00');
+$r = cc_recibido_de_compra($db);
+cc_sincro($db)->sincronizar();
+$c = cc_por_pagar($db);
+wa_chk('llega el recibido: la misma cuenta pasa a él y conserva el abono', count($c) === 1 && (int) $c[0]['id'] === (int) $antes['id'] && $c[0]['origen'] === 'recibido'
+    && (int) $c[0]['recibido_id'] === $r && (int) $c[0]['gasto_id'] === $g && cc_c($c[0], 'monto') === 200000 && $c[0]['fecha_vencimiento'] === '2027-01-10'
+    && cc_c($c[0], 'abonado') === 50000 && $c[0]['aviso'] === null, $c);
+
+$db = cc_base();
+$g = cc_compra($db);
+cc_sincro($db)->sincronizar();
+cc_abono($db, (int) cc_cuenta($db, 'gasto_id', $g)['id'], '2200.00');
+cc_recibido_de_compra($db);
+cc_sincro($db)->sincronizar();
+$c = cc_por_pagar($db);
+wa_chk('el recibido dice menos de lo abonado: aviso con las dos cifras', count($c) === 1 && str_contains((string) $c[0]['aviso'], '2,000.00') && str_contains((string) $c[0]['aviso'], '2,200.00'), $c);
+
+$db = cc_base();
+cc_compra($db);
+cc_recibido_de_compra($db, ['xml_firmado' => cuentas_xml(2360, ['tipo_pago' => 1])]);
+cc_sincro($db)->sincronizar();
+wa_chk('recibido de contado sin abonos: sin cuenta, ni la de la compra a crédito', cc_por_pagar($db) === [], cc_por_pagar($db));
+
+$db = cc_base();
+$g = cc_compra($db);
+cc_sincro($db)->sincronizar();
+cc_abono($db, (int) cc_cuenta($db, 'gasto_id', $g)['id'], '100.00');
+cc_recibido_de_compra($db, ['xml_firmado' => cuentas_xml(2360, ['tipo_pago' => 1])]);
+cc_sincro($db)->sincronizar();
+$c = cc_por_pagar($db);
+wa_chk('recibido de contado con abonos: se conserva con aviso', count($c) === 1 && $c[0]['anulada_at'] === null && $c[0]['origen'] === 'recibido'
+    && str_contains((string) $c[0]['aviso'], 'contado') && cc_c($c[0], 'monto') === 236000, $c);
+
+$db = cc_base();
+$g = cc_compra($db);
+cc_recibido_de_compra($db, ['estado' => 'ERROR_XSD']);
+cc_sincro($db)->sincronizar();
+$c = cc_por_pagar($db);
+wa_chk('recibido ERROR_XSD: cuenta la compra', count($c) === 1 && $c[0]['origen'] === 'gasto' && (int) $c[0]['gasto_id'] === $g, $c);
+
+$db = cc_base();
+cc_compra($db);
+cc_recibido_de_compra($db, ['aprobacion_comercial' => 'RECHAZADO']);
+cc_sincro($db)->sincronizar();
+wa_chk('rechazado por la empresa: ni el recibido ni la compra', cc_por_pagar($db) === [], cc_por_pagar($db));
+
+$db = cc_base();
+$g = cc_compra($db);
+cc_sincro($db)->sincronizar();
+cc_abono($db, (int) cc_cuenta($db, 'gasto_id', $g)['id'], '100.00');
+cc_recibido_de_compra($db, ['aprobacion_comercial' => 'RECHAZADO']);
+cc_sincro($db)->sincronizar();
+$c = cc_por_pagar($db);
+wa_chk('rechazado por la empresa con abonos: la cuenta queda anulada', count($c) === 1 && $c[0]['anulada_at'] !== null && str_contains((string) $c[0]['anulada_motivo'], 'rechaz'), $c);
+
+$db = cc_base();
+$r = cc_recibido_de_compra($db, ['xml_firmado' => '<no']);
+cc_sincro($db)->sincronizar();
+$fila = cuentas_filas($db, 'ecf_recibidos', "id = {$r}")[0];
+wa_chk('XML ilegible (Review Focus 5): sin cuenta y tipo_pago 0', cc_por_pagar($db) === [] && (int) $fila['tipo_pago'] === 0 && $fila['monto_neto'] === null, $fila);
+$db->prepare('UPDATE ecf_recibidos SET xml_firmado = ? WHERE id = ?')->execute([cuentas_xml(2360, ['tipo_pago' => 2]), $r]);
+cc_sincro($db)->sincronizar();
+wa_chk('el XML solo se lee una vez', cc_por_pagar($db) === [] && (int) cuentas_filas($db, 'ecf_recibidos', "id = {$r}")[0]['tipo_pago'] === 0);
+
+$db = cc_base();
+$g = cc_compra($db);
+cc_recibido_de_compra($db, ['xml_firmado' => '<no']);
+cc_sincro($db)->sincronizar();
+$c = cc_por_pagar($db);
+wa_chk('recibido ilegible con compra a crédito: cuenta la compra', count($c) === 1 && $c[0]['origen'] === 'gasto', $c);
+
+$db = cc_base();
+$r = cc_recibido_de_compra($db, ['xml_firmado' => cuentas_xml(2360, ['tipo_pago' => 2])]);
+cuentas_recibido($db, ['fecha_emision' => '2026-11-30']);
+cc_sincro($db)->sincronizar();
+$c = cc_por_pagar($db);
+wa_chk('recibido sin compra: su cuenta vence a los 30 días; el anterior al arranque no entra', count($c) === 1 && (int) $c[0]['recibido_id'] === $r && $c[0]['fecha_vencimiento'] === '2027-01-04'
+    && $c[0]['tercero_nombre'] === 'Suplidora X' && $c[0]['tipo_documento'] === 'E31' && $c[0]['clave_compra'] === '101023456|E310000000009', $c);
+
+$db = cc_base();
+$g = cc_compra($db, ['tipo_gasto' => 'E41', 'ncf' => 'E410000000007', 'es_auto_emision' => 1, 'estado_dgii' => 'RECHAZADO', 'rnc_proveedor' => '00112345678']);
+cc_sincro($db)->sincronizar();
+$c = cc_cuenta($db, 'gasto_id', $g);
+wa_chk('E41 rechazada a crédito (Review Focus 1): cuenta con aviso', $c !== null && str_contains((string) $c['aviso'], 'pasa esta a contado'), $c);
+$db->exec("UPDATE gastos SET tipo_pago = 1 WHERE id = {$g}");
+cc_sincro($db)->sincronizar();
+wa_chk('pasada a contado, la cuenta se borra', cc_por_pagar($db) === [], cc_por_pagar($db));
+
+$db = cc_base();
+$g = cc_compra($db);
+cc_sincro($db)->sincronizar();
+$db->exec("UPDATE gastos SET total = '1500.00', fecha_limite_pago = '2026-12-31' WHERE id = {$g}");
+cc_sincro($db)->revisarCuenta((int) cc_cuenta($db, 'gasto_id', $g)['id']);
+$c = cc_cuenta($db, 'gasto_id', $g);
+wa_chk('revisarCuenta pone al día una cuenta por pagar', cc_c($c, 'monto') === 150000 && $c['fecha_vencimiento'] === '2026-12-31', $c);
+
+// Dos cuentas para la misma compra (no se llega por la app): la anulada suelta la compra y no hay choque.
+$db = cc_base();
+$g = cc_compra($db);
+$r = cc_recibido_de_compra($db);
+$vieja = cuentas_insertar($db, 'cuentas', ['tipo' => 'pagar', 'origen' => 'gasto', 'gasto_id' => $g, 'tercero_nombre' => 'X', 'documento' => 'E31', 'tipo_documento' => 'E31',
+    'fecha' => '2026-12-05', 'fecha_vencimiento' => '2027-01-04', 'monto' => '2360.00', 'anulada_at' => CC_AHORA, 'created_at' => CC_AHORA, 'updated_at' => CC_AHORA]);
+cc_abono($db, $vieja, '10.00');
+$nueva = cuentas_insertar($db, 'cuentas', ['tipo' => 'pagar', 'origen' => 'recibido', 'recibido_id' => $r, 'tercero_nombre' => 'X', 'documento' => 'E31', 'tipo_documento' => 'E31',
+    'fecha' => '2026-12-05', 'fecha_vencimiento' => '2027-01-04', 'monto' => '2000.00', 'created_at' => CC_AHORA, 'updated_at' => CC_AHORA]);
+cc_sincro($db)->sincronizar();
+$v = cuentas_filas($db, 'cuentas', "id = {$vieja}")[0];
+$n = cuentas_filas($db, 'cuentas', "id = {$nueva}")[0];
+wa_chk('dos cuentas de una compra: la que manda toma la compra y la anulada la suelta', (int) $n['gasto_id'] === $g && $n['anulada_at'] === null && $v['gasto_id'] === null && $v['anulada_at'] !== null, [$v, $n]);
 
 wa_fin();

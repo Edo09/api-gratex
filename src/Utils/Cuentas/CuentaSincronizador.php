@@ -17,6 +17,9 @@ final class CuentaSincronizador
     /** Motivo de los abonos automaticos que se anulan junto con su cuenta. */
     public const MOTIVO_CUENTA_ANULADA = 'La cuenta se anuló.';
 
+    public const AVISO_NO_ACEPTADA = 'La DGII no aceptó este comprobante. Si registraste la compra otra vez, pasa esta a contado para no contarla dos veces.';
+    public const AVISO_RECIBIDO_CONTADO = 'El e-CF recibido dice que fue de contado y esta cuenta ya tiene abonos.';
+
     private const VIVE = 'vive';
     private const INVALIDO = 'invalido';
     private const FUERA = 'fuera';
@@ -37,6 +40,7 @@ final class CuentaSincronizador
             return;
         }
         $this->cobrar($arranque);
+        $this->pagar($arranque);
     }
 
     /** Vuelve a derivar una cuenta desde su documento (antes de abonarle). Un saldo inicial no tiene documento. */
@@ -52,6 +56,8 @@ final class CuentaSincronizador
             $f = $id === null ? null : ($this->facturas('f.id = :id', [':id' => $id])[$id] ?? null);
             $ajustes = $id === null ? [] : ($this->ajustes('f.id = :id', [':id' => $id])[$id] ?? []);
             $this->aplicarFactura($cuenta, $f, $ajustes, $arranque);
+        } elseif ($cuenta['origen'] !== 'saldo') {
+            $this->pagar($arranque, $cuenta);
         }
     }
 
@@ -140,7 +146,7 @@ final class CuentaSincronizador
         $datos = [
             'client_id' => $f['cl_id'] === null ? null : (int) $f['cl_id'],
             'tercero_nombre' => self::primero($f['cl_razon'], $f['cl_empresa'], $f['cl_contacto'], $f['client_name']),
-            'tercero_rnc' => self::primero($f['cl_rnc']) ?: null,
+            'tercero_rnc' => self::digitos($f['cl_rnc']),
         ];
         if (!$completo) {
             return $datos;
@@ -199,6 +205,231 @@ final class CuentaSincronizador
             $porFactura[(int) $a['factura_id']][$a['concepto']] = $a['monto'];
         }
         return $porFactura;
+    }
+
+    // ------------------------------------------------------------------------
+    // Por pagar
+    // ------------------------------------------------------------------------
+
+    /**
+     * Las compras a credito y los e-CF recibidos. La misma compra por las dos puertas (mismo RNC y NCF) es una sola
+     * cuenta y manda el e-CF recibido. Con $solo, se revisa nada mas la cuenta de esa compra.
+     */
+    private function pagar(string $arranque, ?array $solo = null): void
+    {
+        $this->leerRecibidos($arranque);
+        [$recibidos, $compras, $cuentas] = $this->documentosPorPagar($arranque, $solo);
+
+        // Cada compra es un grupo: su e-CF recibido ('r') y la compra registrada ('g'), o uno de los dos.
+        $grupos = [];
+        foreach ($recibidos as $r) {
+            $grupos[CuentaReglas::claveCompra($r['rnc_emisor'], $r['e_ncf']) ?? "r{$r['id']}"]['r'] ??= $r;
+        }
+        foreach ($compras as $g) {
+            if (str_ends_with(strtoupper((string) $g['estado_dgii']), '_ARCHIVADO')) {
+                continue;
+            }
+            $k = CuentaReglas::claveCompra($g['rnc_proveedor'], $g['ncf']) ?? "g{$g['id']}";
+            // La misma compra escrita dos veces (RNC con y sin guiones) cuenta una: la que sea a credito, o la primera.
+            $otra = $grupos[$k]['g'] ?? null;
+            if ($otra === null || ((int) $otra['tipo_pago'] !== 2 && (int) $g['tipo_pago'] === 2)) {
+                $grupos[$k]['g'] = $g;
+            }
+        }
+
+        [$asignadas, $sobrantes, $refs] = self::asignar($grupos, $cuentas);
+        $retirar = [];
+        $escribir = [];
+        foreach ($sobrantes as $c) {
+            $motivo = $c['gasto_id'] === null && $c['recibido_id'] === null ? 'La compra se borró.'
+                : 'La compra ya no se cuenta: se reemplazó, tiene otra cuenta o quedó fuera del periodo.';
+            $retirar[] = [$this->soltar($c, $refs), self::FUERA, $motivo];
+        }
+        foreach ($grupos as $k => $grupo) {
+            $cuenta = $asignadas[$k] ?? null;
+            [$juicio, $motivo, $datos] = $this->juzgarCompra($grupo, str_contains((string) $k, '|') ? (string) $k : null, $cuenta);
+            if ($juicio === self::VIVE) {
+                $escribir[] = [$cuenta, $datos];
+            } elseif ($cuenta !== null) {
+                $retirar[] = [$cuenta, $juicio, $motivo];
+            }
+        }
+
+        // Primero se retira (libera las claves de compra); despues se pone al dia y se crea.
+        $toca = static fn(?array $c): bool => $solo === null || ($c !== null && (int) $c['id'] === (int) $solo['id']);
+        foreach ($retirar as [$cuenta, $juicio, $motivo]) {
+            if ($toca($cuenta)) {
+                $this->aplicar($cuenta, $juicio, $motivo, null, []);
+            }
+        }
+        foreach ($escribir as [$cuenta, $datos]) {
+            if ($toca($cuenta)) {
+                $this->aplicar($cuenta, self::VIVE, '', $datos, ['tipo' => 'pagar']);
+            }
+        }
+    }
+
+    /** Lee una sola vez del XML de cada e-CF recibido su condicion, fecha limite, lo que se debe y la nota que corrige. */
+    private function leerRecibidos(string $arranque): void
+    {
+        $pendientes = $this->filas('SELECT id FROM ecf_recibidos WHERE tipo_pago IS NULL AND ambiente = :amb AND fecha_emision >= :arranque',
+            [':amb' => $this->ambiente, ':arranque' => $arranque]);
+        if ($pendientes === []) {
+            return;
+        }
+        $st = $this->db->prepare('UPDATE ecf_recibidos SET tipo_pago = :p, fecha_limite_pago = :l, ncf_modificado = :n, monto_neto = :m
+                                   WHERE id = :id AND tipo_pago IS NULL');
+        foreach ($pendientes as $fila) {
+            // XML ilegible o sin TipoPago: 0, y no se vuelve a leer.
+            $x = CuentaReglas::leerXmlEcf($this->xmlDe('ecf_recibidos', (int) $fila['id']));
+            $st->execute([':p' => $x['tipo_pago'] ?? 0, ':l' => $x['fecha_limite'] ?? null, ':n' => $x['ncf_modificado'] ?? null,
+                ':m' => $x === null ? null : CobroReglas::aDecimal($x['neto_c']), ':id' => (int) $fila['id']]);
+        }
+    }
+
+    /** @return array{0:list<array>,1:list<array>,2:array<int,array>} e-CF recibidos, compras y cuentas por pagar (por id) */
+    private function documentosPorPagar(string $arranque, ?array $solo): array
+    {
+        $amb = [':amb' => $this->ambiente, ':arranque' => $arranque];
+        $deR = $deG = $deC = '';
+        $pr = $pg = $pc = [];
+        if ($solo !== null) {
+            $clave = $solo['clave_compra'];
+            $ncf = $clave === null ? $solo['documento'] : substr($clave, strpos($clave, '|') + 1);
+            $deR = ' AND (id = :rid OR e_ncf = :ncf)';
+            $pr = [':rid' => $solo['recibido_id'], ':ncf' => $ncf];
+            $deG = ' AND (id = :gid OR ncf = :ncf)';
+            $pg = [':gid' => $solo['gasto_id'], ':ncf' => $ncf];
+            $deC = ' AND (id = :id OR gasto_id = :gid OR recibido_id = :rid OR clave_compra = :clave)';
+            $pc = [':id' => $solo['id'], ':gid' => $solo['gasto_id'], ':rid' => $solo['recibido_id'], ':clave' => $clave];
+        }
+        $recibidos = $this->filas("SELECT id, tipo_ecf, e_ncf, rnc_emisor, razon_social_emisor, fecha_emision, estado, aprobacion_comercial,
+                                          tipo_pago, fecha_limite_pago, monto_neto
+                                     FROM ecf_recibidos WHERE ambiente = :amb AND fecha_emision >= :arranque
+                                      AND (tipo_ecf IS NULL OR tipo_ecf <> '34'){$deR} ORDER BY id", $amb + $pr);
+        $compras = $this->filas("SELECT id, tipo_gasto, ncf, rnc_proveedor, nombre_proveedor, fecha, total, estado_dgii, tipo_pago, fecha_limite_pago
+                                   FROM gastos WHERE categoria = 'facturas_proveedores' AND tipo_gasto <> 'E34'
+                                    AND ambiente = :amb AND fecha >= :arranque{$deG} ORDER BY id", $amb + $pg);
+        $cuentas = [];
+        foreach ($this->filas("SELECT * FROM cuentas WHERE tipo = 'pagar' AND origen <> 'saldo'{$deC} ORDER BY id", $pc) as $c) {
+            $cuentas[(int) $c['id']] = $c;
+        }
+        return [$recibidos, $compras, $cuentas];
+    }
+
+    /**
+     * Que cuenta es la de cada compra: primero por su recibido, despues por su compra registrada y al final por la clave.
+     *
+     * @return array{0:array<string,array>,1:array<int,array>,2:array} [grupo => cuenta], las que sobran y el grupo de cada documento
+     */
+    private static function asignar(array $grupos, array $cuentas): array
+    {
+        $refs = ['recibido_id' => [], 'gasto_id' => [], 'clave_compra' => []];
+        foreach ($grupos as $k => $g) {
+            if (isset($g['r'])) {
+                $refs['recibido_id'][(int) $g['r']['id']] = $k;
+            }
+            if (isset($g['g'])) {
+                $refs['gasto_id'][(int) $g['g']['id']] = $k;
+            }
+            $refs['clave_compra'][$k] = $k;
+        }
+        $asignadas = [];
+        foreach (['recibido_id', 'gasto_id', 'clave_compra'] as $ref) {
+            foreach ($cuentas as $id => $c) {
+                $k = $c[$ref] === null ? null : ($refs[$ref][$c[$ref]] ?? null);
+                if ($k !== null && !isset($asignadas[$k])) {
+                    $asignadas[$k] = $c;
+                    unset($cuentas[$id]);
+                }
+            }
+        }
+        return [$asignadas, $cuentas, $refs];
+    }
+
+    /** Una cuenta que sobra suelta los documentos que ahora lleva otra (los indices unicos no dejan repetirlos). */
+    private function soltar(array $cuenta, array $refs): array
+    {
+        $sueltas = [];
+        foreach (['gasto_id', 'recibido_id'] as $ref) {
+            if ($cuenta[$ref] !== null && isset($refs[$ref][$cuenta[$ref]])) {
+                $sueltas[$ref] = null;
+            }
+        }
+        if ($sueltas !== []) {
+            $this->enTransaccion(fn() => $this->actualizar((int) $cuenta['id'], $sueltas));
+        }
+        return $sueltas + $cuenta;
+    }
+
+    /** @return array{0:string,1:string,2:?array} si la compra se debe, por que no, y los datos de su cuenta */
+    private function juzgarCompra(array $grupo, ?string $clave, ?array $cuenta): array
+    {
+        $r = $grupo['r'] ?? null;
+        $g = $grupo['g'] ?? null;
+        $recibido = $r === null ? null : CuentaReglas::estadoRecibido((string) $r['estado'], $r['aprobacion_comercial']);
+        if ($recibido === 'rechazado_por_la_empresa') {
+            return [self::FUERA, 'La empresa rechazó el e-CF recibido.', null];
+        }
+        if ($recibido === 'vale' && (int) $r['tipo_pago'] !== 0) {
+            return $this->juzgarRecibido($r, $g, $clave, $cuenta);
+        }
+        if ($g === null) {
+            return [self::FUERA, 'El e-CF recibido no llegó bien.', null];
+        }
+        if ((int) $g['tipo_pago'] !== 2) {
+            return [self::FUERA, 'La compra pasó a contado.', null];
+        }
+        $monto = CobroReglas::centavosDb($g['total']);
+        if ($monto <= 0) {
+            return [self::FUERA, 'La compra ya no deja nada por pagar.', null];
+        }
+        $noAceptada = in_array($g['tipo_gasto'], ['E41', 'E47'], true)
+            && in_array(strtoupper((string) $g['estado_dgii']), ['RECHAZADO', 'NO_ENCONTRADO'], true);
+        $fecha = substr((string) $g['fecha'], 0, 10);
+        return [self::VIVE, '', [
+            'origen' => 'gasto', 'gasto_id' => (int) $g['id'], 'recibido_id' => null, 'clave_compra' => $clave, 'client_id' => null,
+            'tercero_nombre' => (string) $g['nombre_proveedor'], 'tercero_rnc' => self::digitos($g['rnc_proveedor']),
+            'documento' => mb_substr(self::primero($g['ncf']) ?: 'Por emitir', 0, CuentaReglas::MAX_DOCUMENTO), 'tipo_documento' => $g['tipo_gasto'],
+            'fecha' => $fecha, 'fecha_vencimiento' => CuentaReglas::vence($fecha, $g['fecha_limite_pago']),
+            'monto' => CobroReglas::aDecimal($monto), 'aviso' => $noAceptada ? self::AVISO_NO_ACEPTADA : null,
+        ]];
+    }
+
+    /** El e-CF recibido manda: su condicion y lo que dice que se debe. */
+    private function juzgarRecibido(array $r, ?array $g, ?string $clave, ?array $cuenta): array
+    {
+        $refs = ['origen' => 'recibido', 'recibido_id' => (int) $r['id'], 'gasto_id' => $g === null ? null : (int) $g['id']];
+        $abonos = $cuenta === null ? 0 : $this->abonosManuales((int) $cuenta['id']);
+        if ((int) $r['tipo_pago'] !== 2) {
+            // De contado no se debe. Una cuenta que ya tiene abonos se queda, para no perderlos, y se avisa.
+            return $abonos > 0 && $cuenta['anulada_at'] === null
+                ? [self::VIVE, '', $refs + ['aviso' => self::AVISO_RECIBIDO_CONTADO]]
+                : [self::FUERA, 'El e-CF recibido dice que fue de contado.', null];
+        }
+        $monto = $r['monto_neto'] === null ? 0 : CobroReglas::centavosDb($r['monto_neto']);
+        if ($monto <= 0) {
+            return [self::FUERA, 'La compra ya no deja nada por pagar.', null];
+        }
+        $aviso = $abonos > $monto
+            ? 'El e-CF recibido dice que se deben ' . CobroReglas::texto($monto) . ' y ya hay ' . CobroReglas::texto($abonos) . ' abonados.'
+            : null;
+        $fecha = substr((string) $r['fecha_emision'], 0, 10);
+        return [self::VIVE, '', $refs + [
+            'clave_compra' => $clave, 'client_id' => null,
+            'tercero_nombre' => self::primero($r['razon_social_emisor'], $g['nombre_proveedor'] ?? null, $r['rnc_emisor']),
+            'tercero_rnc' => self::digitos($r['rnc_emisor']),
+            'documento' => mb_substr(self::primero($r['e_ncf']) ?: 'Sin NCF', 0, CuentaReglas::MAX_DOCUMENTO), 'tipo_documento' => 'E' . $r['tipo_ecf'],
+            'fecha' => $fecha, 'fecha_vencimiento' => CuentaReglas::vence($fecha, $r['fecha_limite_pago']),
+            'monto' => CobroReglas::aDecimal($monto), 'aviso' => $aviso,
+        ]];
+    }
+
+    /** Centavos de los abonos puestos a mano que siguen vigentes. */
+    private function abonosManuales(int $cuentaId): int
+    {
+        return CobroReglas::centavosDb($this->filas('SELECT COALESCE(SUM(monto), 0) AS total FROM cuenta_abonos
+            WHERE cuenta_id = :c AND automatico = 0 AND anulado_at IS NULL', [':c' => $cuentaId])[0]['total']);
     }
 
     // ------------------------------------------------------------------------
@@ -341,6 +572,12 @@ final class CuentaSincronizador
             $this->db->rollBack();
             throw $e;
         }
+    }
+
+    /** Solo los digitos de un RNC o cedula; null si no tiene. */
+    private static function digitos(?string $v): ?string
+    {
+        return preg_replace('/\D/', '', (string) $v) ?: null;
     }
 
     /** El primer texto con algo dentro. */

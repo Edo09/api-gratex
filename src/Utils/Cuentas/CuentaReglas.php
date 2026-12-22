@@ -85,6 +85,7 @@ final class CuentaReglas
                 $f = "{$m[3]}-{$m[2]}-{$m[1]}";
                 $limite = CobroReglas::fechaValida($f) ? $f : null;
             }
+            // Viene de un tercero: solo un digito cabe en la columna TINYINT.
             $tipoPago = $texto('Encabezado', 'IdDoc', 'TipoPago');
             $ncfMod = $texto('InformacionReferencia', 'NCFModificado');
             return [
@@ -92,7 +93,7 @@ final class CuentaReglas
                 'itbis_retenido_c' => $itbis,
                 'isr_retenido_c' => $isr,
                 'neto_c' => $total - $itbis - $isr,
-                'tipo_pago' => ctype_digit($tipoPago) ? (int) $tipoPago : 0,
+                'tipo_pago' => preg_match('/^[0-9]$/', $tipoPago) === 1 ? (int) $tipoPago : 0,
                 'fecha_limite' => $limite,
                 'ncf_modificado' => $ncfMod === '' ? null : substr($ncfMod, 0, 19),
             ];
@@ -102,12 +103,13 @@ final class CuentaReglas
         }
     }
 
+    /** Centavos de un monto del XML; null si no hay, no es un numero o no cabe en las columnas. */
     private static function plataXml(string $v): ?int
     {
         if ($v === '') {
             return null;
         }
-        return CobroReglas::centavos($v) ?? (is_numeric($v) ? (int) round(((float) $v) * 100) : null);
+        return CobroReglas::centavos($v) ?? (is_numeric($v) && abs((float) $v) < 1.0e12 ? (int) round(((float) $v) * 100) : null);
     }
 
     /** Lo que falta por pagar de una factura simple: su total menos la retencion y el abono del documento (los cargos ya van en el total). */
