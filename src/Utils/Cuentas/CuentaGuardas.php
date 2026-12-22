@@ -6,8 +6,8 @@ require_once __DIR__ . '/CuentaSincronizador.php';
 
 /**
  * Lo que se revisa antes de cambiar o borrar un documento que puede tener una cuenta (docs/modules/cuentas.md): con
- * abonos puestos a mano no se puede borrar, pasar a contado, bajar de lo abonado ni cambiar su retencion o abono. Las
- * notas de credito no cuentan: se recalculan solas. Se llaman DENTRO de la transaccion del documento (bloquean la
+ * abonos puestos a mano no se puede borrar, pasar a contado, bajar de lo abonado, cambiar su retencion o abono ni
+ * fecharse antes del arranque. Las notas de credito no cuentan: se recalculan solas. Se llaman DENTRO de la transaccion del documento (bloquean la
  * cuenta). En una base sin las tablas de cuentas no hacen nada.
  *
  * $db es la conexion del documento (PDO); se declara object porque las pruebas de facturas usan un doble con los mismos
@@ -28,7 +28,11 @@ final class CuentaGuardas
             return null;
         }
         [$antes, $despues] = $comparar();
-        return CuentaReglas::problemaCambio($antes, $despues, $abonado, $columna === 'gasto_id');
+        $arranque = isset($despues['fecha'])
+            ? ($db->query('SELECT fecha_arranque FROM cuentas_config WHERE id = 1')->fetchColumn() ?: null)
+            : null;
+        return CuentaReglas::problemaCambio($antes, $despues, $abonado, $columna === 'gasto_id',
+            $arranque === null ? null : substr((string) $arranque, 0, 10));
     }
 
     /** null = se puede borrar; entonces la cuenta se borra o, si tuvo abonos a mano, queda anulada. */

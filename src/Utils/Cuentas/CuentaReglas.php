@@ -288,9 +288,10 @@ final class CuentaReglas
 
     /**
      * ¿Se puede cambiar un documento que tiene abonos (manuales) por $abonadoC? null = si. $antes y $despues:
-     * tipo_pago, monto_c (lo que se debe), retencion_c y abono_doc_c (los del documento).
+     * tipo_pago, monto_c (lo que se debe), retencion_c y abono_doc_c (los del documento). $despues['fecha'], si el documento
+     * puede cambiarla, no queda antes de $arranque: la cuenta dejaria de seguirse.
      */
-    public static function problemaCambio(array $antes, array $despues, int $abonadoC, bool $esCompra = false): ?string
+    public static function problemaCambio(array $antes, array $despues, int $abonadoC, bool $esCompra = false, ?string $arranque = null): ?string
     {
         if ($abonadoC <= 0) {
             return null;
@@ -299,6 +300,10 @@ final class CuentaReglas
         $pantalla = $esCompra ? 'Por pagar' : 'Por cobrar';
         if ((int) $despues['tipo_pago'] !== 2) {
             return "{$este} tiene abonos en {$pantalla}: no puede pasar a contado. Anula esos abonos primero.";
+        }
+        if ($arranque !== null && isset($despues['fecha']) && substr((string) $despues['fecha'], 0, 10) < $arranque) {
+            return "{$este} tiene abonos en {$pantalla}: su fecha no puede ser anterior al "
+                . implode('/', array_reverse(explode('-', $arranque))) . ', cuando empiezan las cuentas. Anula esos abonos primero.';
         }
         if ((int) $despues['monto_c'] < $abonadoC) {
             return "{$este} ya tiene " . CobroReglas::texto($abonadoC) . " abonados en {$pantalla}: el monto no puede ser menor que lo abonado.";

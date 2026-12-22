@@ -890,6 +890,22 @@ $m->anularAbono('cobrar', $abono[1]['abono']['id'], null, 1);
 $r = $fm->deleteFacturaSimple($s);
 wa_chk('facturaModel: con el abono anulado se borra y la cuenta queda Anulada', $r[0] === 'success' && $fila() === [] && cc_cuenta($db, 'factura_id', $s)['anulada_at'] !== null, $r);
 
+// Con abonos, la fecha no puede quedar antes del arranque: la cuenta dejaría de seguirse y el resto de la deuda saldría de
+// Por cobrar sin que nadie lo vea (revisión final).
+$db = cc_base_items();
+$s = cc_simple($db);
+$m = cc_modelo($db);
+$m->sincronizar();
+$m->registrarAbono('cobrar', (int) cc_cuenta($db, 'factura_id', $s)['id'], cc_datos(100000), 1);
+$fm = cc_facturas($db);
+$r = $fm->updateFacturaSimple($s, ['date' => '2026-11-15']);
+$m->sincronizar();
+wa_chk('facturaModel: con abonos la fecha no pasa a antes del arranque y la cuenta sigue viva', ($r[2] ?? '') === facturaModel::ERROR_CUENTA_CON_ABONOS
+    && str_contains((string) $r[1], '01/12/2026') && substr((string) cuentas_filas($db, 'facturas', "id = {$s}")[0]['date'], 0, 10) !== '2026-11-15'
+    && cc_cuenta($db, 'factura_id', $s)['anulada_at'] === null, [$r, cc_cuenta($db, 'factura_id', $s)]);
+$r = $fm->updateFacturaSimple($s, ['date' => '2026-12-20']);
+wa_chk('facturaModel: otra fecha desde el arranque sí se guarda', $r[0] === 'success', $r);
+
 $modelo = (string) file_get_contents(__DIR__ . '/../src/Models/facturaModel.php');
 $tramo = static function (string $desde, string $hasta) use ($modelo): string {
     $i = (int) strpos($modelo, $desde);
@@ -905,6 +921,9 @@ wa_chk('cableado: la guarda va dentro de la transacción y antes de escribir',
     $enOrden($tramo('function updateFacturaSimple(', 'function deleteFacturaSimple('), ['beginTransaction', 'CuentaGuardas::antesDeCambiar', 'UPDATE facturas'])
     && $enOrden($tramo('function deleteFacturaSimple(', 'function getFacturasPaginated('), ['beginTransaction', 'CuentaGuardas::antesDeBorrar', 'DELETE FROM factura_items']));
 wa_chk('el controlador de simples responde 409', preg_match('/ERROR_CUENTA_CON_ABONOS\s*=>\s*409/', (string) file_get_contents(__DIR__ . '/../src/Controllers/facturaSimpleController.php')) === 1);
+preg_match_all('#`(db/[A-Za-z0-9_./-]+\.sql)`#', (string) file_get_contents(__DIR__ . '/../docs/modules/cuentas.md'), $rutasSql);
+$faltan = array_values(array_filter($rutasSql[1], static fn(string $r): bool => !is_file(__DIR__ . '/../' . $r)));
+wa_chk('la documentación nombra migraciones que existen (se corren a mano)', count($rutasSql[1]) >= 3 && $faltan === [], $faltan);
 
 // ===========================================================================
 // Parte 8 — La condición de las compras (contado o crédito)

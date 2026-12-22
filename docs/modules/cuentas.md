@@ -11,7 +11,7 @@ mensual por cliente.
   `src/Utils/Cuentas/CuentaReglas.php` (reglas puras), `CuentaSincronizador.php` (documentos → cuentas),
   `CuentaGuardas.php` (protege facturas y compras con abonos) y `src/Utils/Gastos/GastoCondicion.php` (condición de la compra).
 - Base de datos: migración de tenant **046** (`db/migrations/046_cuentas.sql`, reflejada en `db/tenant_schema.sql`); permisos de los
-  roles existentes: master **029** (`db/master_migrations/029_cuentas_permiso.sql`).
+  roles existentes: master **029** (`db/master_migrations/029_cuentas_permisos.sql`).
 - Las empresas de integración no tienen base: el módulo no aplica.
 
 ## Modelo de datos
@@ -122,7 +122,8 @@ a mano (también anulados) ni saldos iniciales; las cuentas se rehacen.
 Con abonos manuales vigentes (también en Por pagar):
 
 - Una factura simple o una compra **no se borra** y no pasa a contado; su monto no baja de lo abonado; la factura no cambia su
-  retención ni su abono. La factura simple responde **409** con el motivo.
+  retención ni su abono, ni se le pone una fecha anterior a la de arranque (la cuenta dejaría de seguirse). La factura simple
+  responde **409** con el motivo.
 - Borrar un documento sin abonos vigentes se lleva su cuenta (si tenía abonos anulados, queda Anulada).
 
 ## Condición de las compras
@@ -146,7 +147,11 @@ Este orden no se cambia:
 1. **046** en la base de cada empresa (registrar una compra a crédito usa sus columnas). Comprobar con
    `tools/verificar_migraciones_tenant.sql`: la 046 debe decir `APLICADA` en todas.
 2. **029** en la master.
-3. Subir la API.
+3. Subir la API, **los archivos nuevos primero**: `src/Utils/Cuentas/`, `src/Utils/Gastos/GastoCondicion.php`,
+   `src/Models/cuentaModel.php` y `src/Controllers/cuentasController.php`; después `facturaModel.php`, `gastoModel.php` y
+   `GastoEnvioDiferido.php`; al final los controladores de facturas simples y gastos, `src/Router.php` y
+   `config/permissions.php`. Los modificados exigen a los nuevos: al revés, fallan las facturas (también la emisión) hasta
+   completar la subida.
 4. Publicar la web.
 
 ## Pruebas

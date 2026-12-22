@@ -1144,15 +1144,16 @@ class facturaModel
             }
 
             $this->conexion->beginTransaction();
-            // Por cobrar: con abonos no pasa a contado, no baja de lo abonado ni cambia su retencion o abono.
+            // Por cobrar: con abonos no pasa a contado, no baja de lo abonado, no cambia su retencion o abono ni se fecha
+            // antes del arranque.
             $choque = CuentaGuardas::antesDeCambiar($this->conexion, 'factura_id', $id,
-                function () use ($id, $row, $total, $tipoPago, $reescribir, $totalesAjustes): array {
+                function () use ($id, $row, $total, $tipoPago, $date, $reescribir, $totalesAjustes): array {
                     $antes = $this->getAjustesSimple($id);
                     $despues = !$reescribir ? $antes
                         : ($totalesAjustes !== null ? FacturaSimpleAjustes::filasAGuardar($totalesAjustes) : []);
                     return [
                         self::cuentaDeSimple((float) $row['total'], (int) $row['tipo_pago'], $antes),
-                        self::cuentaDeSimple($total, $tipoPago, $despues),
+                        self::cuentaDeSimple($total, $tipoPago, $despues) + ['fecha' => $date],
                     ];
                 });
             if ($choque !== null) {
