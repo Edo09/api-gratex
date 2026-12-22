@@ -2,9 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Un menú «Pagos» con todo lo pagado a proveedores (abonos y compras de contado), filtrado por proveedor, factura y fecha, desde donde se registran y anulan pagos.
+**Goal:** Un menú «Pagos» con todo lo pagado a proveedores (abonos, compras de contado y gastos menores), filtrado por proveedor, factura y fecha, desde donde se registran y anulan pagos.
 
-**Architecture:** La API arma la lista al leer: junta los abonos de las cuentas por pagar con las compras de contado; no hay tabla de pagos ni nada nuevo que sincronizar. La forma de pago de una compra de contado es una columna nueva de `gastos`. La web agrega la pantalla y reutiliza el formulario de abono.
+**Architecture:** La API arma la lista al leer: junta los abonos de las cuentas por pagar con lo pagado al registrarlo (compras de contado y gastos menores); no hay tabla de pagos ni nada nuevo que sincronizar. La forma de pago de una compra de contado o un gasto es una columna nueva de `gastos`. La web agrega la pantalla y reutiliza el formulario de abono.
 
 **Tech Stack:** PHP 8.3 sin Composer, MySQL (pruebas en SQLite en memoria); React 18, TypeScript, TanStack Query, Zod 4, sonner.
 
@@ -24,7 +24,7 @@
 
 ## Review Focus
 
-1. Una E41 o E47 que la DGII no aceptó y se registró otra vez: la rechazada (también si se pasó a contado) sale tachada y no suma. (Tarea 2)
+1. Una E41, E43 o E47 que la DGII no aceptó y se registró otra vez: la rechazada (también si se pasó a contado) sale tachada y no suma. (Tarea 2)
 2. Compra de contado cuyo e-CF llegó a crédito (mismo RNC y NCF): se debe; no sale como pagada. (Tarea 2)
 3. Una base sin la 047: registrar, emitir y cambiar la condición funcionan como hoy. (Tarea 1)
 4. Un pago hecho en una cuenta que después quedó anulada y se volvió a registrar no suma dos veces. (Tarea 2)
@@ -35,8 +35,9 @@
 1. Las compras de contado salen desde la fecha de arranque, como las cuentas: antes de ella «contado» era el valor por defecto y no dice si se pagó.
 2. Lo pagado a una cuenta anulada se ve tachado y no suma.
 3. Una compra marcada a crédito cuyo e-CF recibido dice contado no sale en ningún lado (hoy tampoco sale en «Por pagar»).
-4. Una E41 o E47 que la DGII no aceptó sale tachada y no suma.
+4. Una E41, E43 o E47 que la DGII no aceptó sale tachada y no suma.
 5. La lista de proveedores del filtro sale de los pagos, y «Registrar pago» busca entre las facturas pendientes (por proveedor o número): así salen también los que no están en el catálogo.
+6. (Pedido del usuario durante la construcción) Los gastos menores salen como pagados al registrarse, y también se les pregunta cómo se pagaron (Efectivo preseleccionado).
 
 ---
 
@@ -51,7 +52,7 @@
 
 **Interfaces:**
 - Produces: `GastoCondicion::METODOS_CONTADO = ['efectivo', 'transferencia', 'cheque', 'tarjeta']`
-- Produces: `GastoCondicion::leer()` agrega `'metodo_pago' => ?string` a su resultado (a crédito siempre `null`; contado sin método: `null`)
+- Produces: `GastoCondicion::leer()` agrega `'metodo_pago' => ?string` a su resultado (contado de E31/E33/E41/E43/E47; a crédito, en una E34 o sin método: `null`)
 - Produces: `GastoCondicion::guardarMetodo(PDO $db, int $gastoId, ?string $metodo): void` — UPDATE aparte; si la columna no existe, lo anota en `error_log` y sigue; cualquier otro error se relanza (quien lo llama después de guardar la compra lo anota y no la devuelve como error)
 
 - [ ] **Step 1: Pruebas que fallan** (parte de la condición en `tools/test_cuentas.php`; las aserciones que comparan el arreglo de `leer` completo ganan la clave nueva)
@@ -82,9 +83,9 @@ Más: `cambiar` contado→contado guarda `cheque`; contado→crédito deja `meto
 - Produces: `cuentaModel::pagos(array $filtros): array` → `['success', ['filas' => [...], 'totales' => ['pagado' => '0.00', 'no_monetario' => '0.00'], 'proveedores' => [['nombre' => string, 'rnc' => ?string]], 'pagination' => [...]]]`; el controller agrega `arranque` y `aviso`. `proveedores`: los distintos de todas las filas, sin aplicar filtros, por nombre
 - Fila: `{tipo: 'abono'|'contado', id, cuenta_id: ?int, gasto_id: ?int, fecha, proveedor: {nombre, rnc: ?string}, documento, metodo: ?string, monto, anulado: bool, anulado_motivo: ?string, observaciones: ?string}` (`id` es el del abono o el de la compra; una fila de cuenta anulada llega con `anulado: true` y motivo «Cuenta anulada»)
 
-**Reglas** (spec): abonos con `automatico = 0` de cuentas `pagar`; compras de `facturas_proveedores` E31/E33/E41/E47 del ambiente activo, desde el arranque, no archivadas, con total > 0, agrupadas por `claveCompra` (como el sincronizador): el grupo sale como contado solo si ninguna es a crédito y no hay cuenta viva por `gasto_id` ni por `clave_compra`. Sin columna `metodo_pago`, `metodo` es `null`. Una compra E41/E47 en `RECHAZADO` o `NO_ENCONTRADO` llega con `anulado: true` y motivo «La DGII no la aceptó». Se junta, filtra, ordena (fecha y luego id, de mayor a menor) y pagina en PHP; los totales son del filtro completo.
+**Reglas** (spec): abonos con `automatico = 0` de cuentas `pagar`; gastos (compras y gastos menores) menos E34 del ambiente activo, desde el arranque, no archivados, con total > 0, agrupados por `claveCompra` (como el sincronizador): el grupo sale como contado solo si ninguno es a crédito y no hay cuenta viva por `gasto_id` ni por `clave_compra`. Sin columna `metodo_pago`, `metodo` es `null`. Una E41/E43/E47 en `RECHAZADO` o `NO_ENCONTRADO` llega con `anulado: true` y motivo «La DGII no la aceptó». Se junta, filtra, ordena (fecha y luego id, de mayor a menor) y pagina en PHP; los totales son del filtro completo.
 
-- [ ] **Step 1: Pruebas que fallan.** Siembra con arranque `2026-12-01`: contado E31 de 1,180 con `transferencia`; crédito de 1,000 con abono de 500, uno de 100 de retención y uno anulado de 50; contado con e-CF recibido `TipoPago=2` del mismo RNC (con guiones) y NCF; contado anterior al arranque; E34; gasto menor; nota de crédito automática; abono en cuenta anulada; una E41 de contado de 200 rechazada y la misma compra registrada otra vez; una cuenta de un e-CF recibido cuyo proveedor no está en el catálogo, con un abono anulado. Aserciones: salen los dos abonos vigentes, los dos anulados, el de la cuenta anulada, las contado de 1,180 y de 200, y la rechazada tachada con su motivo; `pagado === '1880.00'`, `no_monetario === '100.00'`; `proveedores` trae cada uno una vez, también el que no está en el catálogo, aunque el filtro deje uno; filtrar por `proveedor_rnc` con guiones da lo mismo que sin ellos; `documento` en minúsculas encuentra; `desde` y `hasta` incluyen sus días; `pageSize=1&page=2` trae la segunda fila con los mismos totales; `desde` > `hasta` → 422; `CuentaReglas::ruta('GET', '/api/cuentas-cobrar/pagos', 'cuentas-cobrar')['accion'] === 'desconocida'`.
+- [ ] **Step 1: Pruebas que fallan.** Siembra con arranque `2026-12-01`: contado E31 de 1,180 con `transferencia`; crédito de 1,000 con abono de 500, uno de 100 de retención y uno anulado de 50; contado con e-CF recibido `TipoPago=2` del mismo RNC (con guiones) y NCF; contado anterior al arranque; E34; un gasto menor de 150 sin proveedor («Gasto menor»); nota de crédito automática; abono en cuenta anulada; una E41 de contado de 200 rechazada y la misma compra registrada otra vez; una cuenta de un e-CF recibido cuyo proveedor no está en el catálogo, con un abono anulado. Aserciones: salen los dos abonos vigentes, los dos anulados, el de la cuenta anulada, las contado de 1,180 y de 200, el gasto menor de 150 y la rechazada tachada con su motivo; `pagado === '2030.00'`, `no_monetario === '100.00'`; `proveedores` trae cada uno una vez, también el que no está en el catálogo, aunque el filtro deje uno; filtrar por `proveedor_rnc` con guiones da lo mismo que sin ellos; `documento` en minúsculas encuentra; `desde` y `hasta` incluyen sus días; `pageSize=1&page=2` trae la segunda fila con los mismos totales; `desde` > `hasta` → 422; `CuentaReglas::ruta('GET', '/api/cuentas-cobrar/pagos', 'cuentas-cobrar')['accion'] === 'desconocida'`.
 - [ ] **Step 2:** Run: la suite → las nuevas en `[FALLA]`.
 - [ ] **Step 3: Implementar** reglas, modelo y caso `pagos` del controller (sincroniza antes de listar, como `lista`). Documentar la ruta y las reglas en `docs/modules/cuentas.md`.
 - [ ] **Step 4:** Run: la suite → todas OK.
@@ -92,7 +93,7 @@ Más: `cambiar` contado→contado guarda `cheque`; contado→crédito deja `meto
 
 ## Web (`fiscalo-react`, rama `cuentas`)
 
-### Task 3: «¿Cómo se pagó?» en Compras
+### Task 3: «¿Cómo se pagó?» en Compras y Gastos
 
 **Files:**
 - Modify: `src/api/schemas/gasto.ts`, `src/features/expenses/condicion.ts`, `GastoFormView.tsx`, `CambiarCondicionModal.tsx`, `GastoDetailDrawer.tsx`
@@ -103,7 +104,7 @@ Más: `cambiar` contado→contado guarda `cheque`; contado→crédito deja `meto
 
 - [ ] **Step 1: Prueba que falla:** `cuerpoCondicion(1, '', 'cheque')` → `{ tipo_pago: 1, metodo_pago: 'cheque' }`; `cuerpoCondicion(2, '2027-01-01', 'cheque')` → sin `metodo_pago`.
 - [ ] **Step 2:** Run: `node scripts/test-cuentas.ts` → FALLA.
-- [ ] **Step 3: Implementar.** Selector «¿Cómo se pagó?» (Efectivo preseleccionado; Transferencia, Cheque, Tarjeta; etiquetas de `ETIQUETA_METODO_ABONO`) visible solo a contado, en el formulario y en «Cambiar condición»; el detalle dice «Contado · Transferencia».
+- [ ] **Step 3: Implementar.** Selector «¿Cómo se pagó?» (Efectivo preseleccionado; Transferencia, Cheque, Tarjeta; etiquetas de `ETIQUETA_METODO_ABONO`) visible a contado y en los gastos menores (no en E34), en el formulario y en «Cambiar condición»; el detalle dice «Contado · Transferencia».
 - [ ] **Step 4:** Run: `node scripts/test-cuentas.ts` y `npm run typecheck` → sin fallos.
 - [ ] **Step 5:** `git commit -m "feat(compras): como se pago una compra de contado"`
 
