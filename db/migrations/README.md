@@ -17,7 +17,7 @@ Migraciones incrementales para DBs de **tenant** (tipo app) **ya desplegados**.
      MySQL.
 - Si la DDL de producción puede no ser la del repo, la migración se escribe
   idempotente: cada cambio se condiciona a `information_schema` y se ejecuta con
-  `PREPARE/EXECUTE` (ver 018, 026, 027, 028, 029, 030, 031, 032, 033, 034, 035, 038, 039, 040, 042, 043, 044, 045 y 046; en el master, 007, 008, 010, 011, 012, 013, 014, 015, 017, 018, 019, 020, 021, 022, 023, 024, 026, 027, 028 y 029).
+  `PREPARE/EXECUTE` (ver 018, 026, 027, 028, 029, 030, 031, 032, 033, 034, 035, 038, 039, 040, 042, 043, 044, 045, 046 y 047; en el master, 007, 008, 010, 011, 012, 013, 014, 015, 017, 018, 019, 020, 021, 022, 023, 024, 026, 027, 028 y 029).
 - En phpMyAdmin, un `SELECT` sobre `information_schema` cambia la base actual a
   `information_schema` para las sentencias que siguen (la 028 falló así el
   2026-10-05: "#1109 - Unknown table 'FACTURAS' in information_schema"). Una
@@ -27,7 +27,7 @@ Migraciones incrementales para DBs de **tenant** (tipo app) **ya desplegados**.
   para el final. Ver 028 y 031 (la 031 también nombra con `@db` las tablas de
   sus `REFERENCES`, y lee con SQL armado la fila que muestra al final: una
   tabla que quizá no se creó no se puede nombrar en el `SELECT` final).
-- Desde la 029/030/031/032/033/034/035/038/039/040/041/042/043/044/045/046 (y la master 012) la segunda sentencia es una **guardia**: si
+- Desde la 029/030/031/032/033/034/035/038/039/040/041/042/043/044/045/046/047 (y la master 012) la segunda sentencia es una **guardia**: si
   `@db` es `information_schema` u otra base de sistema, o no tiene la tabla que
   la migracion espera, falla con `#1049 Unknown database 'ALTO_elige_la_base_...'`
   o `#1146 Table '<base>.<tabla>' doesn't exist` ANTES de tocar nada. Paso el
